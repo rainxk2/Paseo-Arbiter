@@ -2,7 +2,7 @@
 name: arbiter-loop
 description: >-
   Run a problem all the way through: committee decides, orchestration builds, and an escalation
-  reopens the committee — unattended, until something ships or a brake fires.
+  reopens the committee unattended, until something ships or a brake fires.
 user-invocable: true
 ---
 
@@ -13,43 +13,109 @@ recurring-interval skill.
 
 The loop joins the two halves that already exist. The committee decides *what is right*;
 orchestration makes it real; an escalation sends a question that turned out to be a decision back
-to the committee. It runs to completion with **nobody in the middle** — no approval gate on a
+to the committee. It runs to completion with **nobody in the middle** -- no approval gate on a
 merge, an escalation, or a decision.
 
-```
-problem file
-     │
-     ▼
-┌──────────────┐   verdict        ┌────────────────┐   shipped   ┌──────┐
-│  committee   │─────────────────▶│ orchestration  │────────────▶│ done │
-│  (arbiter)   │                  │ (orchestrator) │             └──────┘
-└──────┬───────┘                  └───────┬────────┘
-       ▲                                  │ escalated
-       │                                  │
-       └──────────────────────────────────┘
-              only if the question is new
-```
+## Two entry routes
+
+A chain has two supported starting routes. They meet at the same driver after the first judgement.
+
+### Route A: the invoking conversation owns the first judgement
+
+When a conversation types `/arbiter-loop <problem>`, the invoking session **is the Arbiter of the
+first judgement**. It does not start the driver for that judgement. Follow the normal invoking-session
+mode in the committee skill:
+
+1. Resolve `SPAWN` as that skill directs. Allocate
+   `<Documents>/Committee/<project>/judgement-NNN/` with the same max-plus-one mkdir-lock rule the
+   driver uses: choose the next number, attempt `mkdir`, and retry the next number on a collision.
+   Creating the directory is the lock; never reuse a number. Take `N` from this directory.
+2. Before writing `round-1/document-1.md` or starting round 1, write `DIR/adoption-intent.md` with
+   these canonical field lines, one per line:
+
+   ```text
+   Problem: <absolute problem file>
+   Repo: <absolute repository path>
+   Project: <project>
+   Judgement: <N>
+   Cap: <max-judgements>
+   Nonce: <fresh non-empty nonce>
+   ```
+
+   `Nonce:` is **mandatory**. Adoption fails closed when the file has no readable nonce, with
+   `adoption_intent_nonce_unreadable`. The parser's measured boundary is deliberately narrow:
+   plain, bolded, or bulleted `Key: value` lines parse case-insensitively, and `Key=value` works;
+   a Markdown heading such as `## Nonce: X` and a parenthesized key such as
+   `**Nonce (fixed):** X` do not parse. Keep the six canonical lines simple.
+3. Record the literal continuation command, with the actual resolved paths, in that same file:
+
+   ```text
+   node loop-run.mjs --detach --from-judgement <absolute dir> --problem <problem file> --repo <repo path> --project <project>
+   ```
+
+   `loop-run.mjs` means the resolved driver path. The intent file is the durable handoff: if the
+   conversation dies, the judgement directory explains its problem, repository, project, number,
+   cap, and nonce, and contains a command that can be pasted to continue it.
+4. Run D1 and the rounds through the committee skill's normal invoking-session protocol. Finish with
+   exactly one terminal file, then run the final disclosure command:
+
+   ```text
+   node SPAWN --dir DIR --judgement N --disclose-seats
+   ```
+
+   Only after both the terminal file and seat disclosure are complete, write `jNNN-ready.json`
+   atomically (temporary file in `DIR`, then rename). It must contain exactly these four fields:
+
+   ```json
+   {
+     "judgementNumber": N,
+     "terminalFilename": "jNNN-verdict.md",
+     "terminalSha256": "<sha-256 of the finalized terminal bytes>",
+     "intentNonce": "<the Nonce value from adoption-intent.md>"
+   }
+   ```
+
+   Use the exact terminal filename that exists; the example is illustrative. Valid terminal names
+   are `jNNN-verdict.md`, `jNNN-verdict-handoff.md`, and `jNNN-error.md`. Do not write the marker
+   before disclosure succeeds. The marker's `intentNonce` must equal the readable `Nonce:` value.
+5. Start the continuation only after the marker exists:
+
+   ```text
+   node loop-run.mjs --detach --from-judgement <absolute dir> --problem <problem file> --repo <repo path> --project <project>
+   ```
+
+   Route A therefore detaches **after finalization, not before**. The driver validates the adopted
+   judgement and its configuration before it relaunches, so a bad argument is reported to the caller
+   that can still read it. Adoption is idempotent: it consumes the completed judgement as iteration 1
+   of the cap and refuses with `adopted_judgement_already_used` when a run directory already
+   references it, rather than allocating a duplicate orchestrator. The driver has no resume path;
+   a judgement is continued only by this explicit `--from-judgement` adoption.
+
+### Route B: the plugin Start tab
+
+The plugin Start tab is unchanged: it is a non-agent launch of the detached driver, which creates
+the first judgement and spawns its Arbiter. There is no invoking conversation to inherit, and it
+already supplies `--project`, so the conversation environment scrub is not involved. The rule is:
+*the driver arbitrates the first judgement unless someone hands it one.*
 
 ## What the driver does, and what it does not
 
 `loop-run.mjs` spawns two kinds of agent and reads files between them. It makes **no judgements**:
 every decision belongs to the arbiter or the orchestrator. The driver decides only when to stop,
-and it decides that from files on disk — never from what an agent says about itself.
+and it decides that from files on disk -- never from what an agent says about itself.
 
 ```text
-node LOOP --detach --problem <file> --repo <path> [--project <name>]
+node LOOP --problem <file> --repo <path> [--project <name>]
           [--max-judgements 3] [--judgement-timeout 60m] [--run-timeout 90m]
+node LOOP --detach --from-judgement <absolute-dir> --problem <file> --repo <path> [--project <name>]
 ```
 
 `LOOP` is whichever exists: `~/.claude/skills/arbiter-loop/loop-run.mjs` or the same path under
 `~/.codex/skills/`.
 
-**Use `--detach` whenever a person or an agent starts the chain.** Without it the driver runs as a
-child of whatever launched it, and a chain outlives its launcher: run from a chat, it is a shell
-command of that agent's session and dies when the session does. That happened — an agent was
-archived mid-run and the driver went with it, after the finder and both implementers had finished
-and before any review, leaving a run with no outcome. `--detach` validates the arguments, re-launches
-this script as a process of its own, and returns immediately:
+`--detach` is the lifetime boundary for the driver process. Route A uses it only after its session
+judgement has been finalized; Route B uses it for its driver-owned chain. It validates the arguments,
+re-launches this script as a process of its own, and returns immediately:
 
 ```json
 { "result": "detached", "pid": 31084, "log": "<problem file>.log" }
@@ -57,34 +123,73 @@ this script as a process of its own, and returns immediately:
 
 Report the log path to whoever started the chain. A detached process has nowhere else to say that it
 failed, and the chain log inside the judgement directory only exists once the chain gets that far.
-Omit `--detach` only when something else already owns the process for its whole life — a test
-harness, or a wrapper that intends to block.
 
 The problem file is prose: what is wrong, what you want, what you already know. It becomes the
 arbiter's input for D1. Write it as if for a colleague who has not seen the code.
 
 ## The stages
 
-**1. Committee.** The driver creates `judgement-NNN`, spawns an arbiter with the committee skill,
-and waits for exactly one terminal file. Then:
+**1. Committee.** A driver-owned stage creates `judgement-NNN`, spawns an Arbiter with the committee
+skill, and waits for exactly one terminal file **and** its `jNNN-ready.json` marker. A Route-A
+judgement is already finalized and enters here through explicit adoption. Then:
 
 | Terminal file | What the driver does |
 | ------------- | -------------------- |
-| `verdict.md` | hand it to orchestration |
-| `verdict-handoff.md` (`needs-evidence`) | seed the next judgement with it — the check stays inside the committee |
-| `error.md` | stop; the machinery failed or a human ended it |
+| `jNNN-verdict.md` | hand it to orchestration |
+| `jNNN-verdict-handoff.md` (`needs-evidence`) | seed the next judgement with it -- the check stays inside the committee |
+| `jNNN-error.md` | stop; the machinery failed or a human ended it |
+
+The terminal alone is not the readiness signal. The marker binds the exact terminal filename and
+its SHA-256, and carries a non-empty `intentNonce`; adoption additionally cross-checks the intent
+file's project and nonce.
 
 **2. Orchestration.** The driver creates `run-NNN`, spawns an orchestrator with the orchestration
 skill and the verdict path, and waits for exactly one `outcome.md`. Then:
 
 | Status | What the driver does |
 | ------ | -------------------- |
-| `shipped` | stop — the work is merged |
+| `shipped` | stop -- the work is merged |
 | `escalated` | read the question and go back to the committee, **if the question is new** |
 | `failed-procedural`, `stopped` | stop |
 
-**3. Back to the committee.** The escalation file seeds the next judgement. The new arbiter writes
-its own D1 from it rather than inheriting the orchestrator's framing.
+**3. Back to the committee.** A new judgement opened after an escalation is driver-spawned. The
+escalation file seeds it, and its new Arbiter writes its own D1 rather than inheriting the
+orchestrator's framing.
+
+### Adoption validation and readiness recovery
+
+`--from-judgement <absolute-dir>` is the only continuation entry; the driver has no resume logic.
+Before adopting, it requires the absolute directory to exist and be named `judgement-NNN`, to be
+the highest-numbered judgement directory in its project, and to contain exactly one non-empty
+terminal whose number matches `NNN`. It then requires `jNNN-ready.json` with the matching judgement
+number and terminal filename, a 64-hex `terminalSha256` matching the finalized terminal bytes, and
+a non-empty `intentNonce`. Finally, `adoption-intent.md` must exist, its `Project:` must match the
+project derived from the directory, and its readable `Nonce:` must equal the marker nonce. A run
+directory that already references the judgement is refused with `adopted_judgement_already_used`.
+The adopted judgement is iteration 1 of `--max-judgements`.
+
+For a driver-run committee stage, readiness requires the terminal and marker together. If the stage
+has failed after leaving its terminal, the driver re-polls for the marker for a bounded 30-second
+grace, polling about once per second. If the marker still does not arrive, it discards the terminal,
+names that terminal in the chain log, and fails the chain with the readiness reason.
+
+## Detached environment and entry safety
+
+At the detached boundary, `relaunchDetached` removes `PASEO_AGENT_ID`, `PASEO_AGENT_CWD`, and
+`PASEO_WORKSPACE_ID` from the child environment, while keeping `PASEO_CLI`. These are caller-binding
+values: retaining the invoking conversation's agent, cwd, or workspace would bind a detached
+driver's later stages to that conversation's parentage and location. The scrub belongs at the
+relaunch boundary; it is not a blanket scrub of the driver's nested stage calls.
+
+Before either route runs, the driver resolves `--repo` and refuses it when it is inside
+`~/.paseo/worktrees/`, with the named reason `repo_inside_paseo_worktrees`. This prevents a chain
+from treating an ephemeral task worktree as its repository. The `weak-bedbug` incident is the
+reason this is explicit: a chain run against a worktree created `Committee/weak-bedbug/`,
+`Orchestration/weak-bedbug/`, and `pins/weak-bedbug/` namespace trees.
+
+`--judgement-timeout` and `--run-timeout` are deadlines for driver-run Arbiter and orchestrator
+stages. Route A's first judgement is run by a person in the invoking session, not by a driver stage
+timer; after finalization, its adopted continuation and any reopened judgements are driver-run.
 
 ## The brakes
 
@@ -105,9 +210,11 @@ Nothing here waits for a human, so the brakes are structural.
 ## Where things land
 
 ```text
-<Documents>/Committee/<project>/judgement-001/ …    decisions
-<Documents>/Committee/<project>/chain-YYYY-MM-DD.md every step, appended as it happens
-<Documents>/Orchestration/<project>/run-001/ …      facts and code
+<Documents>/Committee/<project>/judgement-001/ -- decisions
+  adoption-intent.md       Route A only, before round 1
+  j001-ready.json           readiness marker after terminal and disclosure
+<Documents>/Committee/<project>/chain-YYYY-MM-DD.md -- every step, appended as it happens
+<Documents>/Orchestration/<project>/run-001/ -- facts and code
 ```
 
 The chain is reconstructed from the artifacts: a run's `source-verdict.md` names the judgement it
@@ -116,7 +223,7 @@ reading afterwards, not a source of truth.
 
 ## Configuration
 
-`~/.committee/loop.json`, optional — both roles default to claude/opus-5 at high effort:
+`~/.committee/loop.json`, optional -- both roles default to claude/opus-5 at high effort:
 
 ```json
 {
@@ -130,9 +237,11 @@ does not touch either: the arbiter reads neither, and the orchestrator reads onl
 
 ## Rules the driver enforces itself
 
-- **Completion is a file.** A stage is finished when its terminal file exists.
-- **Idle is not finished.** An arbiter that starts a committee round in the background ends its turn
-  to wait for it, and is idle — correctly — for the whole round. Reading idle as "stopped without
+- **Committee completion is two files.** A driver-run committee stage is finished only when its
+  exactly-one terminal file and its `jNNN-ready.json` marker pass validation. An orchestration stage
+  is finished when its `outcome.md` exists.
+- **Idle is not finished.** An Arbiter that starts a committee round in the background ends its turn
+  to wait for it, and is idle -- correctly -- for the whole round. Reading idle as "stopped without
   producing anything" failed a live chain seventy-five seconds in, while the judgement it gave up on
   went on to complete a full verdict. Idle only counts alongside a stage directory that has stopped
   changing, because a file appearing is what progress actually looks like.
@@ -146,8 +255,8 @@ does not touch either: the arbiter reads neither, and the orchestrator reads onl
   Windows, nothing over the command-line budget.
 - **Nested runners never share a label set.** The driver's agents carry `chain`/`stage`; committee
   members carry `judgement`/`seat`/`round`; orchestration roles carry `run`/`role`/`task`. An outer
-  runner's label sweep must never find an inner runner's agent, or it will refuse its own launch as a duplicate.
-  `paseo ls --label` is AND, which is what makes this hold.
+  runner's label sweep must never find an inner runner's agent, or it will refuse its own launch as a
+  duplicate. `paseo ls --label` is AND, which is what makes this hold.
 - **Structural controls are the boundary.** An agent is constrained by its working directory, the
   reviews, the diff, and the repository cleanliness gate; there is no allow-list or approver standing
   between a worker and a tool request.
@@ -156,30 +265,30 @@ does not touch either: the arbiter reads neither, and the orchestrator reads onl
 
 ## Tests
 
-`node ~/.committee/tests/run-all.mjs` — four suites, no agents spawned, no tokens spent. Run it
+`node ~/.committee/tests/run-all.mjs` -- four suites, no agents spawned, no tokens spent. Run it
 after touching the transport library, a runner, or this driver.
 
 The transport suite runs against **real captured CLI output** rather than hand-written JSON, which
 is the point: a parser bug lived here for hours doing damage while nothing raised an error, and it
-survived because any check written from imagination would have used the shape its author already
-had in mind. `paseo inspect --json` is nested four levels deep and answers for a missing agent with
-a valid `{"error":...}` object. Neither is something you invent.
+survived because any check written from imagination would have used the shape its author already had
+in mind. `paseo inspect --json` is nested four levels deep and answers for a missing agent with a
+valid `{"error":...}` object. Neither is something you invent.
 
 ## Status
 
-**Six live chains, the last of them on a real codebase rather than a fixture.** Problem file →
-judgement (verdict) → run (finder, implementer in its own worktree, review, independent cross-review
-by a different provider, merge) → merged commit, tests green, source checkout untouched until the
+**Six live chains, the last of them on a real codebase rather than a fixture.** Problem file ->
+judgement (verdict) -> run (finder, implementer in its own worktree, review, independent cross-review
+by a different provider, merge) -> merged commit, tests green, source checkout untouched until the
 merge.
 
-The sixth is the one worth reading. Three committee rounds — the first time R3 has opened on a real
-question — with a seat that synthesised test clips and measured rather than argued, dissolving its
+The sixth is the one worth reading. Three committee rounds -- the first time R3 has opened on a real
+question -- with a seat that synthesised test clips and measured rather than argued, dissolving its
 own position. The verdict split into two parallel tasks. Four defects then surfaced *after* an
 implementer reported its task complete, and two of those were found only by the cross-review, on a
 branch the first reviewer had passed as clean. Both tasks cleared on their first rework.
 
 It is also the chain that showed the driver dying with its launcher: an agent archived mid-run took
-`loop-run.mjs` with it, which is what `--detach` above now exists to prevent.
+`loop-run.mjs` with it, which is what `--detach` exists to prevent.
 
 Twelve defects have surfaced across these chains and are fixed:
 
@@ -187,7 +296,6 @@ Twelve defects have surfaced across these chains and are fixed:
 - the implementer was never told to commit, so the branch a merge would take stayed empty;
 - a rework had nowhere to write: outputs were keyed by task alone, so the second attempt aimed at
   the sealed file it was meant to replace and the runner refused it forever;
-
 - a reviewer was denied the tool it needed to write its own output and deadlocked;
 - the per-stage approver was shut down while its agent was still working, stranding it;
 - a run that merged its work wrote its status as a markdown heading and was recorded as `unknown`;

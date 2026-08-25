@@ -589,3 +589,9 @@ The spawn script appends the provider, model, effort, and shared-provider result
 file. Run it last because the Arbiter must stay blind while judging; disclosure is safe only after
 the outcome exists. The command refuses to append a second disclosure, refuses to run when no
 terminal file exists, and refuses to run when more than one exists.
+
+When `DIR/adoption-intent.md` exists, write `jNNN-ready.json` immediately after disclosure. Write it
+atomically by writing a temporary file in `DIR` and renaming it. The JSON must contain exactly
+`judgementNumber`, `terminalFilename`, `terminalSha256`, and `intentNonce`; use the judgement number,
+the exact finalized terminal filename, its SHA-256, and a nonce equal to the intent file's readable
+`Nonce:` value. A standalone judgement without `adoption-intent.md` skips this marker.

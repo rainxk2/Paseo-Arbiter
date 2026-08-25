@@ -232,7 +232,7 @@ function agentIdOf(value) {
 const ACTIVE_AGENT_STATUSES = new Set(["running", "permission"]);
 
 function agentIsAlive(status) {
-  return typeof status === "string" && ACTIVE_AGENT_STATUSES.has(status.trim().toLowerCase());
+  return typeof status === "string" && ACTIVE_AGENT_STATUSES.has(status);
 }
 
 async function inspectLiveness(agentId) {
@@ -243,8 +243,27 @@ async function inspectLiveness(agentId) {
   }
 }
 
-// Label recovery is intentionally conservative. A missing match is safe; an ambiguous match or
-// an inspection that cannot be read is not. No recovery path ever chooses or kills one candidate.
+// Label recovery is intentionally conservative. A missing match is safe; an ambiguous match is
+// resolved by inspecting every candidate, and an inspection that cannot be read is live. No
+// recovery path ever chooses or kills a candidate that is not known to be replaceable.
+function ambiguousLivenessRefusal(candidates) {
+  const live = candidates.filter((candidate) => {
+    const readable =
+      candidate && !candidate.error && typeof candidate.status === "string" && candidate.status.trim();
+    return !readable || agentIsAlive(candidate.status);
+  });
+  if (live.length > 1) return { detail: "ambiguous" };
+  if (live.length === 1) {
+    const candidate = live[0] || {};
+    return {
+      ...(candidate.agentId ? { agentId: candidate.agentId } : {}),
+      detail: candidate.error || !candidate.status ? "unreadable" : candidate.status,
+      ...(candidate.error ? { error: candidate.error } : {}),
+    };
+  }
+  return null;
+}
+
 async function sweepDispatchLabels(labels) {
   let matches;
   let sweepError = "label_sweep_failed";
@@ -265,7 +284,20 @@ async function sweepDispatchLabels(labels) {
     return { reason: "sweep_unreadable", detail: "unreadable", error: sweepError };
   }
   if (matches.status === "none") return null;
-  if (matches.status === "ambiguous") return { detail: "ambiguous" };
+  if (matches.status === "ambiguous") {
+    if (!Array.isArray(matches.agents) || matches.agents.length === 0) return { detail: "ambiguous" };
+    const candidates = [];
+    for (const candidate of matches.agents) {
+      const agentId = agentIdOf(candidate);
+      if (!agentId) {
+        candidates.push({ status: null, error: "unreadable" });
+        continue;
+      }
+      const state = await inspectLiveness(agentId);
+      candidates.push({ agentId, status: state.status, error: state.error });
+    }
+    return ambiguousLivenessRefusal(candidates);
+  }
   if (matches.status !== "found") return { detail: "unreadable" };
 
   const agentId = agentIdOf(matches.agent);

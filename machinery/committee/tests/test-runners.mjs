@@ -151,6 +151,81 @@ section("orchestration — each role is told where its work is");
   check(!/commit your change/i.test(rolePrompt({ ...base, role: "reviewer" })), "read-only roles are not");
 }
 
+// ---------------------------------------------------------------- orchestration: launch marker paths and liveness
+
+section("orchestration - launch markers and ambiguous liveness");
+{
+  const s = src("orchestration/run-role.mjs");
+  const markerSource = [lift(s, "attemptSuffix"), lift(s, "agentMarkerPath")].join("\n");
+  const agentMarkerPath = new Function("path", `${markerSource}; return agentMarkerPath;`)(path);
+  const d = "D:\\run";
+  const markers = [
+    ["reviewer", false, 1, "reviewer-1"],
+    ["reviewer", false, 2, "reviewer-1-a2"],
+    ["reviewer", true, 1, "reviewer-2"],
+    ["reviewer", true, 2, "reviewer-2-a2"],
+    ["implementer", false, 1, "implementer"],
+    ["implementer", false, 2, "implementer-a2"],
+    ["finder", false, 1, "finder"],
+  ];
+  for (const [role, independent, attempt, suffix] of markers) {
+    eq(
+      agentMarkerPath(d, "t001", role, independent, attempt),
+      path.join(d, "tasks", "t001", `.agent-${suffix}`),
+      `${role}${independent ? "-2" : role === "reviewer" ? "-1" : ""} attempt ${attempt}: marker path`,
+    );
+  }
+  const paths = markers.map(([role, independent, attempt]) => agentMarkerPath(d, "t001", role, independent, attempt));
+  eq(new Set(paths).size, 7, "the marker matrix has seven distinct paths");
+
+  const livenessSource = [
+    s.slice(s.indexOf("const ACTIVE_AGENT_STATUSES"), s.indexOf("async function inspectLiveness")),
+    lift(s, "agentIsAlive"),
+    lift(s, "ambiguousLivenessRefusal"),
+  ].join("\n");
+  const { agentIsAlive, ambiguousLivenessRefusal } = new Function(`${livenessSource}; return { agentIsAlive, ambiguousLivenessRefusal };`)();
+  const same = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
+  eq(agentIsAlive("running"), true, "running occupies a generation");
+  eq(agentIsAlive("permission"), true, "permission occupies a generation");
+  eq(agentIsAlive("idle"), false, "idle is replaceable");
+  eq(agentIsAlive("unknown"), false, "unknown is replaceable");
+  eq(agentIsAlive("complete"), false, "complete is replaceable");
+  eq(agentIsAlive(" RUNNING "), false, "padded/uppercase running is not allow-listed");
+
+  same(
+    ambiguousLivenessRefusal([
+      { agentId: "idle-a", status: "idle" },
+      { agentId: "complete-b", status: "complete" },
+    ]),
+    null,
+    "all replaceable candidates proceed",
+  );
+  same(
+    ambiguousLivenessRefusal([
+      { agentId: "running-a", status: "running" },
+      { agentId: "idle-b", status: "idle" },
+    ]),
+    { agentId: "running-a", detail: "running" },
+    "one live candidate refuses with its id and status",
+  );
+  same(
+    ambiguousLivenessRefusal([
+      { agentId: "running-a", status: "running" },
+      { agentId: "permission-b", status: "permission" },
+    ]),
+    { detail: "ambiguous" },
+    "two live candidates refuse as ambiguous",
+  );
+  same(
+    ambiguousLivenessRefusal([
+      { agentId: "unreadable-a", status: null, error: "unreadable" },
+      { agentId: "idle-b", status: "idle" },
+    ]),
+    { agentId: "unreadable-a", detail: "unreadable", error: "unreadable" },
+    "an unreadable candidate counts as live",
+  );
+}
+
 // ---------------------------------------------------------------- orchestration: output paths
 
 section("orchestration — output paths, including the two distinct reviews");

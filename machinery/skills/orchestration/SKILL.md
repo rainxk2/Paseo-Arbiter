@@ -156,8 +156,8 @@ implementer ──▶ reviewer ──▶ orchestrator (cross-verify)
 3. **The rework implementer works in the same worktree, on the same branch.** Its commit stacks on
    the one being fixed, so the branch stays the unit that gets merged. Call the runner with
    `--repo <the path recorded in tasks/<task>/.worktree>` and **omit `--worktree`** — that flag
-   creates a *new* worktree, which would branch from main and silently discard the work under
-   review.
+   creates a *new* worktree, which would branch from the repository's starting point and silently
+   discard the work under review.
 4. **Review the rework.** A fix is a code change and earns the same review and cross-verification as
    the change it fixes. Nothing merges on the strength of "the implementer says it is fixed."
 
@@ -225,10 +225,11 @@ not write the committee's document.
 
 ## Worktrees and merging
 
-**One worktree and one branch per task.** A worktree is a second working directory sharing the
+**One task = one worktree = one branch.** A worktree is a second working directory sharing the
 repository's `.git` with one branch checked out; two implementers working at once need two
 directories whose files cannot collide, so worktree granularity and branch granularity are the same
-decision. Per task, not per run.
+decision. The first implementer launch names both the worktree and branch `rNNN-tNNN`, where `NNN`
+is the zero-padded run number and the task is `tNNN`. Per task, not per run.
 
 The orchestrator decides that division before dispatching anything: which tasks are independent
 enough to run in parallel, and which must be sequential because they touch the same files. Getting
@@ -238,6 +239,45 @@ conflict nobody asked for.
 **The orchestrator merges, after the review and its cross-verification pass.** This is one of the
 few actions it takes on the repository itself, and it is deliberate: the run is meant to complete
 without a human in the middle.
+
+### Cleanup after a successful merge
+
+After a task's merge succeeds, and after its sealed result, passed review, merge commit, and
+`.workspace.json` record exist, run the cleanup mode immediately:
+
+```text
+node RUNNER --dir RUNDIR --run N --cleanup-task --task tNNN --repo <repo>
+```
+
+This mode spawns no agent. It archives the recorded workspace, runs `git worktree prune` in
+`<repo>`, and deletes the recorded branch with `git branch -d`. The runner records the `archive`,
+`prune`, and `branch` phases in `.workspace.json`, so a process death between phases can be
+resumed safely.
+
+The cleanup result is one of:
+
+- `cleaned`: cleanup completed and the runner recorded a state change during this invocation.
+- `already-clean`: all three phases were already complete; there was nothing left to change.
+- `refused`: cleanup stopped for a safety or recording failure, with a named `reason` and the
+  completed phase records preserved.
+
+For every `refused` result, leave any unresolved resource in place and record the result, phase
+statuses, and reason in `Leftovers`.
+`agent_alive` is a `refused` result when a recorded agent is still alive or its liveness cannot be
+read. Leave the workspace and branch in place, never stop an agent to clean it, and make recovery
+an explicit human action before rerunning cleanup. `branch_not_merged` means cleanup was invoked too
+early: the safe `git branch -d` was called before the branch was fully merged; leave the branch in
+place and do not replace it with a force delete. Other runner refusal reasons are
+`workspace_record_missing`,
+`workspace_record_unreadable`, `workspace_archive_failed`, `worktree_prune_failed`,
+`branch_delete_failed`, and `cleanup_record_failed`. Re-running the same command is idempotent and
+resumes any incomplete phase. A successful response can still carry `lingeringCwd: true` when the
+recorded worktree path exists; preserve that fact in `Leftovers`.
+
+Before writing `outcome.md`, perform a run-level sweep: reattempt cleanup for every merged task
+whose recorded result is not `cleaned` or `already-clean`. Tasks in runs ending `escalated`,
+`failed-procedural`, or `stopped` that were not merged deliberately keep their worktrees and
+unmerged branches as evidence; name those tasks in the outcome instead of sweeping them away.
 
 ### The orchestrator never edits a file
 
@@ -272,6 +312,8 @@ system checks.
     t001/
       brief.md              orchestrator's task for the implementer
       result.md             implementer's report
+      .worktree             runner-recorded checkout path
+      .workspace.json       runner-owned workspace, branch, agent, and cleanup record
       blocker.md            optional: implementer stopped and why
       review-1.md           reviewer
       review-2.md           independent cross-review, only when needed
@@ -307,6 +349,56 @@ a human who chooses to step in, not for one the run waits on.
 `escalated` is a successful orchestration, not a failure. Finding out that a plan cannot be built
 as written is the loop working.
 
+`shipped` requires that cleanup was attempted and its result recorded for every merged task; it
+does not require every cleanup attempt to succeed. A refused cleanup belongs in `Leftovers`, not in
+the `failed-procedural` status. Reserve `failed-procedural` for a missing or lost record that leaves
+the state of a task unknowable. The chain driver maps every status other than `shipped` and
+`escalated` to a stopped chain. Therefore cleanup refusal on an otherwise merged run must be
+reported as `shipped` with `Leftovers`, never as `failed-procedural` or `stopped`; use `escalated`
+only when work genuinely needs a new committee decision.
+
+## Leftovers
+
+Every `outcome.md` must contain this block, even when it is empty. The block is one fenced JSON
+object with a `tasks` array. Add exactly one entry for every task that is not fully cleaned or is
+deliberately retained, carrying the task id, branch, recorded worktree path, workspace identity,
+all three cleanup phase outcomes, and a named reason:
+
+```json
+{
+  "tasks": [
+    {
+      "task": "t001",
+      "branch": "r001-t001",
+      "worktree": "<recorded cwd>",
+      "workspaceId": "<recorded workspace id>",
+      "phases": {
+        "archive": "archived",
+        "prune": "pruned",
+        "branch": "branch_not_merged"
+      },
+      "reason": "branch_not_merged"
+    }
+  ]
+}
+```
+
+For an empty run, the block is:
+
+```json
+{"tasks":[]}
+```
+
+Copy each phase's `status` from the cleanup response and
+use JSON `null` when that phase has no record. Keep the required identity/path keys with JSON
+`null` when a missing or unreadable record cannot supply them, and use
+`workspace_record_missing` or `workspace_record_unreadable` as the reason. Use the runner's named
+refusal reason, such as
+`agent_alive` or `branch_not_merged`; for a deliberately retained unmerged task, use the terminal
+status (`escalated`, `failed-procedural`, or `stopped`) as its reason. A `lingeringCwd: true` result
+is also a `Leftovers` entry with reason `lingeringCwd`. The fixed first-line `status:` contract is
+unchanged: this block makes a `shipped` run's remaining cleanup state explicit and machine-readable.
+
 ## Running roles
 
 The orchestrator never runs the agent CLI itself. It calls the runner, which reads
@@ -319,11 +411,19 @@ node RUNNER --dir RUNDIR --run 1 --role implementer --task t001 --brief tasks/t0
 node RUNNER --dir RUNDIR --run 1 --role reviewer    --task t001 --brief tasks/t001/brief.md
 node RUNNER --dir RUNDIR --run 1 --role reviewer    --task t001 --brief tasks/t001/brief.md --independent
 
+# after a successful merge: clean the recorded workspace, worktree metadata, and branch
+node RUNNER --dir RUNDIR --run 1 --cleanup-task --task t001 --repo <repo>
+
 # rework after a confirmed defect: the recorded worktree as --repo, no --worktree, next attempt
 node RUNNER --dir RUNDIR --run 1 --role implementer --task t001 --brief tasks/t001/rework-1.md \
             --repo "$(cat RUNDIR/tasks/t001/.worktree)" --attempt 2
 node RUNNER --dir RUNDIR --run 1 --role reviewer    --task t001 --brief tasks/t001/rework-1.md --attempt 2
 ```
+
+On the first implementer launch, the runner passes `--worktree-slug rNNN-tNNN`,
+`--new-branch rNNN-tNNN`, and `--new-workspace worktree`, then records the launch identity in
+`tasks/<task>/.workspace.json`. That sidecar is the only durable workspace identity; do not
+hand-edit it. The `.worktree` file remains the recorded path used by the rework command.
 
 **`--attempt` is what lets the loop turn.** Outputs are keyed by it — attempt 1 writes `result.md`
 and `review-1.md`, attempt 2 writes `result-a2.md` and `review-1-a2.md`. Without it a rework aims at
@@ -334,7 +434,12 @@ is also how the three-attempt brake stays checkable afterwards.
 `--worktree` and `--repo` are not interchangeable. `--repo` says *where the implementer works*;
 `--worktree` additionally asks Paseo for a **new** checkout branched from that repository. A rework
 passes the first and omits the second, because the branch it must build on already exists and a
-fresh worktree would start again from main.
+fresh worktree would start again from the repository's starting point. Treat `--worktree` and
+`--attempt > 1` as mutually exclusive dispatch modes: the former creates the first checkout, while
+the latter reuses the recorded one. On a rework the runner reads `.workspace.json` and adds
+`--workspace <recorded id>` automatically. This explicit workspace is necessary because a bare
+`--cwd` can lose to the caller workspace when the role is launched agent-scoped; the recorded id
+keeps the rework on the original worktree.
 
 `RUNNER` is whichever of these exists:
 

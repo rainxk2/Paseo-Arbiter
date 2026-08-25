@@ -10,6 +10,7 @@
 // terminal files a real agent would.
 
 import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import os from "node:os";
 import { pathToFileURL, TEST_ROOTS } from "./test-roots.mjs";
@@ -57,7 +58,10 @@ function makeStages(script) {
     if (kind === "arbiter") {
       judgement += 1;
       const jid = `j${String(judgement).padStart(3, "0")}`;
-      writeFileSync(path.join(cwd, `${jid}-verdict.md`), `# Verdict\n\nstatus: converged\n\nStub.\n`);
+      const terminalFile = `${jid}-verdict.md`;
+      const terminalPath = path.join(cwd, terminalFile);
+      writeFileSync(terminalPath, `# Verdict\n\nstatus: converged\n\nStub.\n`);
+      writeFileSync(path.join(cwd, `${jid}-ready.json`), JSON.stringify({ judgementNumber: judgement, terminalFilename: terminalFile, terminalSha256: createHash("sha256").update(readFileSync(terminalPath)).digest("hex"), intentNonce: `stub-${jid}` }));
     } else {
       run += 1;
       const step = script[run - 1] || { outcome: "shipped" };

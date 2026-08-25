@@ -313,6 +313,21 @@ function committeeReady(dir, n) {
   return readReadyMarker(dir, n, terminal);
 }
 
+// A failed stage can leave its terminal just before it writes the ready marker. Give that close
+// protocol a short recovery window, never another full stage deadline.
+const RECOVERY_READY_GRACE_MS = 30 * 1000;
+const RECOVERY_READY_POLL_MS = 1000;
+
+async function waitForCommitteeReady(dir, n) {
+  const deadline = Date.now() + RECOVERY_READY_GRACE_MS;
+  let ready = committeeReady(dir, n);
+  while (!ready.ok && Date.now() < deadline) {
+    await sleep(Math.min(RECOVERY_READY_POLL_MS, deadline - Date.now()));
+    ready = committeeReady(dir, n);
+  }
+  return ready;
+}
+
 function committeeTerminal(dir, n) {
   const jid = jidOf(n);
   for (const [file, kind] of [
@@ -334,12 +349,14 @@ function cleanIntentValue(value) {
     .trim();
 }
 
+// Canonical adoption-intent.md fields are one per line: `Project:`, `Judgement:`, `Nonce:`, etc.
 function intentField(text, names) {
   const wanted = new Set(names.map((name) => name.toLowerCase()));
   for (const line of String(text).split(/\r?\n/)) {
-    const match = /^\s*(?:[-*]\s*)?(?:\*\*)?([a-z][a-z -]*)(?:\*\*)?\s*[:=]\s*(.*?)\s*$/.exec(line);
-    if (!match || !wanted.has(match[1].trim().toLowerCase())) continue;
-    return cleanIntentValue(match[2]);
+    const match = /^\s*(?:[-*]\s*)?(?:\*\*([a-z][a-z _-]*)[:=]\*\*|(?:\*\*)?([a-z][a-z _-]*)(?:\*\*)?\s*[:=])\s*(.*?)\s*$/i.exec(line);
+    const key = match && (match[1] || match[2]);
+    if (!key || !wanted.has(key.trim().toLowerCase())) continue;
+    return cleanIntentValue(match[3]);
   }
   return null;
 }
@@ -449,7 +466,13 @@ function validateAdoption(fromJudgement, explicitProject) {
     );
   }
   const intentNonce = intentField(intentText, ["nonce", "intent nonce", "intent-nonce", "intent_nonce"]);
-  if (intentNonce && ready.marker.intentNonce.trim() !== intentNonce) {
+  if (!intentNonce) {
+    return adoptionFailure(
+      "adoption_intent_nonce_unreadable",
+      `adoption-intent.md does not contain a readable nonce in ${dir}`,
+    );
+  }
+  if (ready.marker.intentNonce.trim() !== intentNonce) {
     return adoptionFailure(
       "adoption_intent_mismatch",
       `ready marker nonce does not match adoption-intent.md in ${dir}`,
@@ -465,7 +488,7 @@ function validateAdoption(fromJudgement, explicitProject) {
     terminal,
     marker: ready.marker,
     intentPath,
-    intentNonce: intentNonce || ready.marker.intentNonce.trim(),
+    intentNonce,
   };
 }
 
@@ -936,17 +959,19 @@ export async function runChain(o, { runStage = runDriver } = {}) {
       return await finish(chainLog, "failed", `arbiter produced no terminal file: ${jres.reason}`, links);
     }
     if (!terminal) return await finish(chainLog, "failed", "terminal_file_missing: arbiter stage ended without a terminal file", links);
-    if (adoptedThisIteration || runStage === runDriver) {
-      const ready = committeeReady(jdir, jn);
-      if (!ready.ok) {
-        return await finish(
-          chainLog,
-          "failed",
-          `judgement ${jidOf(jn)} is not ready: ${ready.reason}`,
-          links,
-          ready.reason,
-        );
-      }
+    const ready = !jres.ok ? await waitForCommitteeReady(jdir, jn) : committeeReady(jdir, jn);
+    if (!ready.ok) {
+      log(
+        chainLog,
+        `judgement ${jidOf(jn)} found terminal ${terminal.file} (${terminal.kind}) but discarded it: readiness gate ${ready.reason}`,
+      );
+      return await finish(
+        chainLog,
+        "failed",
+        `judgement ${jidOf(jn)} is not ready: ${ready.reason}`,
+        links,
+        ready.reason,
+      );
     }
     links.push({ kind: "judgement", id: jidOf(jn), dir: jdir, outcome: terminal.kind });
     log(chainLog, `judgement ${jidOf(jn)} → ${terminal.file}`);

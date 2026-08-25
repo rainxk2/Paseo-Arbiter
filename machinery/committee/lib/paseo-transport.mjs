@@ -125,9 +125,9 @@ export function assertPromptSane(prompt, required = []) {
 
 export const LAUNCH_TIMEOUT_GRACE_MS = 1000;
 
-function terminateProcessTree(child) {
+function terminateProcessTree(child, taskkillPath) {
   if (process.platform === "win32") {
-    const taskkill = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+    const taskkill = taskkillPath ?? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
     return new Promise((resolve) => {
       execFile(
         taskkill,
@@ -159,7 +159,10 @@ function terminateProcessTree(child) {
   return Promise.resolve();
 }
 
-export function runPaseo(args, { timeoutMs = 0, timeoutGraceMs = LAUNCH_TIMEOUT_GRACE_MS } = {}) {
+export function runPaseo(
+  args,
+  { timeoutMs = 0, timeoutGraceMs = LAUNCH_TIMEOUT_GRACE_MS, taskkillPath } = {},
+) {
   return new Promise((resolve) => {
     let cli;
     try {
@@ -192,7 +195,7 @@ export function runPaseo(args, { timeoutMs = 0, timeoutGraceMs = LAUNCH_TIMEOUT_
       ? setTimeout(() => {
           timedOut = true;
           try {
-            Promise.resolve(terminateProcessTree(child)).catch(() => {
+            Promise.resolve(terminateProcessTree(child, taskkillPath)).catch(() => {
               /* the grace timer below still settles even if the kill attempt fails */
             });
           } catch {

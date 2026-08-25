@@ -143,7 +143,7 @@ function killForCleanup(pid) {
   }
 }
 
-function runProbe(script, env, timeoutMs = 3000) {
+function runProbe(script, env, timeoutMs = 4000) {
   const probe = spawn(process.execPath, [script], {
     detached: process.platform !== "win32",
     env,
@@ -208,7 +208,9 @@ section("runPaseo — bounded launches report timeout and kill the process tree"
   }
 }
 
-// A timeout result must not depend on taskkill being discoverable through PATH. Run this in a
+section("runPaseo — a failed tree kill still settles through the grace path");
+
+// A timeout whose tree kill cannot start must still settle through the grace path. Run this in a
 // separate process so a regression that leaves its child pipe open is bounded and can be cleaned up
 // without hanging this suite. The fake CLI writes its own pid before creating the grandchild, so the
 // fixture's startup phase is observable even when a short bound fires under a cold process launch.
@@ -216,10 +218,11 @@ if (process.platform === "win32") {
   const fake = makeFakePaseo();
   const state = path.join(fake.dir, "stripped-path-state");
   const probeScript = path.join(fake.dir, "timeout-probe.mjs");
+  const missingTaskkill = path.join(fake.dir, "missing-taskkill.exe");
   writeFileSync(
     probeScript,
     `import { runPaseo } from ${JSON.stringify(pathToFileURL(TEST_ROOTS.transport).href)};\n` +
-      `const result = await runPaseo(["run", "slow"], { timeoutMs: 300 });\n` +
+      `const result = await runPaseo(["run", "slow"], { timeoutMs: 300, taskkillPath: ${JSON.stringify(missingTaskkill)} });\n` +
       `process.stdout.write(JSON.stringify(result));\n`,
   );
   try {
@@ -236,8 +239,9 @@ if (process.platform === "win32") {
     } catch {
       /* the assertions below report the missing result */
     }
-    eq(result && result.timedOut, true, "a stripped-PATH timeout still carries the timeout marker");
-    eq(result && result.reason, "launch_timeout", "a stripped-PATH timeout still names launch_timeout");
+    eq(result && result.timedOut, true, "a failed tree kill still carries the timeout marker");
+    eq(result && result.reason, "launch_timeout", "a failed tree kill still names launch_timeout");
+    eq(result && result.code, null, "the grace path resolves a failed tree kill with a null exit code");
   } finally {
     if (existsSync(`${state}.grandchild.pid`)) killForCleanup(readFileSync(`${state}.grandchild.pid`, "utf8").trim());
     rmSync(fake.dir, { recursive: true, force: true });
@@ -453,6 +457,7 @@ section("awaitCompletion — permission becomes terminal after persistent wall-c
         FAKE_PASEO_COMPLETE_FILE: undefined,
       },
       async () => {
+        const blockedStartedAt = Date.now();
         const blocked = await T.awaitCompletion({
           file: path.join(dir, "blocked.md"),
           stubMarker: marker,
@@ -460,9 +465,11 @@ section("awaitCompletion — permission becomes terminal after persistent wall-c
           deadlineMs: Date.now() + 2000,
           progressDir: dir,
           pollMs: 5,
-          permissionGraceMs: 100,
+          permissionGraceMs: 400,
         });
         eq(blocked, "blocked_on_permission", "persistent permission reaches the terminal verdict");
+        const blockedElapsedMs = Date.now() - blockedStartedAt;
+        check(blockedElapsedMs >= 400, "the permission verdict waits at least its wall-clock grace", `${blockedElapsedMs}ms`);
 
         const continuedFile = path.join(dir, "continued.md");
         process.env.FAKE_PASEO_STATE = path.join(dir, "continued-state");
@@ -486,7 +493,7 @@ section("awaitCompletion — permission becomes terminal after persistent wall-c
         const settlingFile = path.join(dir, "settling.md");
         process.env.FAKE_PASEO_STATE = path.join(dir, "settling-state");
         process.env.FAKE_PASEO_INSPECT_SEQUENCE = "permission,permission";
-        process.env.FAKE_PASEO_COMPLETE_FILE = undefined;
+        delete process.env.FAKE_PASEO_COMPLETE_FILE;
         const completionTimer = setTimeout(() => {
           writeFileSync(settlingFile, "# complete during settle\n");
           writeFileSync(`${settlingFile}.done`, "");
@@ -615,6 +622,7 @@ section("makeProgressWatcher — idle is not finished, so progress is measured o
   check(after > before, "with nothing written, the elapsed time grows", `${before}ms → ${after}ms`);
 
   check(T.IDLE_GRACE_MS >= 5 * 60 * 1000, "the grace window is generous enough for a background round", `${T.IDLE_GRACE_MS}ms`);
+  check(T.PERMISSION_GRACE_MS >= 15 * 1000, "the permission grace default is at least fifteen seconds", `${T.PERMISSION_GRACE_MS}ms`);
   eq(T.newestMtimeUnder(path.join(dir, "does-not-exist")), 0, "a missing directory is zero, not a throw");
   rmSync(dir, { recursive: true, force: true });
 }

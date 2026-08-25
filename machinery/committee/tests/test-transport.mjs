@@ -11,7 +11,7 @@
 // exactly the class of bug this file exists for. Recapture them with the commands named below when
 // the CLI changes.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -64,6 +64,7 @@ if (process.env.FAKE_PASEO_ARGS_FILE) writeFileSync(process.env.FAKE_PASEO_ARGS_
 
 if (args[0] === "run") {
   if (mode === "slow") {
+    writeFileSync(stateFile + ".pid", String(process.pid));
     const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
     writeFileSync(stateFile + ".grandchild.pid", String(grandchild.pid));
     setInterval(() => {}, 1000);
@@ -128,7 +129,8 @@ function killForCleanup(pid) {
   if (!pidAlive(pid)) return;
   try {
     if (process.platform === "win32") {
-      execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      const taskkill = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+      execFileSync(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
     } else {
       process.kill(-Number(pid), "SIGKILL");
     }
@@ -141,12 +143,43 @@ function killForCleanup(pid) {
   }
 }
 
+function runProbe(script, env, timeoutMs = 3000) {
+  const probe = spawn(process.execPath, [script], {
+    detached: process.platform !== "win32",
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  let out = "";
+  let err = "";
+  probe.stdout.on("data", (d) => (out += d));
+  probe.stderr.on("data", (d) => (err += d));
+  const completed = new Promise((resolve) => {
+    probe.on("error", (error) => resolve({ code: -1, out, err: String(error.message), probeTimedOut: false }));
+    probe.on("close", (code) => resolve({ code, out, err, probeTimedOut: false }));
+  });
+  let timer;
+  const bounded = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ code: null, out, err, probeTimedOut: true }), timeoutMs);
+  });
+  return Promise.race([completed, bounded]).then((result) => {
+    clearTimeout(timer);
+    if (result.probeTimedOut) {
+      killForCleanup(probe.pid);
+      probe.stdout.destroy();
+      probe.stderr.destroy();
+    }
+    return result;
+  });
+}
+
 // ---------------------------------------------------------------- runPaseo
 
-section("runPaseo ??bounded launches report timeout and kill the process tree");
+section("runPaseo — bounded launches report timeout and kill the process tree");
 {
   const fake = makeFakePaseo();
   const state = path.join(fake.dir, "run-state");
+  const launchPidFile = `${state}.pid`;
   const pidFile = `${state}.grandchild.pid`;
   try {
     await withEnvironment(
@@ -159,9 +192,10 @@ section("runPaseo ??bounded launches report timeout and kill the process tree");
         eq(normal.reason, undefined, "a normal close has no timeout reason");
 
         process.env.FAKE_PASEO_MODE = "slow";
-        const timed = await T.runPaseo(["run", "slow"], { timeoutMs: 300 });
+        const timed = await T.runPaseo(["run", "slow"], { timeoutMs: 1000 });
         eq(timed.timedOut, true, "a bound expiry is marked as timed out");
         eq(timed.reason, "launch_timeout", "a bound expiry names launch_timeout");
+        check(existsSync(launchPidFile), "the fake launch records its pid before spawning the grandchild");
         const pidRecorded = existsSync(pidFile);
         check(pidRecorded, "the fake launch records its spawned grandchild");
         const pid = pidRecorded ? readFileSync(pidFile, "utf8").trim() : "";
@@ -172,6 +206,44 @@ section("runPaseo ??bounded launches report timeout and kill the process tree");
     if (existsSync(pidFile)) killForCleanup(readFileSync(pidFile, "utf8").trim());
     rmSync(fake.dir, { recursive: true, force: true });
   }
+}
+
+// A timeout result must not depend on taskkill being discoverable through PATH. Run this in a
+// separate process so a regression that leaves its child pipe open is bounded and can be cleaned up
+// without hanging this suite. The fake CLI writes its own pid before creating the grandchild, so the
+// fixture's startup phase is observable even when a short bound fires under a cold process launch.
+if (process.platform === "win32") {
+  const fake = makeFakePaseo();
+  const state = path.join(fake.dir, "stripped-path-state");
+  const probeScript = path.join(fake.dir, "timeout-probe.mjs");
+  writeFileSync(
+    probeScript,
+    `import { runPaseo } from ${JSON.stringify(pathToFileURL(TEST_ROOTS.transport).href)};\n` +
+      `const result = await runPaseo(["run", "slow"], { timeoutMs: 300 });\n` +
+      `process.stdout.write(JSON.stringify(result));\n`,
+  );
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path"));
+    env.PATH = path.dirname(process.execPath);
+    env.PASEO_CLI = fake.cli;
+    env.FAKE_PASEO_MODE = "slow";
+    env.FAKE_PASEO_STATE = state;
+    const probe = await runProbe(probeScript, env);
+    eq(probe.probeTimedOut, false, "a stripped-PATH timeout probe settles within its outer bound");
+    let result = null;
+    try {
+      result = JSON.parse(probe.out.trim());
+    } catch {
+      /* the assertions below report the missing result */
+    }
+    eq(result && result.timedOut, true, "a stripped-PATH timeout still carries the timeout marker");
+    eq(result && result.reason, "launch_timeout", "a stripped-PATH timeout still names launch_timeout");
+  } finally {
+    if (existsSync(`${state}.grandchild.pid`)) killForCleanup(readFileSync(`${state}.grandchild.pid`, "utf8").trim());
+    rmSync(fake.dir, { recursive: true, force: true });
+  }
+} else {
+  check(true, "the stripped-PATH taskkill probe is Windows-specific");
 }
 
 // ---------------------------------------------------------------- parseJsonObject
@@ -365,7 +437,7 @@ section("parseDuration");
 
 // ---------------------------------------------------------------- awaitCompletion permission state
 
-section("awaitCompletion ??permission becomes terminal only after two consecutive polls");
+section("awaitCompletion — permission becomes terminal after persistent wall-clock grace");
 {
   const fake = makeFakePaseo();
   const dir = path.join(fake.dir, "await");
@@ -388,8 +460,9 @@ section("awaitCompletion ??permission becomes terminal only after two consecutiv
           deadlineMs: Date.now() + 2000,
           progressDir: dir,
           pollMs: 5,
+          permissionGraceMs: 100,
         });
-        eq(blocked, "blocked_on_permission", "two consecutive permission polls are terminal");
+        eq(blocked, "blocked_on_permission", "persistent permission reaches the terminal verdict");
 
         const continuedFile = path.join(dir, "continued.md");
         process.env.FAKE_PASEO_STATE = path.join(dir, "continued-state");
@@ -402,12 +475,36 @@ section("awaitCompletion ??permission becomes terminal only after two consecutiv
           deadlineMs: Date.now() + 2000,
           progressDir: dir,
           pollMs: 5,
+          permissionGraceMs: 1000,
         });
         eq(continued, "complete", "a permission sighting followed by running continues waiting");
         check(
           Number(readFileSync(path.join(dir, "continued-state.inspect-count"), "utf8")) >= 2,
           "the transient permission case reaches its following poll",
         );
+
+        const settlingFile = path.join(dir, "settling.md");
+        process.env.FAKE_PASEO_STATE = path.join(dir, "settling-state");
+        process.env.FAKE_PASEO_INSPECT_SEQUENCE = "permission,permission";
+        process.env.FAKE_PASEO_COMPLETE_FILE = undefined;
+        const completionTimer = setTimeout(() => {
+          writeFileSync(settlingFile, "# complete during settle\n");
+          writeFileSync(`${settlingFile}.done`, "");
+        }, 1000);
+        try {
+          const settled = await T.awaitCompletion({
+            file: settlingFile,
+            stubMarker: marker,
+            agentId: "fake-agent",
+            deadlineMs: Date.now() + 2000,
+            progressDir: dir,
+            pollMs: 5,
+            permissionGraceMs: 100,
+          });
+          eq(settled, "complete", "a worker finishing during permission settle is reported complete");
+        } finally {
+          clearTimeout(completionTimer);
+        }
       },
     );
   } finally {
@@ -417,7 +514,7 @@ section("awaitCompletion ??permission becomes terminal only after two consecutiv
 
 // ---------------------------------------------------------------- label recovery
 
-section("findAgentByLabels ??recovery never guesses among label matches");
+section("findAgentByLabels — recovery never guesses among label matches");
 {
   const fake = makeFakePaseo();
   const argsFile = path.join(fake.dir, "ls-args.json");
@@ -431,6 +528,13 @@ section("findAgentByLabels ??recovery never guesses among label matches");
         FAKE_PASEO_LS_FILE: path.join(FIX, "ls-empty.json"),
       },
       async () => {
+        const missingLabels = await T.findAgentByLabels(undefined);
+        eq(missingLabels.status, "error", "missing labels are an explicit error");
+        eq(missingLabels.reason, "no_labels", "missing labels name no_labels");
+        const emptyLabels = await T.findAgentByLabels([]);
+        eq(emptyLabels.status, "error", "empty labels are an explicit error");
+        eq(emptyLabels.reason, "no_labels", "empty labels name no_labels");
+
         const none = await T.findAgentByLabels(labels);
         eq(none.status, "none", "zero label matches are explicit");
         eq(none.agent, null, "zero matches do not produce an agent");
@@ -450,6 +554,13 @@ section("findAgentByLabels ??recovery never guesses among label matches");
         check(args.includes("-g"), "label recovery asks for the global agent listing");
         eq(args.filter((arg) => arg === "--label").length, labels.length, "every label is passed as a filter");
         check(labels.every((label) => args.includes(label)), "the label filters are passed together as an AND set");
+
+        const timedOut = await T.findAgentByLabels(labels, {
+          run: async () => ({ code: null, out: "", err: "", timedOut: true, reason: "launch_timeout" }),
+        });
+        eq(timedOut.status, "error", "a timed-out label listing is an explicit error");
+        eq(timedOut.reason, "launch_timeout", "a timed-out label listing preserves launch_timeout");
+        eq(timedOut.timedOut, true, "a timed-out label listing preserves its timeout marker");
       },
     );
   } finally {

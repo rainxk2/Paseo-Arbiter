@@ -123,11 +123,14 @@ export function assertPromptSane(prompt, required = []) {
 
 // ---------------------------------------------------------------- process
 
+export const LAUNCH_TIMEOUT_GRACE_MS = 1000;
+
 function terminateProcessTree(child) {
   if (process.platform === "win32") {
+    const taskkill = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
     return new Promise((resolve) => {
       execFile(
-        "taskkill",
+        taskkill,
         ["/PID", String(child.pid), "/T", "/F"],
         { windowsHide: true },
         (error) => {
@@ -156,7 +159,7 @@ function terminateProcessTree(child) {
   return Promise.resolve();
 }
 
-export function runPaseo(args, { timeoutMs = 0 } = {}) {
+export function runPaseo(args, { timeoutMs = 0, timeoutGraceMs = LAUNCH_TIMEOUT_GRACE_MS } = {}) {
   return new Promise((resolve) => {
     let cli;
     try {
@@ -175,20 +178,33 @@ export function runPaseo(args, { timeoutMs = 0 } = {}) {
     let out = "";
     let err = "";
     let timedOut = false;
-    let treeTermination = null;
     let settled = false;
     let timer = null;
+    let graceTimer = null;
     const finish = (result) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
-      Promise.resolve(treeTermination)
-        .then(() => resolve(timedOut ? { ...result, timedOut: true, reason: "launch_timeout" } : result));
+      if (graceTimer) clearTimeout(graceTimer);
+      resolve(timedOut ? { ...result, timedOut: true, reason: "launch_timeout" } : result);
     };
     timer = timeoutMs > 0
       ? setTimeout(() => {
           timedOut = true;
-          treeTermination = terminateProcessTree(child);
+          try {
+            Promise.resolve(terminateProcessTree(child)).catch(() => {
+              /* the grace timer below still settles even if the kill attempt fails */
+            });
+          } catch {
+            /* the grace timer below still settles even if the kill attempt throws */
+          }
+          graceTimer = setTimeout(() => {
+            // A surviving grandchild can keep the launcher's stdio pipes open after its parent dies.
+            // Release those handles before settling so a failed tree kill cannot keep the caller open.
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+            finish({ code: null, out, err });
+          }, timeoutGraceMs);
         }, timeoutMs)
       : null;
     child.stdout.on("data", (d) => (out += d));
@@ -292,8 +308,18 @@ export function parseDuration(text) {
 // `-g` is required because the default `paseo ls` is directory-scoped, while repeated `--label`
 // arguments are an AND filter for the complete dispatch label set.
 export async function findAgentByLabels(labels, { timeoutMs = 30000, run = runPaseo } = {}) {
+  if (!Array.isArray(labels) || labels.length === 0) return { status: "error", reason: "no_labels" };
   const labelArgs = labels.flatMap((label) => ["--label", label]);
   const result = await run(["ls", "-g", ...labelArgs, "--json"], { timeoutMs });
+  if (result && (result.timedOut === true || result.reason === "launch_timeout")) {
+    return {
+      status: "error",
+      reason: "launch_timeout",
+      timedOut: true,
+      code: result.code,
+      err: result.err || "",
+    };
+  }
   if (result && result.code !== undefined && result.code !== 0) {
     return { status: "error", reason: "ls_failed", code: result.code, err: result.err || "" };
   }
@@ -476,26 +502,39 @@ export function readAgentState(text) {
 }
 
 // `paseo run` may return the moment its agent raises a permission request, with status "permission".
-// One sighting can be transient while an approver answers it; two consecutive sightings are terminal
-// because no approver is expected to clear a request after that point.
-export async function awaitCompletion({ file, stubMarker, agentId, deadlineMs, progressDir, pollMs = 3000 }) {
-  const settle = async () => {
+// A sighting can be transient while an approver answers it; a request that persists through the grace
+// window is terminal because no approver has cleared it in a reasonable amount of time.
+export const PERMISSION_GRACE_MS = 15 * 1000;
+
+export async function awaitCompletion({
+  file,
+  stubMarker,
+  agentId,
+  deadlineMs,
+  progressDir,
+  pollMs = 3000,
+  permissionGraceMs = PERMISSION_GRACE_MS,
+}) {
+  const settle = async (fallback = null) => {
     await sleep(2000); // a sentinel written moments before the turn ended
     const s = outputState(file, stubMarker);
-    return s === "complete" ? "complete" : s === "stub" ? "stub_only" : "no_output";
+    if (s === "complete") return "complete";
+    if (fallback) return fallback;
+    return s === "stub" ? "stub_only" : "no_output";
   };
   // Progress is measured where the worker writes, which is its output file's directory unless the
   // caller names a wider one.
   const watcher = makeProgressWatcher(progressDir || path.dirname(file));
   let errors = 0;
-  let permissionPolls = 0;
+  let permissionSince = null;
   while (Date.now() < deadlineMs) {
     if (outputState(file, stubMarker) === "complete") return "complete";
     const { status, error } = readAgentState(await inspectAgent(agentId));
     if (status === "permission") {
-      if (++permissionPolls >= 2) return "blocked_on_permission";
+      if (permissionSince === null) permissionSince = Date.now();
+      if (Date.now() - permissionSince >= permissionGraceMs) return settle("blocked_on_permission");
     } else {
-      permissionPolls = 0;
+      permissionSince = null;
     }
     // Idle alone proves nothing: an agent that launched a background command and ended its turn to
     // wait for it is idle for the whole of that command. Only idle *and* nothing written for the

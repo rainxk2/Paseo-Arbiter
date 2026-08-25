@@ -71,8 +71,6 @@ function makeStages(script) {
   return { runStage, seen };
 }
 
-const noApprover = () => ({ control: { stop: false }, approver: { done: Promise.resolve() } });
-
 async function scenario(name, script, maxJudgements = 3) {
   reset();
   const { runStage, seen } = makeStages(script);
@@ -85,7 +83,7 @@ async function scenario(name, script, maxJudgements = 3) {
       judgementTimeout: "1m",
       runTimeout: "1m",
     },
-    { runStage, chainApprover: noApprover },
+    { runStage },
   );
   console.log(`\n--- ${name}: ${out.status} (${out.message})`);
   return { out, seen };

@@ -22,26 +22,22 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const LIB = path.join(process.env.COMMITTEE_HOME || path.join(homedir(), ".committee"), "lib", "paseo-transport.mjs");
 const T = await import(pathToFileURL(LIB).href);
 const {
-  READ_TOOLS, EDIT_TOOLS, resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
-  lastJsonObject, readAgentState, inspectAgent, sleep, startPermissionApprover, parseDuration,
-  makeProgressWatcher, IDLE_GRACE_MS,
+  resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
+  lastJsonObject, readAgentState, inspectAgent, sleep, parseDuration,
+  makeProgressWatcher, IDLE_GRACE_MS, PERMISSION_GRACE_MS, findAgentByLabels, staggerSameProvider,
 } = T;
 
 const DEFAULT_MAX_JUDGEMENTS = 3;
 const DEFAULT_JUDGEMENT_TIMEOUT = "60m";
 const DEFAULT_RUN_TIMEOUT = "90m";
 
-// Nothing is refused — this is only the set considered ordinary, so a driver agent reaching for
-// anything else is recorded in the chain log instead of being stalled.
-const ORDINARY_TOOLS = new Set([...READ_TOOLS, ...EDIT_TOOLS]);
-
 // ---------------------------------------------------------------- config
 
 function loopConfig() {
   const p = path.join(process.env.COMMITTEE_HOME || path.join(homedir(), ".committee"), "loop.json");
   const fallback = {
-    arbiter: { provider: "claude", model: "claude-opus-5", thinking: "high", mode: "acceptEdits" },
-    orchestrator: { provider: "claude", model: "claude-opus-5", thinking: "high", mode: "acceptEdits" },
+    arbiter: { provider: "claude", model: "claude-opus-5", thinking: "high", mode: "bypassPermissions" },
+    orchestrator: { provider: "claude", model: "claude-opus-5", thinking: "high", mode: "bypassPermissions" },
   };
   if (!existsSync(p)) return fallback;
   try {
@@ -50,6 +46,30 @@ function loopConfig() {
   } catch {
     return fallback;
   }
+}
+
+// The chain has no permission approver, so a mode that can prompt would leave a stage waiting
+// until its deadline with no one able to answer it. These are the provider/mode pairs known to
+// complete without an interactive permission request; an unknown pair fails closed.
+const NONINTERACTIVE_MODES = new Map([
+  ["claude", new Set(["bypassPermissions"])],
+  ["codex", new Set(["full-access"])],
+]);
+
+function loopConfigModeError(cfg) {
+  for (const role of ["arbiter", "orchestrator"]) {
+    const roleCfg = cfg && cfg[role];
+    const provider = roleCfg && typeof roleCfg.provider === "string" ? roleCfg.provider.trim() : "";
+    const mode = roleCfg && typeof roleCfg.mode === "string" ? roleCfg.mode.trim() : "";
+    const knownModes = NONINTERACTIVE_MODES.get(provider);
+    if (!provider || !mode || !knownModes || !knownModes.has(mode)) {
+      return {
+        reason: "loop_config_noninteractive_mode_invalid",
+        message: `${role} requires a known noninteractive mode for provider ${provider || "<missing>"}; got ${mode || "<missing>"}.`,
+      };
+    }
+  }
+  return null;
 }
 
 // Overridable for the same reason COMMITTEE_HOME is, and for one more: `test-reopen.mjs` drives the
@@ -85,43 +105,55 @@ function nextNumberedDir(parent, prefix) {
 
 // ---------------------------------------------------------------- driver agents
 
-// One approver covers the whole chain, not one per stage.
-//
-// A per-stage approver is stopped as soon as that stage's terminal file appears — and the agent is
-// usually still working at that moment. A live arbiter wrote its verdict, the driver moved on to
-// orchestration and shut the approver down, and the arbiter then blocked forever on the disclosure
-// step with nobody left to answer it. A chain-wide approver keeps answering every driver agent for
-// as long as the chain runs.
-function startChainApprover(project) {
-  const control = { stop: false };
-  const approver = startPermissionApprover({
-    labels: [`chain=${project}`],
-    notable: ORDINARY_TOOLS,
-    control,
-  });
-  return { control, approver };
-}
-
 async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDone }) {
   const args = ["run", "--provider", cfg.provider];
   if (cfg.model) args.push("--model", cfg.model);
   if (cfg.thinking) args.push("--thinking", cfg.thinking);
   if (cfg.mode) args.push("--mode", cfg.mode);
-  args.push("--cwd", cwd, "--title", title);
+  args.push("-d", "--cwd", cwd, "--title", title);
   for (const l of labels) args.push("--label", l);
-  args.push("--wait-timeout", timeout, "--json", prompt);
+  args.push("--json", prompt);
 
   const sane = assertPromptSane(prompt, [cwd]);
   if (!sane.ok) return { ok: false, reason: sane.reason };
   const safe = assertShellSafe(resolvePaseo(), args);
   if (!safe.ok) return { ok: false, reason: safe.reason, detail: safe.detail };
 
+  // Same provider, same CLI home, same state database: two of them booting together corrupts it.
+  // The stage deadline starts after this courtesy wait, so the configured working time is not
+  // silently consumed by a stagger intended only to protect the provider's state database.
+  await staggerSameProvider(cfg.provider);
   const deadlineMs = Date.now() + parseDuration(timeout);
-  const res = await runPaseo(args);
+  const res = await runPaseo(args, { timeoutMs: 60000 });
   const parsed = lastJsonObject(res.out);
-  const agentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
+  let agentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
+  const launchTimedOut = res.timedOut === true || res.reason === "launch_timeout";
+  let recovery = null;
+  if (launchTimedOut && !agentId) {
+    try {
+      recovery = await findAgentByLabels(labels);
+    } catch (e) {
+      recovery = { status: "error", reason: "label_recovery_failed", detail: String(e && e.message ? e.message : e) };
+    }
+    if (recovery.status === "found") {
+      const candidate = recovery.agent;
+      const recoveredId = typeof candidate === "string"
+        ? candidate
+        : candidate && (candidate.agentId || candidate.id || candidate.Id);
+      if (typeof recoveredId === "string" && recoveredId) agentId = recoveredId;
+    }
+  }
+  if (launchTimedOut && !agentId) {
+    const detail = recovery
+      ? `${recovery.status}${recovery.reason ? `:${recovery.reason}` : ""}`
+      : "not_attempted";
+    return { ok: false, reason: "launch_timeout", detail, agentId: null };
+  }
   if (!agentId && res.code !== 0) {
     return { ok: false, reason: "spawn_failed", detail: (res.err || res.out).trim().slice(0, 400) };
+  }
+  if (!agentId) {
+    return { ok: false, reason: "agent_id_missing" };
   }
   // A stage is finished when its terminal file exists — not when a launcher says so, and not when
   // the agent goes idle.
@@ -135,9 +167,22 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
   // appearing, which is the same signal everything else here trusts.
   const watcher = makeProgressWatcher(cwd);
   let errors = 0;
+  let permissionSince = null;
   while (Date.now() < deadlineMs) {
     if (isDone()) return { ok: true, agentId };
     const { status, error } = readAgentState(await inspectAgent(agentId));
+    if (status === "permission" || status === "blocked_on_permission") {
+      if (isDone()) return { ok: true, agentId };
+      if (status === "blocked_on_permission") {
+        return { ok: false, reason: "blocked_on_permission", agentId };
+      }
+      if (permissionSince === null) permissionSince = Date.now();
+      if (Date.now() - permissionSince >= (PERMISSION_GRACE_MS ?? 15000)) {
+        return { ok: false, reason: "blocked_on_permission", agentId };
+      }
+    } else {
+      permissionSince = null;
+    }
     if (status === "idle" && watcher.sinceChange() > IDLE_GRACE_MS) {
       await sleep(3000);
       return isDone() ? { ok: true, agentId } : { ok: false, reason: "idle_without_terminal_file", agentId };
@@ -397,7 +442,7 @@ async function main() {
 // escalation reopening a judgement — that depends on an agent choosing to escalate. Everything the
 // driver itself decides (which stage runs next, when a question is a repeat, when to stop) is the
 // same code in both cases.
-export async function runChain(o, { runStage = runDriver, chainApprover = startChainApprover } = {}) {
+export async function runChain(o, { runStage = runDriver } = {}) {
   const project = o.project || path.basename(o.repo);
   const cfg = loopConfig();
   const judgeRoot = path.join(documentsRoot(), "Committee", project);
@@ -409,13 +454,14 @@ export async function runChain(o, { runStage = runDriver, chainApprover = startC
   if (!existsSync(chainLog)) writeFileSync(chainLog, `# Chain log — ${project}\n\n`);
   log(chainLog, `chain start: problem=${path.basename(o.problem)} repo=${o.repo}`);
 
-  // One approver for the whole chain. Started here and stopped only in finish(), so no driver
-  // agent is ever left running with nobody to answer its permission requests.
-  const chain = chainApprover(project);
-
   const asked = [];
   const links = [];
   let seed = null;
+
+  const modeError = loopConfigModeError(cfg);
+  if (modeError) {
+    return await finish(chainLog, "failed", `${modeError.reason}: ${modeError.message}`, links);
+  }
 
   for (let j = 1; j <= o.maxJudgements; j++) {
     // ---- committee
@@ -427,7 +473,7 @@ export async function runChain(o, { runStage = runDriver, chainApprover = startC
       prompt: jprompt,
       cwd: jdir,
       labels: [`chain=${project}`, `stage=arbiter`, `judgement=${jidOf(jn)}`],
-      title: `Loop arbiter ${jidOf(jn)}`,
+      title: `Loop Arbiter J${String(jn).padStart(3, "0")}`,
       timeout: o.judgementTimeout,
       cfg: cfg.arbiter,
       isDone: () => committeeTerminal(jdir, jn) !== null,
@@ -435,13 +481,14 @@ export async function runChain(o, { runStage = runDriver, chainApprover = startC
     const terminal = committeeTerminal(jdir, jn);
     if (!jres.ok && !terminal) {
       log(chainLog, `judgement ${jidOf(jn)} produced no terminal file (${jres.reason})`);
-      return await finish(chainLog, "failed", `arbiter produced no terminal file: ${jres.reason}`, links, chain);
+      return await finish(chainLog, "failed", `arbiter produced no terminal file: ${jres.reason}`, links);
     }
+    if (!terminal) return await finish(chainLog, "failed", "terminal_file_missing: arbiter stage ended without a terminal file", links);
     links.push({ kind: "judgement", id: jidOf(jn), dir: jdir, outcome: terminal.kind });
     log(chainLog, `judgement ${jidOf(jn)} → ${terminal.file}`);
 
     if (terminal.kind === "error") {
-      return await finish(chainLog, "stopped", `committee ended with ${terminal.file}`, links, chain);
+      return await finish(chainLog, "stopped", `committee ended with ${terminal.file}`, links);
     }
     if (terminal.kind === "handoff") {
       // needs-evidence stays inside the committee: the check is one observation, and its result
@@ -466,7 +513,7 @@ export async function runChain(o, { runStage = runDriver, chainApprover = startC
       prompt: rprompt,
       cwd: rdir,
       labels: [`chain=${project}`, `stage=orchestrator`, `run=r${String(rn).padStart(3, "0")}`],
-      title: `Loop orchestrator r${String(rn).padStart(3, "0")}`,
+      title: `Loop Orchestrator R${String(rn).padStart(3, "0")}`,
       timeout: o.runTimeout,
       cfg: cfg.orchestrator,
       isDone: () => orchestrationOutcome(rdir) !== null,
@@ -474,43 +521,39 @@ export async function runChain(o, { runStage = runDriver, chainApprover = startC
     const outcome = orchestrationOutcome(rdir);
     if (!outcome) {
       log(chainLog, `run ${rn} produced no outcome file (${rres.reason})`);
-      return await finish(chainLog, "failed", `orchestrator produced no outcome file: ${rres.reason}`, links, chain);
+      return await finish(chainLog, "failed", `orchestrator produced no outcome file: ${rres.reason}`, links);
     }
     links.push({ kind: "run", id: `r${String(rn).padStart(3, "0")}`, dir: rdir, outcome: outcome.status });
     log(chainLog, `run ${rn} → ${outcome.status}`);
 
     if (outcome.status === "shipped") {
-      return await finish(chainLog, "shipped", `run ${rn} merged its work`, links, chain);
+      return await finish(chainLog, "shipped", `run ${rn} merged its work`, links);
     }
     if (outcome.status !== "escalated") {
-      return await finish(chainLog, "stopped", `run ${rn} ended as ${outcome.status}`, links, chain);
+      return await finish(chainLog, "stopped", `run ${rn} ended as ${outcome.status}`, links);
     }
 
     const question = escalationQuestion(rdir);
     if (!question) {
-      return await finish(chainLog, "failed", `run ${rn} escalated without a readable question`, links, chain);
+      return await finish(chainLog, "failed", `run ${rn} escalated without a readable question`, links);
     }
     if (alreadyAsked(question, asked)) {
       // The brake. The orchestrator was told not to do this; if it did anyway, the driver refuses
       // to spend a judgement on an answer the committee has already given.
       log(chainLog, `run ${rn} escalated a question already asked in this chain; refusing to reopen`);
-      return await finish(chainLog, "stopped", "escalated a question the committee has already answered", links, chain);
+      return await finish(chainLog, "stopped", "escalated a question the committee has already answered", links);
     }
     asked.push(question);
     seed = path.join(rdir, readdirSync(rdir).filter((f) => /^escalation-\d+\.md$/.test(f)).sort().pop());
     log(chainLog, `run ${rn} escalated: ${question.slice(0, 120)}`);
   }
 
-  return await finish(chainLog, "stopped", `reached the ${o.maxJudgements}-judgement cap`, links, chain);
+  return await finish(chainLog, "stopped", `reached the ${o.maxJudgements}-judgement cap`, links);
 }
 
 // Returns rather than exits: the process boundary belongs to main(), so runChain stays callable
 // from a test without taking the process down with it.
-async function finish(chainLog, status, message, links, chain) {
-  if (chain) {
-    chain.control.stop = true;
-    await chain.approver.done.catch(() => {});
-  }
+async function finish(chainLog, status, message, links) {
   log(chainLog, `chain end: ${status} — ${message}`);
   return { result: status === "failed" ? "failure" : "success", status, message, links, chainLog };
 }

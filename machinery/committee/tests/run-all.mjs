@@ -6,7 +6,7 @@
 
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { TEST_ROOTS } from "./test-roots.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -24,9 +24,18 @@ console.log(
     `  driver: ${TEST_ROOTS.driver}`,
 );
 
-function run(file, args) {
+const CHILD_ENV = {
+  ...process.env,
+  COMMITTEE_HOME: TEST_ROOTS.committeeHome,
+  COMMITTEE_SKILLS: TEST_ROOTS.skills,
+};
+
+function spawnChild(args) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(HERE, file), ...args], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: CHILD_ENV,
+    });
     let out = "";
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (out += d));
@@ -35,8 +44,45 @@ function run(file, args) {
   });
 }
 
+function run(file, args) {
+  return spawnChild([path.join(HERE, file), ...args]);
+}
+
 let failed = 0;
 const summary = [];
+
+// Keep the header honest: this is the same child environment and spawn shape used for every
+// suite. If a future change drops either root from `run`, this check must fail before the suites
+// can report a green result about a different source tree.
+{
+  const rootsUrl = pathToFileURL(path.join(HERE, "test-roots.mjs")).href;
+  const probe = await spawnChild([
+    "--input-type=module",
+    "-e",
+    `const { TEST_ROOTS } = await import(${JSON.stringify(rootsUrl)}); process.stdout.write(JSON.stringify(TEST_ROOTS));`,
+  ]);
+
+  let childRoots = null;
+  if (probe.code === 0) {
+    try {
+      childRoots = JSON.parse(probe.out);
+    } catch {
+      // The failure below includes the child's raw output.
+    }
+  }
+  const mismatches = childRoots
+    ? Object.keys(TEST_ROOTS).filter((key) => childRoots[key] !== TEST_ROOTS[key])
+    : Object.keys(TEST_ROOTS);
+  if (probe.code !== 0 || !childRoots || mismatches.length) {
+    failed++;
+    console.log("\n=== root agreement ??FAILED ===");
+    console.log(probe.out.trim() || `child exited with code ${probe.code}`);
+    if (mismatches.length) console.log(`mismatched roots: ${mismatches.join(", ")}`);
+  } else {
+    console.log("\nOK  child resolved the same test roots as the parent");
+  }
+}
+
 for (const [name, file, args] of SUITES) {
   const { code, out } = await run(file, args);
   const last = out.trim().split("\n").filter(Boolean).pop() || "(no output)";

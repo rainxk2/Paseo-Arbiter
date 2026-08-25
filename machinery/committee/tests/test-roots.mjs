@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const TESTS = path.dirname(fileURLToPath(import.meta.url));
 const REPO_COMMITTEE_HOME = path.resolve(TESTS, "..");
 const REPO_SKILLS = path.resolve(TESTS, "../../skills");
+const REPO_MARKER = path.resolve(TESTS, "../../..", "DEPLOY.md");
 const LIVE_COMMITTEE_HOME = path.join(os.homedir(), ".committee");
 const LIVE_SKILLS = path.join(os.homedir(), ".claude", "skills");
 
@@ -24,15 +25,23 @@ const REPO_SOURCES = [
   path.join(REPO_SKILLS, "arbiter-loop", "loop-run.mjs"),
 ];
 const HAS_REPO_SOURCES = REPO_SOURCES.every((p) => existsSync(p));
+const IS_REPOSITORY_LAYOUT = existsSync(REPO_MARKER);
+
+if (IS_REPOSITORY_LAYOUT && !HAS_REPO_SOURCES) {
+  const missing = REPO_SOURCES.filter((p) => !existsSync(p));
+  throw new Error(
+    `Repository test layout is missing expected machinery source(s):\n${missing.map((p) => `  ${p}`).join("\n")}`,
+  );
+}
 
 const requestedCommitteeHome = process.env.COMMITTEE_HOME;
 const requestedSkills = process.env.COMMITTEE_SKILLS;
 const committeeHome = requestedCommitteeHome || (HAS_REPO_SOURCES ? REPO_COMMITTEE_HOME : LIVE_COMMITTEE_HOME);
-const usingRepository = !requestedCommitteeHome && HAS_REPO_SOURCES;
-const skills = requestedSkills || (usingRepository ? REPO_SKILLS : LIVE_SKILLS);
+const skills = requestedSkills || (HAS_REPO_SOURCES ? REPO_SKILLS : LIVE_SKILLS);
 
 // Production modules read COMMITTEE_HOME themselves. Set the repository default before any test
-// imports them, so their runtime state (notably spawn-marks) follows the same safe root.
+// imports them, so their runtime state (notably spawn-marks) follows the same safe root. The
+// aggregate runner passes this resulting value explicitly to its children as well.
 if (!process.env.COMMITTEE_HOME) process.env.COMMITTEE_HOME = committeeHome;
 
 export const TEST_ROOTS = Object.freeze({

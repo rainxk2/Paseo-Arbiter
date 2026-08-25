@@ -8,7 +8,7 @@
 // Imported by absolute path from `~/.committee/lib/`, so a skill installed into several provider
 // homes still shares exactly one copy.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -123,6 +123,39 @@ export function assertPromptSane(prompt, required = []) {
 
 // ---------------------------------------------------------------- process
 
+function terminateProcessTree(child) {
+  if (process.platform === "win32") {
+    return new Promise((resolve) => {
+      execFile(
+        "taskkill",
+        ["/PID", String(child.pid), "/T", "/F"],
+        { windowsHide: true },
+        (error) => {
+          if (error) {
+            try {
+              child.kill();
+            } catch {
+              /* the process may have exited while taskkill was starting */
+            }
+          }
+          resolve();
+        },
+      );
+    });
+  }
+
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      /* the process may have exited while the timeout was firing */
+    }
+  }
+  return Promise.resolve();
+}
+
 export function runPaseo(args, { timeoutMs = 0 } = {}) {
   return new Promise((resolve) => {
     let cli;
@@ -135,21 +168,36 @@ export function runPaseo(args, { timeoutMs = 0 } = {}) {
     const isWin = process.platform === "win32";
     const child = spawn(isWin ? winQuote(cli) : cli, isWin ? args.map(winQuote) : args, {
       shell: isWin,
+      detached: !isWin,
       windowsHide: true,
       env: process.env,
     });
     let out = "";
     let err = "";
-    const timer = timeoutMs > 0 ? setTimeout(() => child.kill(), timeoutMs) : null;
+    let timedOut = false;
+    let treeTermination = null;
+    let settled = false;
+    let timer = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      Promise.resolve(treeTermination)
+        .then(() => resolve(timedOut ? { ...result, timedOut: true, reason: "launch_timeout" } : result));
+    };
+    timer = timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          treeTermination = terminateProcessTree(child);
+        }, timeoutMs)
+      : null;
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (err += d));
     child.on("error", (e) => {
-      if (timer) clearTimeout(timer);
-      resolve({ code: -1, out, err: String(e.message) });
+      finish({ code: -1, out, err: String(e.message) });
     });
     child.on("close", (code) => {
-      if (timer) clearTimeout(timer);
-      resolve({ code, out, err });
+      finish({ code, out, err });
     });
   });
 }
@@ -232,9 +280,28 @@ export function parseJsonArray(text) {
 
 export function parseDuration(text) {
   const m = /^(\d+)\s*([smh])?$/.exec(String(text).trim());
-  if (!m) return 45 * 60 * 1000;
+  const fallback = 45 * 60 * 1000;
+  if (!m) return fallback;
   const n = Number(m[1]);
-  return m[2] === "s" ? n * 1000 : m[2] === "h" ? n * 3600000 : n * 60000;
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  const duration = m[2] === "s" ? n * 1000 : m[2] === "h" ? n * 3600000 : n * 60000;
+  return Number.isFinite(duration) && duration > 0 ? duration : fallback;
+}
+
+// A recovery lookup must never turn an absent or non-unique label match into a guessed agent id.
+// `-g` is required because the default `paseo ls` is directory-scoped, while repeated `--label`
+// arguments are an AND filter for the complete dispatch label set.
+export async function findAgentByLabels(labels, { timeoutMs = 30000, run = runPaseo } = {}) {
+  const labelArgs = labels.flatMap((label) => ["--label", label]);
+  const result = await run(["ls", "-g", ...labelArgs, "--json"], { timeoutMs });
+  if (result && result.code !== undefined && result.code !== 0) {
+    return { status: "error", reason: "ls_failed", code: result.code, err: result.err || "" };
+  }
+  const matches = parseJsonArray(result && result.out ? result.out : "");
+  if (!matches) return { status: "error", reason: "ls_unparsable" };
+  if (matches.length === 0) return { status: "none", agent: null };
+  if (matches.length > 1) return { status: "ambiguous", agent: null, agents: matches };
+  return { status: "found", agent: matches[0] };
 }
 
 // ---------------------------------------------------------------- permissions
@@ -408,10 +475,10 @@ export function readAgentState(text) {
   return typeof s === "string" ? { status: s, error: null } : { status: null, error: "no_status" };
 }
 
-// `paseo run` returns the moment its agent raises a permission request, with status "permission".
-// The agent is still alive and, once the approver clears the request, carries on working. Returning
-// there fences a healthy worker, so wait for the worker itself.
-export async function awaitCompletion({ file, stubMarker, agentId, deadlineMs, progressDir }) {
+// `paseo run` may return the moment its agent raises a permission request, with status "permission".
+// One sighting can be transient while an approver answers it; two consecutive sightings are terminal
+// because no approver is expected to clear a request after that point.
+export async function awaitCompletion({ file, stubMarker, agentId, deadlineMs, progressDir, pollMs = 3000 }) {
   const settle = async () => {
     await sleep(2000); // a sentinel written moments before the turn ended
     const s = outputState(file, stubMarker);
@@ -421,9 +488,15 @@ export async function awaitCompletion({ file, stubMarker, agentId, deadlineMs, p
   // caller names a wider one.
   const watcher = makeProgressWatcher(progressDir || path.dirname(file));
   let errors = 0;
+  let permissionPolls = 0;
   while (Date.now() < deadlineMs) {
     if (outputState(file, stubMarker) === "complete") return "complete";
     const { status, error } = readAgentState(await inspectAgent(agentId));
+    if (status === "permission") {
+      if (++permissionPolls >= 2) return "blocked_on_permission";
+    } else {
+      permissionPolls = 0;
+    }
     // Idle alone proves nothing: an agent that launched a background command and ended its turn to
     // wait for it is idle for the whole of that command. Only idle *and* nothing written for the
     // grace window means stuck.
@@ -436,7 +509,7 @@ export async function awaitCompletion({ file, stubMarker, agentId, deadlineMs, p
     } else {
       errors = 0;
     }
-    await sleep(3000);
+    await sleep(pollMs);
   }
   return "timeout";
 }

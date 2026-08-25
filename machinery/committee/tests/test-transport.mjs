@@ -11,7 +11,8 @@
 // exactly the class of bug this file exists for. Recapture them with the commands named below when
 // the CLI changes.
 
-import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { TEST_ROOTS, pathToFileURL } from "./test-roots.mjs";
@@ -30,6 +31,148 @@ function check(ok, label, detail = "") {
 const eq = (got, want, label) => check(got === want, label, got === want ? "" : `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
 const fixture = (name) => readFileSync(path.join(FIX, name), "utf8");
 const section = (s) => console.log(`\n— ${s}`);
+
+async function withEnvironment(values, work) {
+  const previous = new Map(Object.keys(values).map((key) => [key, process.env[key]]));
+  try {
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = String(value);
+    }
+    return await work();
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+function makeFakePaseo() {
+  const dir = path.join(os.tmpdir(), `transport-fake-paseo-${process.pid}-${Date.now()}`);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+
+  const source = String.raw`#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
+const mode = process.env.FAKE_PASEO_MODE || "";
+const stateFile = process.env.FAKE_PASEO_STATE || "fake-paseo-state";
+if (process.env.FAKE_PASEO_ARGS_FILE) writeFileSync(process.env.FAKE_PASEO_ARGS_FILE, JSON.stringify(args));
+
+if (args[0] === "run") {
+  if (mode === "slow") {
+    const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    writeFileSync(stateFile + ".grandchild.pid", String(grandchild.pid));
+    setInterval(() => {}, 1000);
+  } else {
+    const delay = Number(process.env.FAKE_PASEO_DELAY_MS || "10");
+    setTimeout(() => process.stdout.write(JSON.stringify({ status: "completed" }) + "\n"), delay);
+  }
+} else if (args[0] === "ls") {
+  const outputFile = process.env.FAKE_PASEO_LS_FILE;
+  process.stdout.write(outputFile ? readFileSync(outputFile, "utf8") : "[]");
+} else if (args[0] === "inspect") {
+  const counterFile = stateFile + ".inspect-count";
+  let count = 0;
+  try {
+    count = Number(readFileSync(counterFile, "utf8")) || 0;
+  } catch {
+    /* first inspect */
+  }
+  const sequence = (process.env.FAKE_PASEO_INSPECT_SEQUENCE || "running").split(",");
+  const status = sequence[Math.min(count, sequence.length - 1)] || "running";
+  writeFileSync(counterFile, String(count + 1));
+  if (status === "running" && process.env.FAKE_PASEO_COMPLETE_FILE) {
+    writeFileSync(process.env.FAKE_PASEO_COMPLETE_FILE, "# complete\n");
+    writeFileSync(process.env.FAKE_PASEO_COMPLETE_FILE + ".done", "");
+  }
+  process.stdout.write(JSON.stringify({ Status: status }) + "\n");
+} else {
+  process.stderr.write("unsupported fake command\n");
+  process.exitCode = 1;
+}
+`;
+  const sourceFile = path.join(dir, "fake-paseo.mjs");
+  writeFileSync(sourceFile, source, { encoding: "utf8", mode: 0o755 });
+  chmodSync(sourceFile, 0o755);
+
+  if (process.platform === "win32") {
+    const cli = path.join(dir, "paseo.cmd");
+    writeFileSync(cli, `@echo off\r\n"${process.execPath}" "${sourceFile}" %*\r\n`);
+    return { dir, cli };
+  }
+  return { dir, cli: sourceFile };
+}
+
+function pidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (error) {
+    return error && error.code === "EPERM";
+  }
+}
+
+async function waitForDead(pid, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (pidAlive(pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  return !pidAlive(pid);
+}
+
+function killForCleanup(pid) {
+  if (!pidAlive(pid)) return;
+  try {
+    if (process.platform === "win32") {
+      execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    } else {
+      process.kill(-Number(pid), "SIGKILL");
+    }
+  } catch {
+    try {
+      process.kill(Number(pid), "SIGKILL");
+    } catch {
+      /* the process may have exited during cleanup */
+    }
+  }
+}
+
+// ---------------------------------------------------------------- runPaseo
+
+section("runPaseo ??bounded launches report timeout and kill the process tree");
+{
+  const fake = makeFakePaseo();
+  const state = path.join(fake.dir, "run-state");
+  const pidFile = `${state}.grandchild.pid`;
+  try {
+    await withEnvironment(
+      { PASEO_CLI: fake.cli, FAKE_PASEO_MODE: "fast", FAKE_PASEO_STATE: state },
+      async () => {
+        const normal = await T.runPaseo(["run", "fast"], { timeoutMs: 1000 });
+        eq(normal.code, 0, "a launch that closes before its bound succeeds");
+        check(normal.out.includes('"status":"completed"'), "the normal result still carries CLI stdout");
+        eq(normal.timedOut, undefined, "a normal close has no timeout marker");
+        eq(normal.reason, undefined, "a normal close has no timeout reason");
+
+        process.env.FAKE_PASEO_MODE = "slow";
+        const timed = await T.runPaseo(["run", "slow"], { timeoutMs: 300 });
+        eq(timed.timedOut, true, "a bound expiry is marked as timed out");
+        eq(timed.reason, "launch_timeout", "a bound expiry names launch_timeout");
+        const pidRecorded = existsSync(pidFile);
+        check(pidRecorded, "the fake launch records its spawned grandchild");
+        const pid = pidRecorded ? readFileSync(pidFile, "utf8").trim() : "";
+        check(pidRecorded && await waitForDead(pid), "timeout termination kills the fake launch's grandchild");
+      },
+    );
+  } finally {
+    if (existsSync(pidFile)) killForCleanup(readFileSync(pidFile, "utf8").trim());
+    rmSync(fake.dir, { recursive: true, force: true });
+  }
+}
 
 // ---------------------------------------------------------------- parseJsonObject
 
@@ -214,7 +357,104 @@ section("parseDuration");
   eq(T.parseDuration("30s"), 30000, "seconds");
   eq(T.parseDuration("2h"), 2 * 3600000, "hours");
   eq(T.parseDuration("10"), 10 * 60000, "a bare number is minutes");
+  eq(T.parseDuration("0"), 45 * 60000, "zero minutes falls back to the positive default");
+  eq(T.parseDuration("0s"), 45 * 60000, "zero seconds falls back to the positive default");
+  eq(T.parseDuration("-5m"), 45 * 60000, "negative durations fall back to the positive default");
   eq(T.parseDuration("nonsense"), 45 * 60000, "nonsense falls back to the default rather than NaN");
+}
+
+// ---------------------------------------------------------------- awaitCompletion permission state
+
+section("awaitCompletion ??permission becomes terminal only after two consecutive polls");
+{
+  const fake = makeFakePaseo();
+  const dir = path.join(fake.dir, "await");
+  mkdirSync(dir, { recursive: true });
+  const marker = "<!-- await stub";
+  try {
+    await withEnvironment(
+      {
+        PASEO_CLI: fake.cli,
+        FAKE_PASEO_MODE: "fast",
+        FAKE_PASEO_STATE: path.join(dir, "blocked-state"),
+        FAKE_PASEO_INSPECT_SEQUENCE: "permission,permission",
+        FAKE_PASEO_COMPLETE_FILE: undefined,
+      },
+      async () => {
+        const blocked = await T.awaitCompletion({
+          file: path.join(dir, "blocked.md"),
+          stubMarker: marker,
+          agentId: "fake-agent",
+          deadlineMs: Date.now() + 2000,
+          progressDir: dir,
+          pollMs: 5,
+        });
+        eq(blocked, "blocked_on_permission", "two consecutive permission polls are terminal");
+
+        const continuedFile = path.join(dir, "continued.md");
+        process.env.FAKE_PASEO_STATE = path.join(dir, "continued-state");
+        process.env.FAKE_PASEO_INSPECT_SEQUENCE = "permission,running";
+        process.env.FAKE_PASEO_COMPLETE_FILE = continuedFile;
+        const continued = await T.awaitCompletion({
+          file: continuedFile,
+          stubMarker: marker,
+          agentId: "fake-agent",
+          deadlineMs: Date.now() + 2000,
+          progressDir: dir,
+          pollMs: 5,
+        });
+        eq(continued, "complete", "a permission sighting followed by running continues waiting");
+        check(
+          Number(readFileSync(path.join(dir, "continued-state.inspect-count"), "utf8")) >= 2,
+          "the transient permission case reaches its following poll",
+        );
+      },
+    );
+  } finally {
+    rmSync(fake.dir, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------- label recovery
+
+section("findAgentByLabels ??recovery never guesses among label matches");
+{
+  const fake = makeFakePaseo();
+  const argsFile = path.join(fake.dir, "ls-args.json");
+  const labels = ["run=run-001", "task=t002"];
+  try {
+    await withEnvironment(
+      {
+        PASEO_CLI: fake.cli,
+        FAKE_PASEO_MODE: "fast",
+        FAKE_PASEO_ARGS_FILE: argsFile,
+        FAKE_PASEO_LS_FILE: path.join(FIX, "ls-empty.json"),
+      },
+      async () => {
+        const none = await T.findAgentByLabels(labels);
+        eq(none.status, "none", "zero label matches are explicit");
+        eq(none.agent, null, "zero matches do not produce an agent");
+
+        process.env.FAKE_PASEO_LS_FILE = path.join(FIX, "ls-one.json");
+        const one = await T.findAgentByLabels(labels);
+        eq(one.status, "found", "one label match is returned");
+        eq(one.agent.id, "6a0a317e-fa37-40a4-a58d-7c3bd7562f61", "the unique matching agent is preserved");
+
+        process.env.FAKE_PASEO_LS_FILE = path.join(FIX, "ls-two.json");
+        const many = await T.findAgentByLabels(labels);
+        eq(many.status, "ambiguous", "multiple label matches are explicit");
+        eq(many.agent, null, "ambiguous matches do not produce an agent");
+        eq(many.agents.length, 2, "all ambiguous candidates remain available to the caller");
+
+        const args = JSON.parse(readFileSync(argsFile, "utf8"));
+        check(args.includes("-g"), "label recovery asks for the global agent listing");
+        eq(args.filter((arg) => arg === "--label").length, labels.length, "every label is passed as a filter");
+        check(labels.every((label) => args.includes(label)), "the label filters are passed together as an AND set");
+      },
+    );
+  } finally {
+    rmSync(fake.dir, { recursive: true, force: true });
+  }
 }
 
 // ---------------------------------------------------------------- completion

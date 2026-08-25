@@ -636,6 +636,26 @@ function orchestrationOutcome(dir) {
   return { status: "unknown", path: p, text };
 }
 
+function parseLeftovers(outcome) {
+  const text = typeof outcome === "string" ? outcome : outcome && outcome.text;
+  if (typeof text !== "string") return { ok: false, reason: "leftovers_block_missing" };
+  const heading = /(?:^|\r?\n)##\s+Leftovers\s*(?:\r?\n|$)/i.exec(text);
+  if (!heading) return { ok: false, reason: "leftovers_block_missing" };
+  const body = text.slice(heading.index + heading[0].length);
+  const fence = /```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```/i.exec(body);
+  if (!fence) return { ok: false, reason: "leftovers_block_invalid" };
+  let parsed;
+  try {
+    parsed = JSON.parse(fence[1]);
+  } catch {
+    return { ok: false, reason: "leftovers_block_invalid" };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Array.isArray(parsed.tasks)) {
+    return { ok: false, reason: "leftovers_block_invalid" };
+  }
+  return { ok: true, count: parsed.tasks.length };
+}
+
 function orchestratorPrompt({ dir, runNo, repo, verdictFile, askedQuestions }) {
   const parts = [
     "Use the orchestration skill and follow it exactly. You are the Orchestrator.",
@@ -1016,7 +1036,15 @@ export async function runChain(o, { runStage = runDriver } = {}) {
     log(chainLog, `run ${rn} → ${outcome.status}`);
 
     if (outcome.status === "shipped") {
-      return await finish(chainLog, "shipped", `run ${rn} merged its work`, links);
+      const leftovers = parseLeftovers(outcome);
+      if (!leftovers.ok) {
+        log(
+          chainLog,
+          `warning: run ${rn} shipped without a readable ## Leftovers block (${leftovers.reason}); leftover count unavailable`,
+        );
+        return await finish(chainLog, "shipped", `run ${rn} merged its work; leftover count unavailable`, links);
+      }
+      return await finish(chainLog, "shipped", `run ${rn} merged its work; ${leftovers.count} leftover(s)`, links);
     }
     if (outcome.status !== "escalated") {
       return await finish(chainLog, "stopped", `run ${rn} ended as ${outcome.status}`, links);

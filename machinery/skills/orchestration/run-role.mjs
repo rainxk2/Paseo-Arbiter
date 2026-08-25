@@ -114,7 +114,22 @@ function writeWorkspaceRecord(dir, task, value) {
 }
 
 function workspaceRecordError(record) {
-  return record && record.invalid ? "workspace_record_unreadable" : null;
+  if (!record) return null;
+  if (record.invalid) return "workspace_record_unreadable";
+  const hasAgentId = (value) => {
+    if (typeof value === "string") return !!value.trim();
+    if (!value || typeof value !== "object") return false;
+    return ["agentId", "id", "Id", "AgentId"].some((key) => typeof value[key] === "string" && !!value[key].trim());
+  };
+  const hasAgent =
+    (Array.isArray(record.agentIds) && record.agentIds.some(hasAgentId)) ||
+    hasAgentId(record.agentId) ||
+    (Array.isArray(record.agents) && record.agents.some(hasAgentId));
+  const complete =
+    typeof record.workspaceId === "string" && !!record.workspaceId &&
+    typeof record.cwd === "string" && !!record.cwd &&
+    typeof record.branch === "string" && !!record.branch && hasAgent;
+  return complete ? null : "workspace_record_incomplete";
 }
 
 // Paseo prints the workspace identity in a preamble rather than in the JSON object returned by
@@ -263,16 +278,21 @@ async function inspectWorkspaceCwd(agentId) {
   }
 }
 
-function partialWorkspaceRecord({ response, cwd, agentId, nonce, attempt, unresolved }) {
+function partialWorkspaceRecord({ prior, response, cwd, agentId, nonce, attempt, unresolved }) {
   const preamble = parseWorkspacePreamble(response && response.out);
   const cleanCwd = typeof cwd === "string" ? cwd.replace(/[\r\n]/g, "").trim() : "";
+  const previous = prior && !prior.invalid ? prior : null;
+  const previousAgents = Array.isArray(previous && previous.agentIds) ? previous.agentIds : [];
+  const agentIds = [...new Set([...previousAgents, previous && previous.agentId, agentId].filter(Boolean))];
   return {
     version: 1,
     ...(preamble && preamble.workspaceId ? { workspaceId: preamble.workspaceId } : {}),
     ...(cleanCwd ? { cwd: cleanCwd } : {}),
     ...(preamble && preamble.branch ? { branch: preamble.branch } : {}),
+    ...(previous && previous.workspaceId ? { previousWorkspaceId: previous.workspaceId } : {}),
+    ...(previous && previous.branch ? { previousBranch: previous.branch } : {}),
     agentId,
-    agentIds: [agentId],
+    agentIds,
     nonce,
     attempt,
     createdAt: Date.now(),
@@ -448,6 +468,18 @@ function agentIsAlive(status) {
 }
 
 async function inspectLiveness(agentId) {
+  const args = ["inspect", agentId, "--json"];
+  let cli;
+  try {
+    cli = resolvePaseo();
+  } catch (e) {
+    const reason = e && e.reason ? e.reason : "paseo_cli_missing";
+    return { status: null, error: reason, reason, detail: String(e && e.message ? e.message : e) };
+  }
+  const safe = assertShellSafe(cli, args);
+  if (!safe.ok) {
+    return { status: null, error: safe.reason, reason: safe.reason, detail: safe.detail };
+  }
   try {
     return readAgentState(await inspectAgent(agentId));
   } catch {
@@ -618,10 +650,11 @@ async function modeRun(o) {
   let workspaceWarning = null;
   if (o.role === "implementer" && o.attempt > 1) {
     recordedWorkspace = readWorkspaceRecord(o.dir, o.task);
-    if (workspaceRecordError(recordedWorkspace)) {
+    const recordedWorkspaceError = workspaceRecordError(recordedWorkspace);
+    if (recordedWorkspaceError) {
       return {
         result: "failure",
-        reason: "workspace_record_unreadable",
+        reason: recordedWorkspaceError,
         role: o.role,
         task: o.task,
         output: out,
@@ -631,14 +664,8 @@ async function modeRun(o) {
       // Pre-existing tasks have no launch sidecar. Keep the old --cwd behavior, but make the lost
       // isolation identity visible to the orchestrator instead of silently presenting it as safe.
       reworkWarning = "workspace_sidecar_missing";
-    } else if (typeof recordedWorkspace.workspaceId !== "string" || !recordedWorkspace.workspaceId) {
-      return {
-        result: "failure",
-        reason: "workspace_record_invalid",
-        role: o.role,
-        task: o.task,
-        output: out,
-      };
+    } else if (recordedWorkspace.unresolved) {
+      reworkWarning = recordedWorkspace.unresolved;
     }
   }
   const withReworkWarning = (result) => {
@@ -817,10 +844,11 @@ async function modeRun(o) {
   if (agentId && o.role === "implementer" && (o.worktree || recordedWorkspace)) {
     const parsedCwd = parsed && (parsed.cwd || parsed.Cwd);
     let priorWorkspace = readWorkspaceRecord(o.dir, o.task);
-    if (workspaceRecordError(priorWorkspace)) {
+    const priorWorkspaceError = workspaceRecordError(priorWorkspace);
+    if (priorWorkspaceError) {
       return withReworkWarning({
         result: "failure",
-        reason: "workspace_record_unreadable",
+        reason: priorWorkspaceError,
         role: o.role,
         task: o.task,
         agentId,
@@ -848,6 +876,7 @@ async function modeRun(o) {
           const unresolved = identity.detail || identity.reason || "workspace_unresolved";
           workspaceWarning = unresolved;
           nextWorkspace = partialWorkspaceRecord({
+            prior: priorWorkspace,
             response: res,
             cwd: fallbackCwd,
             agentId,
@@ -1079,6 +1108,7 @@ function cleanupOutput(record, task, result, extra = {}) {
     branch: record && record.branch,
     ...(Array.isArray(record && record.agentIds) ? { agentIds: record.agentIds } : {}),
     ...(phases && typeof phases === "object" ? { phases } : {}),
+    ...(record && record.unresolved ? { warning: record.unresolved } : {}),
     ...extra,
   };
 }
@@ -1160,8 +1190,9 @@ function validWorkspaceRecord(record) {
 async function modeCleanup(o) {
   const record = readWorkspaceRecord(o.dir, o.task);
   if (!record) return { result: "refused", reason: "workspace_record_missing", task: o.task };
-  if (workspaceRecordError(record) || !validWorkspaceRecord(record)) {
-    return { result: "refused", reason: "workspace_record_unreadable", task: o.task };
+  const recordError = workspaceRecordError(record);
+  if (recordError) {
+    return { result: "refused", reason: recordError, task: o.task };
   }
 
   let current = record;
@@ -1305,7 +1336,7 @@ async function modeCleanup(o) {
   const lingeringCwd = existsSync(current.cwd);
   const alreadyClean = !changed && allPhasesComplete;
   const result = alreadyClean ? "already-clean" : "cleaned";
-  const lingering = lingeringCwd ? { lingeringCwd: true } : {};
+  const lingering = { lingeringCwd };
   try {
     current = writeCleanupSummary(o.dir, o.task, current, result, lingering);
   } catch (e) {

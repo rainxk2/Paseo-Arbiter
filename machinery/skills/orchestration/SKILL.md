@@ -407,7 +407,7 @@ answers:
 
 ```text
 node RUNNER --dir RUNDIR --run 1 --role finder      --task f001 --brief findings/f001-auth.brief.md
-node RUNNER --dir RUNDIR --run 1 --role implementer --task t001 --brief tasks/t001/brief.md --worktree
+node RUNNER --dir RUNDIR --run 1 --role implementer --task t001 --brief tasks/t001/brief.md --repo <repo> --worktree
 node RUNNER --dir RUNDIR --run 1 --role reviewer    --task t001 --brief tasks/t001/brief.md
 node RUNNER --dir RUNDIR --run 1 --role reviewer    --task t001 --brief tasks/t001/brief.md --independent
 

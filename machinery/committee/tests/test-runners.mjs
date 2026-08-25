@@ -8,10 +8,12 @@
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { TEST_ROOTS } from "./test-roots.mjs";
+import { TEST_ROOTS, pathToFileURL } from "./test-roots.mjs";
 
 const SKILLS = TEST_ROOTS.skills;
 const src = (p) => readFileSync(path.join(SKILLS, p), "utf8");
+const TRANSPORT = await import(pathToFileURL(TEST_ROOTS.transport).href);
+const DRIVER = await import(pathToFileURL(TEST_ROOTS.driver).href);
 
 let failures = 0;
 let checks = 0;
@@ -576,6 +578,208 @@ section("orchestration — output paths, including the two distinct reviews");
   );
 }
 
+// ---------------------------------------------------------------- orchestration: workspace records and cleanup decisions
+
+section("orchestration ??workspace identity, partial records, cleanup outcomes, and cwd matching");
+{
+  const s = src("orchestration/run-role.mjs");
+  const sameJson = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
+  const launchWorkspaceRecord = new Function(
+    `${lift(s, "launchWorkspaceRecord")}; return launchWorkspaceRecord;`,
+  )();
+  const prior = {
+    version: 1,
+    workspaceId: "wks-old",
+    cwd: "C:\\old",
+    branch: "old-branch",
+    agentId: "agent-old",
+    agentIds: ["agent-before", "agent-old"],
+    nonce: "old-nonce",
+    attempt: 1,
+    createdAt: 123,
+    journal: "keep only for the same workspace",
+    cleanup: { status: "in-progress" },
+  };
+  const sameRecord = launchWorkspaceRecord({
+    prior,
+    identity: { workspaceId: "wks-old", cwd: "C:\\new", branch: "new-branch" },
+    agentId: "agent-new",
+    nonce: "new-nonce",
+    attempt: 2,
+    createdAt: 456,
+  });
+  check(sameRecord.journal === prior.journal && sameRecord.cleanup === prior.cleanup, "same workspace inherits its journal");
+  check(sameRecord.createdAt === prior.createdAt, "same workspace keeps its original creation time");
+  check(
+    JSON.stringify(sameRecord.agentIds) === JSON.stringify(["agent-before", "agent-old", "agent-new"]),
+    "same workspace merges prior agent ids without duplicates",
+    JSON.stringify(sameRecord.agentIds),
+  );
+
+  const different = launchWorkspaceRecord({
+    prior,
+    identity: { workspaceId: "wks-new", cwd: "C:\\new", branch: "new-branch" },
+    agentId: "agent-new",
+    nonce: "new-nonce",
+    attempt: 2,
+    createdAt: 456,
+  });
+  check(!Object.prototype.hasOwnProperty.call(different, "journal"), "different workspace does not inherit the prior journal");
+  check(!Object.prototype.hasOwnProperty.call(different, "cleanup"), "different workspace does not inherit cleanup state");
+  eq(different.createdAt, 456, "different workspace gets a new creation time");
+
+  const partialSource = [lift(s, "parseWorkspacePreamble"), lift(s, "partialWorkspaceRecord")].join("\n");
+  const partialWorkspaceRecord = new Function(`${partialSource}; return partialWorkspaceRecord;`)();
+  const partial = partialWorkspaceRecord({
+    prior,
+    response: { out: "Created workspace wks-new - new-name (new-branch)\n" },
+    cwd: "C:\\new\r\n",
+    agentId: "agent-new",
+    nonce: "new-nonce",
+    attempt: 2,
+    unresolved: "preamble_id_mismatch",
+  });
+  eq(partial.previousWorkspaceId, "wks-old", "partial record preserves the displaced workspace id");
+  eq(partial.previousBranch, "old-branch", "partial record preserves the displaced branch");
+  check(
+    JSON.stringify(partial.agentIds) === JSON.stringify(["agent-before", "agent-old", "agent-new"]),
+    "partial record merges prior agent ids",
+    JSON.stringify(partial.agentIds),
+  );
+  eq(partial.unresolved, "preamble_id_mismatch", "partial record names why identity was unresolved");
+
+  const workspaceRecordError = new Function(`${lift(s, "workspaceRecordError")}; return workspaceRecordError;`)();
+  eq(workspaceRecordError({ invalid: true }), "workspace_record_unreadable", "invalid JSON remains unreadable");
+  eq(workspaceRecordError({ workspaceId: "wks-only" }), "workspace_record_incomplete", "parsed but incomplete JSON has its own reason");
+  eq(
+    workspaceRecordError({ workspaceId: "wks", cwd: "C:\\wt", branch: "branch", agentIds: ["agent"] }),
+    null,
+    "a complete workspace record has no record error",
+  );
+
+  const cleanupSource = [
+    lift(s, "cleanupPhaseEntry"),
+    lift(s, "cleanupPhaseStatus"),
+    lift(s, "cleanupPhaseComplete"),
+  ].join("\n");
+  const cleanupPhaseComplete = new Function(`${cleanupSource}; return cleanupPhaseComplete;`)();
+  check(!cleanupPhaseComplete({ cleanup: { phases: { branch: { status: "failed" } } } }, "branch"), "failed branch phase is not complete");
+  check(cleanupPhaseComplete({ cleanup: { phases: { branch: { status: "already-deleted" } } } }, "branch"), "already-deleted branch phase is complete");
+  check(cleanupPhaseComplete({ cleanup: { phases: { archive: { status: "already-archived" } } } }, "archive"), "already-archived workspace phase is complete");
+  check(!cleanupPhaseComplete({ cleanup: { phases: { prune: { status: "failed" } } } }, "prune"), "failed prune phase is not complete");
+  let persistedSummary = null;
+  const writeCleanupSummary = new Function(
+    "writeWorkspaceRecord",
+    lift(s, "writeCleanupSummary") + "\nreturn writeCleanupSummary;",
+  )((_dir, _task, value) => {
+    persistedSummary = value;
+  });
+  const summary = writeCleanupSummary(
+    "D:\\run",
+    "t001",
+    { cleanup: { lingeringCwd: true } },
+    "already-clean",
+    { lingeringCwd: false },
+  );
+  eq(summary.cleanup.lingeringCwd, false, "cleanup summary clears a stale lingering cwd");
+  eq(persistedSummary.cleanup.lingeringCwd, false, "the persisted cleanup sidecar records lingeringCwd false");
+  check(/const lingering = \{ lingeringCwd \};/.test(s), "cleanup always supplies a boolean lingering cwd value");
+
+  const workspaceArchiveOutcome = new Function(`${lift(s, "workspaceArchiveOutcome")}; return workspaceArchiveOutcome;`)();
+  const archiveCases = [
+    [{ code: 0, out: "AGENT_ALREADY_ARCHIVED" }, "archived", "code zero wins over already-archived text"],
+    [{ code: 1, err: "workspace already archived" }, "already-archived", "already archived is recognized"],
+    [{ code: 1, err: "workspace not found" }, "already-archived", "missing workspace is already archived"],
+    [{ code: 1, err: "permission denied" }, null, "an unrelated archive failure is not success"],
+    [{ timedOut: true }, null, "archive timeout is unresolved"],
+    [null, null, "missing archive result is unresolved"],
+  ];
+  for (const [input, expected, label] of archiveCases) eq(workspaceArchiveOutcome(input), expected, label);
+
+  const gitBranchDeleteOutcome = new Function(`${lift(s, "gitBranchDeleteOutcome")}; return gitBranchDeleteOutcome;`)();
+  const branchCases = [
+    [{ code: 0, err: "not fully merged" }, { status: "deleted" }, "code zero wins over stale not-merged text"],
+    [{ code: 1, err: "error: the branch is not fully merged" }, { status: "branch_not_merged" }, "unmerged branch is refused safely"],
+    [{ code: 1, err: "branch not found" }, { status: "already-deleted" }, "missing branch is already deleted"],
+    [{ code: 1, err: "permission denied" }, { status: "branch_delete_failed", detail: "permission denied" }, "other branch failure is named"],
+    [{ timedOut: true }, null, "branch timeout is unresolved"],
+  ];
+  for (const [input, expected, label] of branchCases) sameJson(gitBranchDeleteOutcome(input), expected, label);
+
+  const cwdSource = s.slice(s.indexOf("function normalizeWorkspaceCwd"), s.indexOf("async function resolveWorkspaceIdentity"));
+  const { parseWorkspaceRows, workspaceIdentityFromRows } = new Function(
+    "path",
+    `${cwdSource}; return { parseWorkspaceRows, workspaceIdentityFromRows };`,
+  )(path);
+  const fixture = readFileSync(path.join(TEST_ROOTS.tests, "fixtures-paseo", "ls-f001.json"), "utf8");
+  const rows = parseWorkspaceRows(fixture);
+  const preamble = { workspaceId: "wks_0e3b5d1b8a1e4980", branch: "probe-f001-x" };
+  const exact = workspaceIdentityFromRows(rows, preamble, "C:\\Users\\Lua\\.paseo\\worktrees\\0mvi3vnk\\probe-f001-x");
+  check(exact.ok && exact.workspaceId === preamble.workspaceId, "captured workspace ls fixture matches the exact cwd");
+  const normalized = workspaceIdentityFromRows(rows, preamble, " c:/USERS/Lua/.paseo/worktrees/0mvi3vnk/probe-f001-x/\r\n");
+  check(normalized.ok, "cwd matching normalizes case, separators, trailing slash, and newlines");
+  const noMatch = workspaceIdentityFromRows(rows, preamble, "C:\\Users\\Lua\\.paseo\\worktrees\\0mvi3vnk\\missing");
+  sameJson(noMatch, { ok: false, reason: "workspace_unresolved", detail: "cwd_not_listed" }, "cwd with no fixture match is an error");
+  const ambiguousRows = [...rows, { ...rows[1], workspaceId: "wks_duplicate" }];
+  sameJson(
+    workspaceIdentityFromRows(ambiguousRows, preamble, rows[1].cwd),
+    { ok: false, reason: "workspace_ambiguous", detail: "2_cwd_matches" },
+    "two exact cwd matches are ambiguous",
+  );
+}
+
+// ---------------------------------------------------------------- orchestration: shell guards, vectors, and cleanup warning surface
+
+section("orchestration ??liveness shell guard, workspace warnings, and launch vectors");
+{
+  const s = src("orchestration/run-role.mjs");
+  let inspectCalls = 0;
+  let inspectedArgs = null;
+  const inspectLiveness = new Function(
+    "resolvePaseo",
+    "assertShellSafe",
+    "inspectAgent",
+    "readAgentState",
+    `${lift(s, "inspectLiveness")}; return inspectLiveness;`,
+  )(
+    () => "paseo.cmd",
+    (cli, args) => {
+      inspectedArgs = [cli, ...args];
+      return TRANSPORT.assertShellSafe(cli, args);
+    },
+    async () => {
+      inspectCalls++;
+      return { status: "running" };
+    },
+    (value) => value,
+  );
+  const unsafe = await inspectLiveness("agent_%TEMP%");
+  eq(unsafe.error, "argument_contains_percent", "percent-bearing agent id is refused by the liveness guard");
+  eq(inspectCalls, 0, "the unsafe id is refused before any inspect CLI call");
+  check(JSON.stringify(inspectedArgs) === JSON.stringify(["paseo.cmd", "inspect", "agent_%TEMP%", "--json"]), "liveness guards the exact inspect vector");
+  const safe = await inspectLiveness("agent-safe");
+  eq(safe.status, "running", "a shell-safe agent id reaches inspect");
+  eq(inspectCalls, 1, "only the safe id reached the inspect stub");
+
+  const cleanupOutput = new Function(`${lift(s, "cleanupOutput")}; return cleanupOutput;`)();
+  const warned = cleanupOutput({ workspaceId: "wks", cwd: "C:\\wt", branch: "b", agentIds: ["a"], unresolved: "preamble_id_mismatch" }, "t001", "cleaned");
+  eq(warned.warning, "preamble_id_mismatch", "cleanup output warns when identity was unresolved");
+
+  check(/args\.push\("--workspace", recordedWorkspace\.workspaceId\)/.test(s), "rework vector carries the recorded workspace id");
+  check(/--worktree-slug/.test(s) && /--new-branch/.test(s) && /--new-workspace/.test(s), "first implementer vector carries slug, branch, and worktree flags");
+  const implementerVector = [
+    "run", "-d", "--provider", "codex",
+    "--worktree-slug", "r002-t005", "--new-branch", "r002-t005", "--new-workspace", "worktree",
+    "--cwd", "C:\\repo", "--title", "Orchestration R002 Implementer T005", "--json", "prompt",
+  ];
+  check(TRANSPORT.assertShellSafe("paseo.cmd", implementerVector).ok, "the implementer vector passes the shell guard");
+  check(
+    /if \(o\.role === "implementer" && o\.worktree\)[\s\S]*?else if \(o\.role === "implementer" && o\.attempt > 1 && recordedWorkspace\)/.test(s),
+    "rework and worktree vectors are mutually exclusive branches",
+  );
+  check(/workspaceRecordError\(recordedWorkspace\)/.test(s) && /recordedWorkspace\.unresolved/.test(s), "rework consumes unresolved records with a warning");
+}
+
 // ---------------------------------------------------------------- loop: outcome parsing
 
 section("loop — reading an orchestrator's outcome");
@@ -588,6 +792,7 @@ section("loop — reading an orchestrator's outcome");
     "path",
     `${head}; return orchestrationOutcome;`,
   )(existsSync, readFileSync, path);
+  const parseLeftovers = new Function(`${head}; return parseLeftovers;`)();
 
   const dir = path.join(os.tmpdir(), "runner-test-loop");
   rmSync(dir, { recursive: true, force: true });
@@ -608,6 +813,23 @@ section("loop — reading an orchestrator's outcome");
   eq(orchestrationOutcome(dir).status, "stopped", "a single status word in prose is enough");
   write("# Outcome\n\nnot shipped; escalated instead\n");
   eq(orchestrationOutcome(dir).status, "unknown", "two candidates is ambiguous, and ambiguity is not a guess");
+  const emptyBlock = [
+    "# Outcome",
+    "",
+    "status: shipped",
+    "",
+    "## Leftovers",
+    "",
+    "```json",
+    '{"tasks":[]}',
+    "```",
+    "",
+  ].join("\n");
+  const same = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
+  same(parseLeftovers(emptyBlock), { ok: true, count: 0 }, "an empty leftovers block parses as zero");
+  const twoLeftovers = emptyBlock.replace('{"tasks":[]}', '{"tasks":[{"task":"t001"},{"task":"t002"}]}');
+  same(parseLeftovers({ text: twoLeftovers }), { ok: true, count: 2 }, "the parser counts each leftover task");
+  same(parseLeftovers("# Outcome\n\nstatus: shipped\n"), { ok: false, reason: "leftovers_block_missing" }, "a missing leftovers block takes the warning path");
   rmSync(dir, { recursive: true, force: true });
 
   const modeSource = [
@@ -624,6 +846,57 @@ section("loop — reading an orchestrator's outcome");
     modeError.message.includes("got acceptEdits (expected one of: bypassPermissions)"),
     "mode error names the accepted noninteractive set",
   );
+}
+
+// ---------------------------------------------------------------- loop/plugin: detached env and entry vectors
+
+section("loop ??detached environment, inherited transport environment, and entry guards");
+{
+  const loop = src("arbiter-loop/loop-run.mjs");
+  const relaunchSource = lift(loop, "relaunchDetached").replace(
+    "fileURLToPath(import.meta.url)",
+    JSON.stringify("loop-run.mjs"),
+  );
+  let spawnOptions = null;
+  const relaunchDetached = new Function(
+    "openSync",
+    "spawn",
+    relaunchSource + "\nreturn relaunchDetached;",
+  )(
+    () => 3,
+    (_exe, _args, options) => {
+      spawnOptions = options;
+      return { pid: 42, unref() {} };
+    },
+  );
+  const callerKeys = ["PASEO_AGENT_ID", "PASEO_AGENT_CWD", "PASEO_WORKSPACE_ID"];
+  const previous = Object.fromEntries(callerKeys.map((key) => [key, process.env[key]]));
+  try {
+    for (const key of callerKeys) process.env[key] = "caller-" + key;
+    relaunchDetached(["--problem", "C:\\problem.md", "--detach"]);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  check(!!spawnOptions && callerKeys.every((key) => !(key in spawnOptions.env)), "detached stages scrub all caller PASEO binding keys");
+  const transportSource = readFileSync(TEST_ROOTS.transport, "utf8");
+  check(/env:\s*process\.env/.test(transportSource), "runPaseo continues to inherit the caller environment");
+
+  const pluginPath = path.resolve(TEST_ROOTS.tests, "../../../committee-plugin/committee.server.ts");
+  const pluginSource = readFileSync(pluginPath, "utf8");
+  const start = pluginSource.indexOf("export function startLoopImpl");
+  const end = pluginSource.indexOf("\n  child.unref()", start);
+  const startVector = pluginSource.slice(start, end);
+  const flags = [...startVector.matchAll(/"(--[a-z-]+)"/g)].map((match) => match[1]);
+  const same = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
+  same(flags, ["--problem", "--repo", "--project", "--max-judgements"], "plugin start vector has exactly four chain flags");
+  check(!startVector.includes("--from-judgement"), "plugin start vector has no adoption flag");
+
+  const worktreeRepo = path.join(os.homedir(), ".paseo", "worktrees", "generated-project");
+  const guarded = await DRIVER.runChain({ problem: "unused", repo: worktreeRepo, maxJudgements: 1 }, { runStage: async () => ({ ok: true }) });
+  eq(guarded.reason, "repo_inside_paseo_worktrees", "entry guard refuses a worktree as the repository");
 }
 
 // ---------------------------------------------------------------- loop: escalation question

@@ -9,7 +9,7 @@
 // judgement, when to stop. Only the two agent spawns are replaced, by stubs that write the same
 // terminal files a real agent would.
 
-import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import os from "node:os";
@@ -38,6 +38,74 @@ function reset() {
   for (const d of [judgeRoot, runRoot, tmp]) rmSync(d, { recursive: true, force: true });
   mkdirSync(tmp, { recursive: true });
   writeFileSync(path.join(tmp, "problem.md"), "# Problem\n\nA stub problem.\n");
+}
+
+const pad3 = (n) => String(n).padStart(3, "0");
+
+function makeAdoptionFixture(options = {}) {
+  const n = options.n ?? 7;
+  const terminalN = options.terminalN ?? n;
+  const terminalKind = options.terminalKind ?? "verdict";
+  const dir = path.join(judgeRoot, "judgement-" + pad3(n));
+  mkdirSync(dir, { recursive: true });
+  for (const sibling of options.siblings ?? []) {
+    mkdirSync(path.join(judgeRoot, typeof sibling === "number" ? "judgement-" + pad3(sibling) : sibling), { recursive: true });
+  }
+
+  const terminalFile = "j" + pad3(terminalN) + "-" + terminalKind + ".md";
+  const terminalPath = path.join(dir, terminalFile);
+  writeFileSync(terminalPath, options.terminalText ?? "# Verdict\n\nstatus: converged\n\nAdopt me.\n");
+  for (const extra of options.extraTerminals ?? []) {
+    writeFileSync(path.join(dir, extra.file), extra.text ?? "# Extra terminal\n");
+  }
+
+  const markerNonce = options.markerNonce ?? "nonce-" + pad3(n);
+  const intentNonce = options.intentNonce ?? markerNonce;
+  const intentProject = options.intentProject ?? PROJECT;
+  const projectLine = options.projectLine ?? "Project: " + intentProject;
+  const intentLines = [projectLine];
+  if (options.includeNonce !== false) intentLines.push("Nonce: " + intentNonce);
+  writeFileSync(path.join(dir, "adoption-intent.md"), intentLines.join("\n") + "\n");
+
+  if (options.marker !== false) {
+    writeFileSync(
+      path.join(dir, "j" + pad3(n) + "-ready.json"),
+      JSON.stringify({
+        judgementNumber: options.markerNumber ?? n,
+        terminalFilename: terminalFile,
+        terminalSha256: options.markerHash ?? createHash("sha256").update(readFileSync(terminalPath)).digest("hex"),
+        intentNonce: markerNonce,
+      }),
+    );
+  }
+  return { dir, n, terminalFile, terminalPath, markerNonce };
+}
+
+function makeAdoptionStages(fixture, options = {}) {
+  const seen = [];
+  const fence = String.fromCharCode(96).repeat(3);
+  const runStage = async ({ kind, prompt, cwd }) => {
+    seen.push({ kind, prompt, cwd });
+    if (kind !== "orchestrator") throw new Error("adoption fixture must not spawn an arbiter");
+    if (options.writeSourceVerdict !== false) {
+      writeFileSync(path.join(cwd, "source-verdict.md"), "adopted " + fixture.dir + " " + fixture.terminalFile + "\n");
+    }
+    const outcome = options.outcome ?? "shipped";
+    writeFileSync(path.join(cwd, "outcome.md"), "# Outcome\n\nstatus: " + outcome + "\n");
+    if (outcome === "escalated") {
+      writeFileSync(path.join(cwd, "escalation-001.md"), "# Escalation\n\n## Question\n\n" + (options.question ?? "Should adoption count as the first iteration?\n"));
+    }
+    if (options.includeLeftovers !== false) {
+      const tasks = Array.from({ length: options.leftovers ?? 0 }, (_, i) => ({ task: "t00" + (i + 1) }));
+      writeFileSync(
+        path.join(cwd, "outcome.md"),
+        "# Outcome\n\nstatus: " + outcome + "\n\n## Leftovers\n\n" + fence + "json\n" +
+          JSON.stringify({ tasks }) + "\n" + fence + "\n",
+      );
+    }
+    return { ok: true, agentId: "stub-" + kind + "-" + seen.length };
+  };
+  return { runStage, seen };
 }
 
 const ESCALATION_A =
@@ -91,6 +159,140 @@ async function scenario(name, script, maxJudgements = 3) {
   );
   console.log(`\n--- ${name}: ${out.status} (${out.message})`);
   return { out, seen };
+}
+
+async function adoptionAttempt(fixtureOptions = {}, request = {}) {
+  reset();
+  const fixture = makeAdoptionFixture(fixtureOptions);
+  const stages = makeAdoptionStages(fixture, request.stage ?? {});
+  const input = {
+    problem: path.join(tmp, "problem.md"),
+    repo: tmp,
+    maxJudgements: request.maxJudgements ?? 1,
+    fromJudgement: fixture.dir,
+  };
+  if (request.project !== undefined) input.project = request.project;
+  const out = await runChain(input, { runStage: stages.runStage });
+  return { out, fixture, stages };
+}
+
+async function expectAdoptionRefusal(name, fixtureOptions, reason, request = {}) {
+  const { out } = await adoptionAttempt(fixtureOptions, request);
+  check(out.reason === reason, name, JSON.stringify(out));
+  return out;
+}
+
+// 1. A finalized judgement can be adopted as iteration one without opening another judgement.
+{
+  reset();
+  const fixture = makeAdoptionFixture({ n: 7 });
+  const before = readdirSync(judgeRoot).filter((name) => /^judgement-\d{3}$/.test(name)).sort();
+  const stages = makeAdoptionStages(fixture, { leftovers: 2 });
+  const out = await runChain(
+    {
+      problem: path.join(tmp, "problem.md"),
+      repo: tmp,
+      project: PROJECT,
+      maxJudgements: 1,
+      fromJudgement: fixture.dir,
+    },
+    { runStage: stages.runStage },
+  );
+  const after = readdirSync(judgeRoot).filter((name) => /^judgement-\d{3}$/.test(name)).sort();
+  check(out.status === "shipped", "adoption happy path ships", JSON.stringify(out));
+  check(JSON.stringify(before) === JSON.stringify(after), "adoption opens no new judgement directory");
+  check(stages.seen.filter((stage) => stage.kind === "arbiter").length === 0, "adoption does not spawn an arbiter");
+  check(
+    stages.seen.length === 1 && stages.seen[0].kind === "orchestrator" && stages.seen[0].prompt.includes(fixture.terminalPath),
+    "the orchestrator receives the adopted verdict path",
+  );
+  check(/2 leftover\(s\)/.test(out.message), "the shipped finish message names the leftover count", out.message);
+}
+
+// 2. Adoption consumes one iteration of the cap.
+{
+  const { out, stages } = await adoptionAttempt({}, { maxJudgements: 1, stage: { outcome: "escalated" } });
+  check(out.status === "stopped" && /cap/.test(out.message), "adoption counts as the first capped iteration", out.message);
+  check(stages.seen.filter((stage) => stage.kind === "arbiter").length === 0, "the cap test still opens no arbiter");
+}
+
+// 3. The complete adoption refusal matrix.
+await expectAdoptionRefusal("missing ready marker is refused", { marker: false }, "adopted_judgement_marker_missing");
+await expectAdoptionRefusal("marker number mismatch is refused", { markerNumber: 8 }, "adopted_judgement_number_mismatch");
+await expectAdoptionRefusal("terminal number mismatch is refused", { terminalN: 8 }, "adopted_judgement_number_mismatch");
+await expectAdoptionRefusal("terminal hash mismatch is refused", { markerHash: "0".repeat(64) }, "adopted_judgement_hash_mismatch");
+await expectAdoptionRefusal("a non-highest judgement is refused", { siblings: [8] }, "adopted_judgement_not_highest");
+await expectAdoptionRefusal(
+  "multiple terminals are refused",
+  { extraTerminals: [{ file: "j007-error.md" }] },
+  "adopted_judgement_multiple_terminals",
+);
+await expectAdoptionRefusal("explicit project mismatch is refused", {}, "adoption_project_mismatch", { project: "OtherProject" });
+await expectAdoptionRefusal("intent project mismatch is refused", { intentProject: "OtherProject" }, "adoption_intent_mismatch");
+await expectAdoptionRefusal("capitalized nonce mismatch is refused", { intentNonce: "wrong-nonce" }, "adoption_intent_mismatch");
+await expectAdoptionRefusal("missing nonce fails closed", { includeNonce: false }, "adoption_intent_nonce_unreadable");
+
+{
+  const { out, stages } = await adoptionAttempt({ projectLine: "- **project:** " + PROJECT }, { stage: { leftovers: 0 } });
+  check(out.status === "shipped", "markdown project field parses during adoption", JSON.stringify(out));
+  check(stages.seen.filter((stage) => stage.kind === "arbiter").length === 0, "parsed project adoption skips the arbiter");
+}
+
+// 4. A second adoption after a run has referenced the verdict is refused.
+{
+  reset();
+  const fixture = makeAdoptionFixture();
+  const stages = makeAdoptionStages(fixture);
+  const input = {
+    problem: path.join(tmp, "problem.md"),
+    repo: tmp,
+    project: PROJECT,
+    maxJudgements: 1,
+    fromJudgement: fixture.dir,
+  };
+  const first = await runChain(input, { runStage: stages.runStage });
+  const second = await runChain(input, { runStage: stages.runStage });
+  check(first.status === "shipped", "the first adoption run completes before the duplicate check");
+  check(second.reason === "adopted_judgement_already_used", "second adoption is refused after a run exists", JSON.stringify(second));
+  check(stages.seen.length === 1, "the refused second adoption does not spawn another orchestrator");
+}
+
+// 5. A terminal without its marker fails on the fast path, without entering the 30-second recovery grace.
+{
+  reset();
+  const seen = [];
+  const runStage = async ({ kind, cwd }) => {
+    seen.push(kind);
+    if (kind === "arbiter") {
+      writeFileSync(path.join(cwd, "j001-verdict.md"), "# Verdict\n\nstatus: converged\n");
+    }
+    return { ok: true, agentId: "stub-" + kind };
+  };
+  const started = Date.now();
+  const out = await runChain(
+    {
+      problem: path.join(tmp, "problem.md"),
+      repo: tmp,
+      project: PROJECT,
+      maxJudgements: 1,
+      judgementTimeout: "1m",
+      runTimeout: "1m",
+    },
+    { runStage },
+  );
+  const elapsed = Date.now() - started;
+  check(out.status === "failed" && out.reason === "adopted_judgement_marker_missing", "marker omission fails the readiness gate", JSON.stringify(out));
+  check(elapsed < 5000, "fast-path marker omission returns without recovery grace", elapsed + "ms");
+  check(JSON.stringify(seen) === JSON.stringify(["arbiter"]), "readiness failure does not start orchestration");
+}
+
+// 6. Older shipped outcomes without the new block warn but remain shipped.
+{
+  const { out } = await scenario("shipped outcome without leftovers", [{ outcome: "shipped" }], 1);
+  const chainLog = readFileSync(out.chainLog, "utf8");
+  check(out.status === "shipped", "missing leftovers does not fail an older shipped outcome");
+  check(/leftover count unavailable/.test(out.message), "missing leftovers is visible in the finish message", out.message);
+  check(/warning: run 1 shipped without a readable ## Leftovers block/.test(chainLog), "missing leftovers is logged as a warning");
 }
 
 // 1. An escalation with a new question reopens the judgement.

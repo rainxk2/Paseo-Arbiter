@@ -54,4 +54,4 @@ export const TEST_ROOTS = Object.freeze({
   driver: path.join(skills, "arbiter-loop", "loop-run.mjs"),
 });
 
-export { pathToFileURL };
+export { IS_REPOSITORY_LAYOUT, REPO_MARKER, pathToFileURL };

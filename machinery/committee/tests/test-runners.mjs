@@ -8,7 +8,7 @@
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { TEST_ROOTS, pathToFileURL } from "./test-roots.mjs";
+import { IS_REPOSITORY_LAYOUT, REPO_MARKER, TEST_ROOTS, pathToFileURL } from "./test-roots.mjs";
 
 const SKILLS = TEST_ROOTS.skills;
 const src = (p) => readFileSync(path.join(SKILLS, p), "utf8");
@@ -884,15 +884,19 @@ section("loop ??detached environment, inherited transport environment, and entry
   const transportSource = readFileSync(TEST_ROOTS.transport, "utf8");
   check(/env:\s*process\.env/.test(transportSource), "runPaseo continues to inherit the caller environment");
 
-  const pluginPath = path.resolve(TEST_ROOTS.tests, "../../../committee-plugin/committee.server.ts");
-  const pluginSource = readFileSync(pluginPath, "utf8");
-  const start = pluginSource.indexOf("export function startLoopImpl");
-  const end = pluginSource.indexOf("\n  child.unref()", start);
-  const startVector = pluginSource.slice(start, end);
-  const flags = [...startVector.matchAll(/"(--[a-z-]+)"/g)].map((match) => match[1]);
-  const same = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
-  same(flags, ["--problem", "--repo", "--project", "--max-judgements"], "plugin start vector has exactly four chain flags");
-  check(!startVector.includes("--from-judgement"), "plugin start vector has no adoption flag");
+  if (!IS_REPOSITORY_LAYOUT) {
+    console.log("SKIP  plugin-vector checks (no committee-plugin source in deployed layout)");
+  } else {
+    const pluginPath = path.join(path.dirname(REPO_MARKER), "committee-plugin", "committee.server.ts");
+    const pluginSource = readFileSync(pluginPath, "utf8");
+    const start = pluginSource.indexOf("export function startLoopImpl");
+    const end = pluginSource.indexOf("\n  child.unref()", start);
+    const startVector = pluginSource.slice(start, end);
+    const flags = [...startVector.matchAll(/"(--[a-z-]+)"/g)].map((match) => match[1]);
+    const same = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
+    same(flags, ["--problem", "--repo", "--project", "--max-judgements"], "plugin start vector has exactly four chain flags");
+    check(!startVector.includes("--from-judgement"), "plugin start vector has no adoption flag");
+  }
 
   const worktreeRepo = path.join(os.homedir(), ".paseo", "worktrees", "generated-project");
   const guarded = await DRIVER.runChain({ problem: "unused", repo: worktreeRepo, maxJudgements: 1 }, { runStage: async () => ({ ok: true }) });

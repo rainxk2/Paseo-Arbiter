@@ -4,7 +4,7 @@
     "provider": "codex",
     "model": "gpt-5.6-luna",
     "thinking": "medium",
-    "mode": "auto-review"
+    "mode": "full-access"
   },
   "implementer": {
     "provider": "claude",
@@ -16,7 +16,7 @@
     "provider": "codex",
     "model": "gpt-5.6-luna",
     "thinking": "high",
-    "mode": "auto-review",
+    "mode": "full-access",
     "independentProvider": "claude",
     "independentModel": "claude-opus-5"
   }

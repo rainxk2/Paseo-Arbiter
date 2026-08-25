@@ -3,7 +3,7 @@
     "provider": "codex",
     "model": "gpt-5.6-luna",
     "thinking": "medium",
-    "mode": "auto-review"
+    "mode": "full-access"
   },
   "implementer": {
     "provider": "codex",
@@ -18,7 +18,7 @@
     "mode": "bypassPermissions",
     "independentProvider": "codex",
     "independentModel": "gpt-5.6-luna",
-    "independentMode": "auto-review",
+    "independentMode": "full-access",
     "independentThinking": "high"
   }
 }

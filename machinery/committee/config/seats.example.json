@@ -1,5 +1,5 @@
 {
-  "$comment": "Copy this file to seats.json beside it. The Arbiter must never read either file. provider is required and is a Paseo provider id (claude, codex). model, thinking, and mode are optional; omitting model uses the provider account default, which is the most portable choice. Run `paseo provider models <provider> --thinking` for valid model and thinking ids. mode is the Paseo permission mode: members must be able to read evidence and write their own evidence file, so use bypassPermissions for claude and auto-review for codex; plan mode blocks the evidence write and prompting modes can stall a run. Both seats may use the same provider and model, which works but reduces decorrelation.",
+  "$comment": "Copy this file to seats.json beside it. The Arbiter must never read either file. provider is required and is a Paseo provider id (claude, codex). model, thinking, and mode are optional; omitting model uses the provider account default, which is the most portable choice. Run `paseo provider models <provider> --thinking` for valid model and thinking ids. mode is the Paseo permission mode: members must be able to read evidence and write their own evidence file, so use bypassPermissions for claude and full-access for codex; plan mode blocks the evidence write and prompting modes can stall a run. Both seats may use the same provider and model, which works but reduces decorrelation.",
   "c1": {
     "provider": "claude",
     "model": "claude-opus-5",
@@ -10,6 +10,6 @@
     "provider": "codex",
     "model": "gpt-5.6-luna",
     "thinking": "high",
-    "mode": "auto-review"
+    "mode": "full-access"
   }
 }

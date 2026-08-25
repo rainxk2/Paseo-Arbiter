@@ -9,6 +9,6 @@
     "provider": "codex",
     "model": "gpt-5.6-luna",
     "thinking": "high",
-    "mode": "auto-review"
+    "mode": "full-access"
   }
 }

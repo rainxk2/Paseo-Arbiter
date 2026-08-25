@@ -262,6 +262,13 @@ function isLiveAgentStatus(status) {
   return typeof status !== "string" || !REPLACEABLE_AGENT_STATUSES.has(status.trim().toLowerCase());
 }
 
+function livenessStatus(status) {
+  const normalized = typeof status === "string" ? status.trim().toLowerCase() : status;
+  if (normalized === "running") return "alive";
+  if (normalized === "permission") return "stalled";
+  return isLiveAgentStatus(normalized) ? "unknown" : "dead";
+}
+
 async function inspectedAgentStatus(agentId) {
   try {
     const state = readAgentState(await inspectAgent(agentId));
@@ -663,10 +670,7 @@ async function modeLiveness({ dir, judgement, round }) {
     const state = readAgentState(await inspectAgent(agentId));
     const status = state.status;
     if (!status) seats[seat] = { status: "unknown", reason: state.error };
-    else if (status === "running") seats[seat] = { status: "alive" };
-    else if (status === "permission") seats[seat] = { status: "stalled" };
-    else if (status === "idle") seats[seat] = { status: "dead" };
-    else seats[seat] = { status: "unknown" };
+    else seats[seat] = { status: livenessStatus(status) };
   }
   return { result: "success", judgement: Number(judgement), round: Number(round), seats };
 }

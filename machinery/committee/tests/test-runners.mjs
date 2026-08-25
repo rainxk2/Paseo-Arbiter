@@ -310,12 +310,34 @@ section("committee — scoped labels, five dead generations, and truthful stop o
   const livenessSource = [
     s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("async function inspectedAgentStatus")),
     lift(s, "isLiveAgentStatus"),
+    lift(s, "livenessStatus"),
   ].join("\n");
-  const isLiveAgentStatus = new Function(`${livenessSource}; return isLiveAgentStatus;`)();
+  const { isLiveAgentStatus, livenessStatus } = new Function(
+    `${livenessSource}; return { isLiveAgentStatus, livenessStatus };`,
+  )();
   eq(isLiveAgentStatus("running"), true, "committee running status occupies a generation");
   eq(isLiveAgentStatus("idle"), false, "committee idle status is replaceable");
   eq(isLiveAgentStatus(" COMPLETED "), false, "committee terminal status normalization is preserved");
   eq(isLiveAgentStatus("future-status"), true, "committee unknown status occupies a generation");
+  same(
+    Object.fromEntries(
+      ["idle", "closed", "complete", "completed", "archived", "running", "permission", "future-status"].map((status) => [
+        status,
+        livenessStatus(status),
+      ]),
+    ),
+    {
+      idle: "dead",
+      closed: "dead",
+      complete: "dead",
+      completed: "dead",
+      archived: "dead",
+      running: "alive",
+      permission: "stalled",
+      "future-status": "unknown",
+    },
+    "committee liveness maps replaceable statuses to dead and unknown statuses to unknown",
+  );
 
   const archiveSucceeded = new Function(
     `${lift(s, "launchTimedOut")}; ${lift(s, "archiveSucceeded")}; return archiveSucceeded;`,

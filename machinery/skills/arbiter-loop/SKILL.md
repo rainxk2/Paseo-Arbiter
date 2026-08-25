@@ -145,7 +145,8 @@ does not touch either: the arbiter reads neither, and the orchestrator reads onl
 - **Every argument is guarded** by the shared transport before any spawn: no newlines, no `%` on
   Windows, nothing over the command-line budget.
 - **Nested runners never share a label set.** The driver's agents carry `chain`/`stage`; committee
-  members carry `judgement`/`seat`/`round`; orchestration roles carry `run`/`role`/`task`. An
+  members carry `judgement`/`seat`/`round`; orchestration roles carry `run`/`role`/`task`. An outer
+  runner's label sweep must never find an inner runner's agent, or it will refuse its own launch as a duplicate.
   `paseo ls --label` is AND, which is what makes this hold.
 - **Structural controls are the boundary.** An agent is constrained by its working directory, the
   reviews, the diff, and the repository cleanliness gate; there is no allow-list or approver standing

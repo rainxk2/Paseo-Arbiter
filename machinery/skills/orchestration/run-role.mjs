@@ -415,10 +415,9 @@ async function modeRun(o) {
       }
       provider = alt;
       model = cfg.reviewer.independentModel || null;
-      // Permission modes are provider-specific: claude uses bypassPermissions, while codex uses a
-      // non-interactive mode such as auto-review, and
-      // carrying one across the swap fails the spawn outright. Take the configured independent
-      // mode, or fall back to the mode that provider already uses elsewhere, or let it default.
+      // Permission modes are provider-specific: claude uses bypassPermissions, while codex uses full-access.
+      // Carrying one across the swap fails the spawn outright. Take the configured independent mode, or
+      // fall back to the mode that provider already uses elsewhere, or let it default.
       mode = cfg.reviewer.independentMode || (cfg[roleForProvider(cfg, alt)] || {}).mode || null;
       thinking = cfg.reviewer.independentThinking || roleCfg.thinking || null;
     }

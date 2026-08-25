@@ -632,13 +632,15 @@ section("orchestration ??workspace identity, partial records, cleanup outcomes, 
   const partialWorkspaceRecord = new Function(`${partialSource}; return partialWorkspaceRecord;`)();
   const partial = partialWorkspaceRecord({
     prior,
-    response: { out: "Created workspace wks-new - new-name (new-branch)\n" },
+    response: { err: "Created workspace wks-new - new-name (new-branch)\n" },
     cwd: "C:\\new\r\n",
     agentId: "agent-new",
     nonce: "new-nonce",
     attempt: 2,
     unresolved: "preamble_id_mismatch",
   });
+  eq(partial.workspaceId, "wks-new", "partial record captures the workspace id from the stderr preamble");
+  eq(partial.branch, "new-branch", "partial record captures the branch from the stderr preamble");
   eq(partial.previousWorkspaceId, "wks-old", "partial record preserves the displaced workspace id");
   eq(partial.previousBranch, "old-branch", "partial record preserves the displaced branch");
   check(

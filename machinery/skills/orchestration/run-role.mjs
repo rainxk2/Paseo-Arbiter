@@ -133,8 +133,9 @@ function workspaceRecordError(record) {
 }
 
 // Paseo prints the workspace identity in a preamble rather than in the JSON object returned by
-// `run --json`: `Created workspace <id> - <name> (<branch>)`. The id and branch are only accepted
-// after the cwd lookup below verifies the same workspace in `workspace ls --json`.
+// `run --json`: `Created workspace <id> - <name> (<branch>)`. In live conditions the preamble
+// arrives on stderr. The id and branch are only accepted after the cwd lookup below verifies the
+// same workspace in `workspace ls --json`.
 function parseWorkspacePreamble(text) {
   for (const line of String(text || "").split(/\r?\n/)) {
     const match = /^Created workspace\s+(\S+)\s+-\s+(.+?)\s+\(([^()]*)\)\s*$/.exec(line.trim());
@@ -279,7 +280,7 @@ async function inspectWorkspaceCwd(agentId) {
 }
 
 function partialWorkspaceRecord({ prior, response, cwd, agentId, nonce, attempt, unresolved }) {
-  const preamble = parseWorkspacePreamble(response && response.out);
+  const preamble = parseWorkspacePreamble([response && response.out, response && response.err].filter(Boolean).join("\n"));
   const cleanCwd = typeof cwd === "string" ? cwd.replace(/[\r\n]/g, "").trim() : "";
   const previous = prior && !prior.invalid ? prior : null;
   const previousAgents = Array.isArray(previous && previous.agentIds) ? previous.agentIds : [];

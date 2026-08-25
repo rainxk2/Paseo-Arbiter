@@ -190,7 +190,7 @@ section("orchestration - launch markers and ambiguous liveness");
   eq(agentIsAlive("idle"), false, "idle is replaceable");
   eq(agentIsAlive("unknown"), false, "unknown is replaceable");
   eq(agentIsAlive("complete"), false, "complete is replaceable");
-  eq(agentIsAlive(" RUNNING "), false, "padded/uppercase running is not allow-listed");
+  eq(agentIsAlive(" RUNNING "), true, "padded/uppercase running is normalized");
 
   same(
     ambiguousLivenessRefusal([
@@ -223,6 +223,61 @@ section("orchestration - launch markers and ambiguous liveness");
     ]),
     { agentId: "unreadable-a", detail: "unreadable", error: "unreadable" },
     "an unreadable candidate counts as live",
+  );
+
+  const sweepSource = [
+    s.slice(s.indexOf("const ACTIVE_AGENT_STATUSES"), s.indexOf("async function inspectLiveness")),
+    lift(s, "agentIdOf"),
+    lift(s, "agentIsAlive"),
+    lift(s, "ambiguousLivenessRefusal"),
+    lift(s, "sweepDispatchLabels"),
+  ].join("\n");
+  let matches;
+  const states = new Map();
+  const findAgentByLabels = async () => matches;
+  const inspectLiveness = async (agentId) => states.get(agentId) || { status: null, error: "unreadable" };
+  const sweepDispatchLabels = new Function(
+    "findAgentByLabels",
+    "inspectLiveness",
+    `${sweepSource}; return sweepDispatchLabels;`,
+  )(findAgentByLabels, inspectLiveness);
+  const runSweep = async (agents, inspectedStates) => {
+    matches = { status: "ambiguous", agents };
+    states.clear();
+    for (const [agentId, state] of Object.entries(inspectedStates)) states.set(agentId, state);
+    return sweepDispatchLabels(["project=probe"]);
+  };
+  same(
+    await runSweep(
+      [{ agentId: "idle-a" }, { agentId: "complete-b" }],
+      { "idle-a": { status: "idle" }, "complete-b": { status: "complete" } },
+    ),
+    null,
+    "real sweep proceeds when both ambiguous candidates are replaceable",
+  );
+  same(
+    await runSweep(
+      [{ agentId: "running-a" }, { agentId: "idle-b" }],
+      { "running-a": { status: "running" }, "idle-b": { status: "idle" } },
+    ),
+    { agentId: "running-a", detail: "running" },
+    "real sweep refuses one live ambiguous candidate by id",
+  );
+  same(
+    await runSweep(
+      [{ agentId: "running-a" }, { agentId: "permission-b" }],
+      { "running-a": { status: "running" }, "permission-b": { status: "permission" } },
+    ),
+    { detail: "ambiguous" },
+    "real sweep refuses two live ambiguous candidates",
+  );
+  same(
+    await runSweep(
+      [{ agentId: "unreadable-a" }, { agentId: "idle-b" }],
+      { "unreadable-a": { status: null, error: "unreadable" }, "idle-b": { status: "idle" } },
+    ),
+    { agentId: "unreadable-a", detail: "unreadable", error: "unreadable" },
+    "real sweep fails closed for one unreadable ambiguous candidate",
   );
 }
 

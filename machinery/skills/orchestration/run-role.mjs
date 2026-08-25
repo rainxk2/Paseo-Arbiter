@@ -229,10 +229,11 @@ function agentIdOf(value) {
 
 // Only these explicit states occupy a generation. Paseo reports idle after a worker has finished,
 // and any other readable status is replaceable; an unreadable state is handled as a refusal below.
+// Statuses are compared after trim/lowercase normalization so CLI casing drift fails closed.
 const ACTIVE_AGENT_STATUSES = new Set(["running", "permission"]);
 
 function agentIsAlive(status) {
-  return typeof status === "string" && ACTIVE_AGENT_STATUSES.has(status);
+  return typeof status === "string" && ACTIVE_AGENT_STATUSES.has(status.trim().toLowerCase());
 }
 
 async function inspectLiveness(agentId) {

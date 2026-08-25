@@ -179,7 +179,7 @@ section("orchestration - launch markers and ambiguous liveness");
   eq(new Set(paths).size, 7, "the marker matrix has seven distinct paths");
 
   const livenessSource = [
-    s.slice(s.indexOf("const ACTIVE_AGENT_STATUSES"), s.indexOf("async function inspectLiveness")),
+    s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("async function inspectLiveness")),
     lift(s, "agentIsAlive"),
     lift(s, "ambiguousLivenessRefusal"),
   ].join("\n");
@@ -188,8 +188,12 @@ section("orchestration - launch markers and ambiguous liveness");
   eq(agentIsAlive("running"), true, "running occupies a generation");
   eq(agentIsAlive("permission"), true, "permission occupies a generation");
   eq(agentIsAlive("idle"), false, "idle is replaceable");
-  eq(agentIsAlive("unknown"), false, "unknown is replaceable");
+  eq(agentIsAlive("closed"), false, "closed is replaceable");
   eq(agentIsAlive("complete"), false, "complete is replaceable");
+  eq(agentIsAlive("completed"), false, "completed is replaceable");
+  eq(agentIsAlive("archived"), false, "archived is replaceable");
+  eq(agentIsAlive("unknown"), true, "unknown occupies a generation");
+  eq(agentIsAlive("mystery"), true, "an unrecognized status occupies a generation");
   eq(agentIsAlive(" RUNNING "), true, "padded/uppercase running is normalized");
 
   same(
@@ -224,9 +228,17 @@ section("orchestration - launch markers and ambiguous liveness");
     { agentId: "unreadable-a", detail: "unreadable", error: "unreadable" },
     "an unreadable candidate counts as live",
   );
+  same(
+    ambiguousLivenessRefusal([
+      { agentId: "unknown-a", status: "mystery" },
+      { agentId: "idle-b", status: "idle" },
+    ]),
+    { agentId: "unknown-a", detail: "mystery" },
+    "an unrecognized candidate counts as live and is named",
+  );
 
   const sweepSource = [
-    s.slice(s.indexOf("const ACTIVE_AGENT_STATUSES"), s.indexOf("async function inspectLiveness")),
+    s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("async function inspectLiveness")),
     lift(s, "agentIdOf"),
     lift(s, "agentIsAlive"),
     lift(s, "ambiguousLivenessRefusal"),
@@ -278,6 +290,234 @@ section("orchestration - launch markers and ambiguous liveness");
     ),
     { agentId: "unreadable-a", detail: "unreadable", error: "unreadable" },
     "real sweep fails closed for one unreadable ambiguous candidate",
+  );
+}
+
+// ---------------------------------------------------------------- cross-runner: scoped committee guards and archive outcomes
+
+section("committee — scoped labels, five dead generations, and truthful stop outcomes");
+{
+  const s = src("committee/spawn-round.mjs");
+  const same = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
+
+  const seatLabels = new Function(`const path = arguments[0]; ${lift(s, "seatLabels")}; return seatLabels;`)(path);
+  same(
+    seatLabels("C:\\repo\\judgement-001", "j001", 2, "c1"),
+    ["repo=repo", "judgement=j001", "round=2", "seat=c1"],
+    "committee recovery labels include repository scope",
+  );
+
+  const livenessSource = [
+    s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("async function inspectedAgentStatus")),
+    lift(s, "isLiveAgentStatus"),
+  ].join("\n");
+  const isLiveAgentStatus = new Function(`${livenessSource}; return isLiveAgentStatus;`)();
+  eq(isLiveAgentStatus("running"), true, "committee running status occupies a generation");
+  eq(isLiveAgentStatus("idle"), false, "committee idle status is replaceable");
+  eq(isLiveAgentStatus(" COMPLETED "), false, "committee terminal status normalization is preserved");
+  eq(isLiveAgentStatus("future-status"), true, "committee unknown status occupies a generation");
+
+  const archiveSucceeded = new Function(
+    `${lift(s, "launchTimedOut")}; ${lift(s, "archiveSucceeded")}; return archiveSucceeded;`,
+  )();
+  eq(archiveSucceeded({ code: 0 }), "archived", "archive success is distinct from already archived");
+  eq(
+    archiveSucceeded({ code: 1, err: "AGENT_ALREADY_ARCHIVED" }),
+    "alreadyArchived",
+    "already archived is a truthful archive outcome",
+  );
+  eq(
+    archiveSucceeded({ code: 0, out: "AGENT_ALREADY_ARCHIVED" }),
+    "alreadyArchived",
+    "already archived remains distinct even on a zero exit code",
+  );
+  eq(archiveSucceeded({ code: 1, err: "permission denied" }), false, "a failed archive remains a failure");
+
+  const stopSource = [
+    'const SEATS = ["c1", "c2"];',
+    "const LAUNCH_TIMEOUT_MS = 60000;",
+    lift(s, "jidOf"),
+    lift(s, "seatKey"),
+    lift(s, "seatLabels"),
+    lift(s, "agentIdOf"),
+    lift(s, "pinAgentId"),
+    lift(s, "launchTimedOut"),
+    lift(s, "archiveSucceeded"),
+    lift(s, "modeStopRound"),
+  ].join("\n");
+  const modeStopRound = new Function(
+    "existsSync",
+    "pinPath",
+    "loadOrCreatePin",
+    "findAgentByLabels",
+    "runPaseo",
+    "path",
+    `${stopSource}; return modeStopRound;`,
+  )(
+    () => false,
+    () => "unused",
+    () => ({ agents: {} }),
+    async () => ({ status: "found", agent: { id: "ag-old" } }),
+    async () => ({ code: 1, err: "AGENT_ALREADY_ARCHIVED" }),
+    path,
+  );
+  same(
+    await modeStopRound({ dir: "C:\\repo\\judgement-001", judgement: 1, round: 1, seat: "c1" }),
+    {
+      result: "success",
+      judgement: 1,
+      round: 1,
+      seats: { c1: { status: "alreadyArchived", agentId: "ag-old" } },
+    },
+    "stop-round reports alreadyArchived separately from stopped",
+  );
+
+  const candidates = [];
+  let labelsSeen = [];
+  let sweepMode = "latest";
+  const findAgentByLabels = async (labels) => {
+    labelsSeen = labels;
+    if (sweepMode === "ambiguous") {
+      return {
+        status: "ambiguous",
+        agents: [
+          { id: "ag-terminal", status: "idle" },
+          { id: "ag-live", status: "future-status" },
+        ],
+      };
+    }
+    if (sweepMode === "ambiguous-two") {
+      return {
+        status: "ambiguous",
+        agents: [
+          { id: "ag-live-a", status: "running" },
+          { id: "ag-live-b", status: "future-status" },
+        ],
+      };
+    }
+    if (candidates.length === 0) return { status: "none" };
+    return { status: "found", agent: candidates[candidates.length - 1] };
+  };
+  const guardSource = [
+    lift(s, "jidOf"),
+    lift(s, "seatKey"),
+    lift(s, "agentIdOf"),
+    lift(s, "pinAgentId"),
+    lift(s, "agentStatusOf"),
+    s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("async function inspectedAgentStatus")),
+    lift(s, "inspectedAgentStatus"),
+    lift(s, "seatLabels"),
+    lift(s, "guardSeat"),
+  ].join("\n");
+  const guardSeat = new Function(
+    "path",
+    "findAgentByLabels",
+    "readAgentState",
+    "inspectAgent",
+    "savePin",
+    "RESERVATION_TTL_MS",
+    `${guardSource}; return guardSeat;`,
+  )(
+    path,
+    findAgentByLabels,
+    () => ({}),
+    async () => ({}),
+    () => {},
+    75000,
+  );
+  const pin = { agents: {}, reservations: {} };
+  for (let generation = 1; generation <= 5; generation++) {
+    same(
+      await guardSeat({ dir: "C:\\repo\\judgement-001", judgement: 1, round: 1, seat: "c1", pin }),
+      null,
+      `committee generation ${generation} proceeds after a dead prior generation`,
+    );
+    candidates.push({ id: `ag-dead-${generation}`, status: "idle" });
+  }
+  check(
+    labelsSeen.includes("repo=repo") &&
+      labelsSeen.includes("judgement=j001") &&
+      labelsSeen.includes("round=1") &&
+      labelsSeen.includes("seat=c1"),
+    "committee guard keeps the same repository-scoped seat labels across generations",
+  );
+  candidates[candidates.length - 1].status = "running";
+  same(
+    await guardSeat({ dir: "C:\\repo\\judgement-001", judgement: 1, round: 1, seat: "c1", pin }),
+    { status: "alreadyRunning", agentId: "ag-dead-5", detail: "running" },
+    "committee guard refuses a running candidate and names its id",
+  );
+  candidates[candidates.length - 1].status = "future-status";
+  same(
+    await guardSeat({ dir: "C:\\repo\\judgement-001", judgement: 1, round: 1, seat: "c1", pin }),
+    { status: "alreadyRunning", agentId: "ag-dead-5", detail: "future-status" },
+    "committee guard fails closed for an unknown candidate status",
+  );
+  sweepMode = "ambiguous";
+  same(
+    await guardSeat({ dir: "C:\\repo\\judgement-001", judgement: 1, round: 1, seat: "c1", pin }),
+    { status: "alreadyRunning", agentId: "ag-live", detail: "future-status" },
+    "committee guard resolves an ambiguous sweep to its one live candidate",
+  );
+  sweepMode = "ambiguous-two";
+  same(
+    await guardSeat({ dir: "C:\\repo\\judgement-001", judgement: 1, round: 1, seat: "c1", pin }),
+    { status: "alreadyRunning", detail: "ambiguous" },
+    "committee guard refuses multiple live ambiguous candidates",
+  );
+}
+
+// ---------------------------------------------------------------- cross-runner: orchestration dispatch sequence
+
+section("orchestration — five dead generations do not poison a dispatch");
+{
+  const s = src("orchestration/run-role.mjs");
+  const source = [
+    s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("async function inspectLiveness")),
+    lift(s, "agentIdOf"),
+    lift(s, "agentIsAlive"),
+    lift(s, "ambiguousLivenessRefusal"),
+    lift(s, "sweepDispatchLabels"),
+  ].join("\n");
+  const candidates = [];
+  let labelsSeen = [];
+  const findAgentByLabels = async (labels) => {
+    labelsSeen = labels;
+    if (candidates.length === 0) return { status: "none" };
+    return { status: "found", agent: candidates[candidates.length - 1] };
+  };
+  const states = new Map();
+  const inspectLiveness = async (agentId) => states.get(agentId) || { status: null, error: "unreadable" };
+  const sweepDispatchLabels = new Function(
+    "findAgentByLabels",
+    "inspectLiveness",
+    `${source}; return sweepDispatchLabels;`,
+  )(findAgentByLabels, inspectLiveness);
+  const same = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
+
+  for (let generation = 1; generation <= 5; generation++) {
+    same(
+      await sweepDispatchLabels(["project=probe"]),
+      null,
+      `orchestration generation ${generation} proceeds after a dead prior generation`,
+    );
+    const agentId = `ag-dead-${generation}`;
+    candidates.push({ agentId });
+    states.set(agentId, { status: "idle" });
+  }
+  check(labelsSeen.includes("project=probe"), "orchestration sweep preserves its label scope");
+
+  states.set("ag-dead-5", { status: "running" });
+  same(
+    await sweepDispatchLabels(["project=probe"]),
+    { agentId: "ag-dead-5", detail: "running" },
+    "orchestration sweep refuses a running candidate and names its id",
+  );
+  states.set("ag-dead-5", { status: "future-status" });
+  same(
+    await sweepDispatchLabels(["project=probe"]),
+    { agentId: "ag-dead-5", detail: "future-status" },
+    "orchestration sweep fails closed for an unknown candidate status",
   );
 }
 
@@ -347,6 +587,21 @@ section("loop — reading an orchestrator's outcome");
   write("# Outcome\n\nnot shipped; escalated instead\n");
   eq(orchestrationOutcome(dir).status, "unknown", "two candidates is ambiguous, and ambiguity is not a guess");
   rmSync(dir, { recursive: true, force: true });
+
+  const modeSource = [
+    s.slice(s.indexOf("const NONINTERACTIVE_MODES"), s.indexOf("function loopConfigModeError")),
+    lift(s, "loopConfigModeError"),
+  ].join("\n");
+  const loopConfigModeError = new Function(`${modeSource}; return loopConfigModeError;`)();
+  const modeError = loopConfigModeError({
+    arbiter: { provider: "claude", mode: "acceptEdits" },
+    orchestrator: { provider: "claude", mode: "bypassPermissions" },
+  });
+  eq(modeError.reason, "loop_config_noninteractive_mode_invalid", "prompting mode has a named config error");
+  check(
+    modeError.message.includes("got acceptEdits (expected one of: bypassPermissions)"),
+    "mode error names the accepted noninteractive set",
+  );
 }
 
 // ---------------------------------------------------------------- loop: escalation question

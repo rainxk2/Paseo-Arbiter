@@ -227,13 +227,13 @@ function agentIdOf(value) {
   return null;
 }
 
-// Only these explicit states occupy a generation. Paseo reports idle after a worker has finished,
-// and any other readable status is replaceable; an unreadable state is handled as a refusal below.
-// Statuses are compared after trim/lowercase normalization so CLI casing drift fails closed.
-const ACTIVE_AGENT_STATUSES = new Set(["running", "permission"]);
+// Only explicitly terminal states are replaceable. A new or malformed status must occupy the
+// generation until someone can inspect it, because treating an unknown live state as dead launches a
+// duplicate. Statuses are compared after trim/lowercase normalization.
+const REPLACEABLE_AGENT_STATUSES = new Set(["idle", "closed", "complete", "completed", "archived"]);
 
 function agentIsAlive(status) {
-  return typeof status === "string" && ACTIVE_AGENT_STATUSES.has(status.trim().toLowerCase());
+  return typeof status !== "string" || !REPLACEABLE_AGENT_STATUSES.has(status.trim().toLowerCase());
 }
 
 async function inspectLiveness(agentId) {
@@ -415,7 +415,8 @@ async function modeRun(o) {
       }
       provider = alt;
       model = cfg.reviewer.independentModel || null;
-      // Permission modes are provider-specific: claude has acceptEdits, codex has auto-review, and
+      // Permission modes are provider-specific: claude uses bypassPermissions, while codex uses a
+      // non-interactive mode such as auto-review, and
       // carrying one across the swap fails the spawn outright. Take the configured independent
       // mode, or fall back to the mode that provider already uses elsewhere, or let it default.
       mode = cfg.reviewer.independentMode || (cfg[roleForProvider(cfg, alt)] || {}).mode || null;

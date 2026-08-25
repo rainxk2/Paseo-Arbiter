@@ -251,18 +251,22 @@ function pinAgentId(entry) {
 function agentStatusOf(agent) {
   if (!agent || typeof agent !== "object") return null;
   const status = agent.status ?? agent.Status;
-  return typeof status === "string" && status ? status.toLowerCase() : null;
+  return typeof status === "string" && status.trim() ? status.trim().toLowerCase() : null;
 }
 
+// Only explicitly terminal states are replaceable. A new or malformed status must occupy the seat
+// until someone can inspect it, because treating an unknown live state as dead launches a duplicate.
+const REPLACEABLE_AGENT_STATUSES = new Set(["idle", "closed", "complete", "completed", "archived"]);
+
 function isLiveAgentStatus(status) {
-  return status === "running" || status === "permission";
+  return typeof status !== "string" || !REPLACEABLE_AGENT_STATUSES.has(status.trim().toLowerCase());
 }
 
 async function inspectedAgentStatus(agentId) {
   try {
     const state = readAgentState(await inspectAgent(agentId));
     return {
-      status: typeof state.status === "string" ? state.status.toLowerCase() : null,
+      status: typeof state.status === "string" && state.status.trim() ? state.status.trim().toLowerCase() : null,
       error: state.error,
     };
   } catch {
@@ -458,16 +462,21 @@ function launchTimedOut(res) {
 
 function archiveSucceeded(res) {
   if (!res || launchTimedOut(res)) return false;
-  if (res.code === 0) return true;
-  return [res.reason, res.out, res.err].some((value) =>
+  if ([res.reason, res.out, res.err].some((value) =>
     typeof value === "string" && /\bAGENT_ALREADY_ARCHIVED\b/i.test(value),
-  );
+  )) return "alreadyArchived";
+  if (res.code === 0) return "archived";
+  return false;
 }
 
 async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout, nonce, labels }) {
   const cfg = pin.seats[seat];
   if (!memberSkillInstalled(cfg.provider)) {
-    await releaseReservation({ dir, judgement, round, seat, pin, nonce });
+    try {
+      await releaseReservation({ dir, judgement, round, seat, pin, nonce });
+    } catch {
+      // The reservation expires on its own; preserve the named pre-CLI failure.
+    }
     return { seat, status: "member_skill_missing" };
   }
   const jid = `j${String(judgement).padStart(3, "0")}`;
@@ -488,7 +497,11 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
   if (!safe.ok) {
     // Loud and diagnosable. Delivering this silently would present as an ordinary no_evidence or
     // timeout, which points nowhere near the cause.
-    await releaseReservation({ dir, judgement, round, seat, pin, nonce });
+    try {
+      await releaseReservation({ dir, judgement, round, seat, pin, nonce });
+    } catch {
+      // The reservation expires on its own; preserve the named pre-CLI failure.
+    }
     return { seat, status: safe.reason, detail: safe.detail };
   }
 
@@ -525,8 +538,8 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
   if (submissionState(dir, round, seat) === "submitted") return { seat, status: "submitted", agentId };
 
   // `paseo run` gives up the moment its agent raises a permission request and returns
-  // status "permission" — the member is still alive and, once the approver clears the request,
-  // carries on working. Returning here would fence a healthy member. Wait for the member itself.
+  // status "permission". Members use non-interactive modes; the shared completion wait gives a short
+  // grace period and then reports the named `blocked_on_permission` failure.
   if (!agentId) return { seat, status: "no_evidence", agentId };
   const status = await awaitSeatCompletion({ dir, round, seat, agentId, deadlineMs });
   return { seat, status, agentId };
@@ -674,9 +687,9 @@ async function modeArchive({ dir, judgement, round, seat }) {
     }
     try {
       const res = await runPaseo(["archive", agentId, "--force", "--json"], { timeoutMs: LAUNCH_TIMEOUT_MS });
-      const ok = archiveSucceeded(res);
-      seats[key] = { status: ok ? "archived" : "failure" };
-      if (!ok) failed = true;
+      const archiveStatus = archiveSucceeded(res);
+      seats[key] = { status: archiveStatus || "failure" };
+      if (!archiveStatus) failed = true;
     } catch {
       seats[key] = { status: "failure" };
       failed = true;
@@ -736,11 +749,14 @@ async function modeStopRound({ dir, judgement, round, seat }) {
     }
 
     const stopped = [];
+    const alreadyArchived = [];
     const notStopped = [];
     for (const agentId of candidateIds) {
       try {
         const res = await runPaseo(["archive", agentId, "--force", "--json"], { timeoutMs: LAUNCH_TIMEOUT_MS });
-        if (archiveSucceeded(res)) stopped.push(agentId);
+        const archiveStatus = archiveSucceeded(res);
+        if (archiveStatus === "archived") stopped.push(agentId);
+        else if (archiveStatus === "alreadyArchived") alreadyArchived.push(agentId);
         else notStopped.push(agentId);
       } catch {
         notStopped.push(agentId);
@@ -753,12 +769,29 @@ async function modeStopRound({ dir, judgement, round, seat }) {
         status: "failure",
         ...(sweepUnreadable ? { detail: "unreadable" } : {}),
         ...(stopped.length === 1 ? { stoppedAgentId: stopped[0] } : stopped.length > 1 ? { stoppedAgentIds: stopped } : {}),
+        ...(alreadyArchived.length === 1
+          ? { alreadyArchivedAgentId: alreadyArchived[0] }
+          : alreadyArchived.length > 1
+            ? { alreadyArchivedAgentIds: alreadyArchived }
+            : {}),
         failedAgentIds: notStopped.filter(Boolean),
       };
-    } else if (stopped.length === 1) {
+    } else if (stopped.length === 0 && alreadyArchived.length === 1) {
+      seats[currentSeat] = { status: "alreadyArchived", agentId: alreadyArchived[0] };
+    } else if (stopped.length === 0 && alreadyArchived.length > 1) {
+      seats[currentSeat] = { status: "alreadyArchived", agentIds: alreadyArchived };
+    } else if (stopped.length === 1 && alreadyArchived.length === 0) {
       seats[currentSeat] = { status: "stopped", agentId: stopped[0] };
-    } else {
+    } else if (alreadyArchived.length === 0) {
       seats[currentSeat] = { status: "stopped", agentIds: stopped };
+    } else {
+      seats[currentSeat] = {
+        status: "stopped",
+        ...(stopped.length === 1 ? { agentId: stopped[0] } : { agentIds: stopped }),
+        ...(alreadyArchived.length === 1
+          ? { alreadyArchivedAgentId: alreadyArchived[0] }
+          : { alreadyArchivedAgentIds: alreadyArchived }),
+      };
     }
   }
 

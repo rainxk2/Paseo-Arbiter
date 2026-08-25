@@ -63,9 +63,10 @@ function loopConfigModeError(cfg) {
     const mode = roleCfg && typeof roleCfg.mode === "string" ? roleCfg.mode.trim() : "";
     const knownModes = NONINTERACTIVE_MODES.get(provider);
     if (!provider || !mode || !knownModes || !knownModes.has(mode)) {
+      const accepted = knownModes ? [...knownModes].join(", ") : "a provider-specific noninteractive mode";
       return {
         reason: "loop_config_noninteractive_mode_invalid",
-        message: `${role} requires a known noninteractive mode for provider ${provider || "<missing>"}; got ${mode || "<missing>"}.`,
+        message: `${role} requires a known noninteractive mode for provider ${provider || "<missing>"}; got ${mode || "<missing>"} (expected one of: ${accepted}).`,
       };
     }
   }
@@ -460,6 +461,7 @@ export async function runChain(o, { runStage = runDriver } = {}) {
   const links = [];
   let seed = null;
 
+  // Validate only the production seam; a stubbed test must not depend on operator configuration.
   if (runStage === runDriver) {
     const modeError = loopConfigModeError(cfg);
     if (modeError) {

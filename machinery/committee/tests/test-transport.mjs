@@ -362,28 +362,10 @@ section("parseJsonArray");
   eq(T.parseJsonArray(fixture("ls-empty.json")).length, 0, "an empty agent list is an empty array, not null");
   const one = T.parseJsonArray(fixture("ls-one.json"));
   eq(one.length, 1, "a one-agent list parses");
-  check(!!(one[0] && /^[0-9a-f-]{36}$/.test(one[0].id)), "  entries carry a full agent id (the approver matches on this)");
-  const permits = T.parseJsonArray(fixture("permit-ls-two.json"));
-  eq(permits.length, 2, "two pending permissions parse");
-  eq(permits[0].agentId, permits[1].agentId, "  both belong to the same agent");
-  check(permits.every((p) => typeof p.name === "string"), "  each names its tool");
+  check(!!(one[0] && /^[0-9a-f-]{36}$/.test(one[0].id)), "  entries carry a full agent id (label recovery matches on this)");
   eq(T.parseJsonArray("not json"), null, "garbage is null, not an empty array");
 }
 
-// The approver matches `permit ls` entries against `ls` entries by agent id. If those two commands
-// ever disagree on id format, nothing is ever approved and every run hangs.
-section("approver id matching — permit ls against ls");
-{
-  const permits = T.parseJsonArray(fixture("permit-ls-two.json"));
-  const agents = T.parseJsonArray(fixture("ls-one.json"));
-  const shapeOf = (s) => (/^[0-9a-f-]{36}$/.test(s) ? "uuid" : "other");
-  eq(shapeOf(permits[0].agentId), "uuid", "permit ls agentId is a full uuid");
-  eq(shapeOf(agents[0].id), "uuid", "ls id is a full uuid");
-  check(
-    shapeOf(permits[0].agentId) === shapeOf(agents[0].id),
-    "the two commands agree on id format, so the approver can match them",
-  );
-}
 
 // ---------------------------------------------------------------- argument safety
 
@@ -635,6 +617,6 @@ console.log(
 );
 console.log(
   "\nFixtures were captured with: paseo run --json / paseo inspect <id> --json /" +
-    " paseo ls --json / paseo permit ls --json. Recapture them if the CLI output changes.",
+    " paseo ls --json. Recapture them if the CLI output changes.",
 );
 process.exit(failures === 0 ? 0 : 1);

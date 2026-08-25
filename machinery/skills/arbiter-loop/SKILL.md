@@ -120,8 +120,8 @@ reading afterwards, not a source of truth.
 
 ```json
 {
-  "arbiter":      { "provider": "claude", "model": "claude-opus-5", "thinking": "high", "mode": "acceptEdits" },
-  "orchestrator": { "provider": "claude", "model": "claude-opus-5", "thinking": "high", "mode": "acceptEdits" }
+  "arbiter":      { "provider": "claude", "model": "claude-opus-5", "thinking": "high", "mode": "bypassPermissions" },
+  "orchestrator": { "provider": "claude", "model": "claude-opus-5", "thinking": "high", "mode": "bypassPermissions" }
 }
 ```
 
@@ -136,19 +136,20 @@ does not touch either: the arbiter reads neither, and the orchestrator reads onl
   producing anything" failed a live chain seventy-five seconds in, while the judgement it gave up on
   went on to complete a full verdict. Idle only counts alongside a stage directory that has stopped
   changing, because a file appearing is what progress actually looks like.
-- **`paseo run` returns the moment its agent hits a permission prompt.** The agent is still alive,
-  so the driver waits for the file rather than fencing a healthy worker.
+- **Every role runs non-interactively.** The loop config uses `bypassPermissions`, and the committee
+  and orchestration role configs use modes that do not prompt. The per-stage auto-approver was
+  removed because a stalled approver could silently halt a run.
+- **`paseo run` permission is a named failure.** If an agent reaches `permission` anyway, the
+  transport gives it a short grace window and then records `blocked_on_permission`; the driver does
+  not wait indefinitely for an approver or fence the state as healthy.
 - **Every argument is guarded** by the shared transport before any spawn: no newlines, no `%` on
   Windows, nothing over the command-line budget.
 - **Nested runners never share a label set.** The driver's agents carry `chain`/`stage`; committee
   members carry `judgement`/`seat`/`round`; orchestration roles carry `run`/`role`/`task`. An
-  outer approver must never answer an inner runner's permission requests. `paseo ls --label` is
-  AND, which is what makes this hold.
-- **Permission requests from its own agents are approved, not filtered.** An allow-list bought no
-  safety — it already contained the shell tools, and an agent in a permissive Paseo mode is never
-  asked at all — while one unlisted tool name deadlocked a whole run until it timed out. What
-  constrains an agent is its working directory, the reviews, and the diff. The approver records
-  every tool it approved and flags anything unusual, so a surprise becomes a note instead of a hang.
+  `paseo ls --label` is AND, which is what makes this hold.
+- **Structural controls are the boundary.** An agent is constrained by its working directory, the
+  reviews, the diff, and the repository cleanliness gate; there is no allow-list or approver standing
+  between a worker and a tool request.
 - **Agents are told nobody is watching.** Both prompts say so explicitly, because a guide that
   permits asking the user will otherwise stall a run that has no user.
 

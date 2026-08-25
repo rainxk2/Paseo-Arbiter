@@ -316,11 +316,16 @@ foundation, and the rules below are the residue of live failures — they are no
 
 - **Completion is read from the filesystem**, never from a launcher's report: a role or member is
   finished when its output file is non-empty, is not the stub, and its `.done` sentinel exists.
-- **`paseo run` returns the instant its agent raises a permission request.** The agent is still
-  alive. Returning there fences a healthy worker; wait for the worker itself.
-- **A working directory outside the repository means every read raises a permission request.** The
-  runner approves read-and-execute tools for its own agents, identified by label — the agent id is
-  not available until the agent has already finished.
+- **Every role and member uses a non-interactive permission mode.** The loop uses
+  `bypassPermissions` for its Claude roles, while provider-specific role and seat configurations
+  select their own non-interactive modes. The per-stage auto-approver was removed because a stalled
+  approver could silently halt a run.
+- **`permission` is a named failure, not a wait state.** If `paseo run` still reports a permission
+  request, the transport gives the agent a short grace window and then records
+  `blocked_on_permission`; no driver or approver waits indefinitely for it.
+- **Working directory, reviews, diff, and cleanliness are the boundary.** Agents run in the
+  configured working directory, and those structural checks constrain what reaches the repository;
+  there is no allow-list or approver granting individual tool requests.
 - **Quote every argument.** `shell: true` concatenates without escaping; a bare judgement id once
   arrived as an entire member prompt. Consequently prompts stay single-line.
 - **Never relaunch a worker whose output is already sealed.** A relaunch that skipped this check
@@ -348,8 +353,8 @@ foundation, and the rules below are the residue of live failures — they are no
 | Escalation edge | designed; the file contract exists, nothing has produced one yet |
 | Loop driver | **proven** — five live chains; the last three shipped merged code unattended |
 | Silent-failure guard | **built** — four test suites over real captured CLI output, `node ~/.committee/tests/run-all.mjs` |
-| Nested approver isolation | **proven** — `paseo ls --label` is AND, so the driver, the committee, and the role runner never answer each other's permission requests |
-| Permission handling | **proven** — a whole chain ran with every request auto-approved, longest held 8.9s, none stranded |
+| Label-scoped recovery and duplicate guards | **implemented** — `paseo ls --label` is AND, and nonce reservations keep the driver, committee, and role runner from crossing generations |
+| Permission handling | **implemented** — roles use non-interactive modes; a persistent permission request becomes `blocked_on_permission` after a short grace window |
 
 The committee found two real defects in its own transport during j002: `winQuote` does not
 neutralise `%`, so a judgement directory containing a `%VAR%` pair would have launched members in

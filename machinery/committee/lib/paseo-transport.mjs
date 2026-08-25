@@ -17,23 +17,6 @@ export const committeeHome = () => process.env.COMMITTEE_HOME || path.join(homed
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// ---------------------------------------------------------------- tool policy
-
-// A worker's working directory is not the repository, so every read of the material it was asked to
-// examine raises a permission request. Nothing approves those on its own and the worker sits
-// blocked until its round times out — eleven minutes, in the run where this was found.
-//
-// Shell tools are on this list deliberately. Analysis-only forbids *editing*, not *executing*: a
-// worker measuring a claim with a command is gathering evidence, which is its job.
-export const READ_TOOLS = [
-  "Read", "Glob", "Grep", "Search", "List", "LS", "NotebookRead", "WebFetch", "WebSearch",
-  "Bash", "BashOutput", "KillShell", "Shell", "Execute", "Terminal", "PowerShell",
-];
-
-// Only a worker that must write code gets these. A worker reaching for one without them is
-// reported rather than approved, which is how an analysis-only role trying to edit becomes visible.
-export const EDIT_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit", "Apply", "ApplyPatch"];
-
 // ---------------------------------------------------------------- CLI resolution
 
 export function resolvePaseo() {
@@ -333,69 +316,22 @@ export async function findAgentByLabels(labels, { timeoutMs = 30000, run = runPa
   return { status: "found", agent: matches[0] };
 }
 
-// ---------------------------------------------------------------- permissions
+// ---------------------------------------------------------------- permission policy
 
-export const PERMIT_POLL_MS = 2500;
-
-// Runs alongside a dispatch. Workers are identified by their labels rather than by agent id,
-// because a blocking `paseo run` only reports its agent id once the worker has already finished —
-// far too late to unblock it.
-//
-// `labels` is an array of `key=value` strings that together select this dispatch's workers and
-// nothing else. Nested runners must not share a label set, or an outer approver will answer for an
-// inner one's workers.
-//
-// **It approves everything its own workers ask for, and records what it approved.**
-//
-// It used to hold an allow-list and refuse anything outside it. That list bought no safety and cost
-// whole runs. It bought nothing because it already contained the shell tools, so a worker that
-// wanted to do damage never needed a tool the list withheld — and because a worker running in a
-// permissive Paseo mode is never asked in the first place, so the list only ever saw the requests
-// that happened to surface. It cost runs because one unlisted tool name deadlocks a worker until
-// its round times out, and there is no bounded list of tool names to get right: the list was
-// extended for shell tools after an eleven-minute stall, then for edit tools after a reviewer
+// An allow-list is deliberately absent. It used to refuse anything outside a list, but that list
+// bought no safety and cost whole runs. It bought nothing because it already contained the shell
+// tools, so a worker that wanted to do damage never needed a tool the list withheld — and because a
+// worker running in a permissive Paseo mode is never asked in the first place, so the list only ever
+// saw the requests that happened to surface. It cost runs because one unlisted tool name deadlocked a
+// worker until its round timed out, and there is no bounded list of tool names to get right: the list
+// was extended for shell tools after an eleven-minute stall, then for edit tools after a reviewer
 // blocked forever trying to write its own `.done` sentinel, and a chain still stalled on tools that
 // were never enumerated at all.
 //
-// What actually constrains a worker is structural: its working directory, the reviews, the diff,
-// and the repository cleanliness check. Those hold whether or not a request was refused here.
-// A refusal only ever chose a hang over a record. This keeps the record.
-export function startPermissionApprover({ labels, control, notable = new Set([...READ_TOOLS, ...EDIT_TOOLS]) }) {
-  const approved = new Map(); // agentId -> Set of tool names
-  const surprises = new Map(); // agentId -> Set of tool names outside `notable`
-  const labelArgs = labels.flatMap((l) => ["--label", l]);
-  const loop = (async () => {
-    while (!control.stop) {
-      await sleep(PERMIT_POLL_MS);
-      if (control.stop) break;
-      const pend = parseJsonArray((await runPaseo(["permit", "ls", "--json"], { timeoutMs: 30000 })).out);
-      if (!pend || pend.length === 0) continue;
-
-      const mine = parseJsonArray((await runPaseo(["ls", ...labelArgs, "--json"], { timeoutMs: 30000 })).out);
-      if (!mine) continue;
-      const ours = new Set(mine.map((a) => a.id || a.Id || a.agentId).filter(Boolean));
-
-      const byAgent = new Map();
-      for (const req of pend) {
-        if (!req || !ours.has(req.agentId)) continue;
-        if (!byAgent.has(req.agentId)) byAgent.set(req.agentId, new Set());
-        byAgent.get(req.agentId).add(req.name);
-      }
-      for (const [agentId, tools] of byAgent) {
-        if (!approved.has(agentId)) approved.set(agentId, new Set());
-        for (const t of tools) {
-          approved.get(agentId).add(t);
-          if (!notable.has(t)) {
-            if (!surprises.has(agentId)) surprises.set(agentId, new Set());
-            surprises.get(agentId).add(t);
-          }
-        }
-        await runPaseo(["permit", "allow", agentId, "--all", "--json"], { timeoutMs: 30000 });
-      }
-    }
-  })();
-  return { approved, surprises, done: loop };
-}
+// What actually constrains a worker is structural: its working directory, the reviews, the diff, and
+// the repository cleanliness check. Those hold whether or not a request was refused. Every runner
+// uses a non-interactive mode; if an agent reaches `permission` anyway, the shared grace window turns
+// it into the named `blocked_on_permission` failure instead of waiting indefinitely.
 
 // ---------------------------------------------------------------- completion
 
@@ -505,8 +441,8 @@ export function readAgentState(text) {
 }
 
 // `paseo run` may return the moment its agent raises a permission request, with status "permission".
-// A sighting can be transient while an approver answers it; a request that persists through the grace
-// window is terminal because no approver has cleared it in a reasonable amount of time.
+// Runners use non-interactive modes, so no local approver is expected to clear it; a request that
+// persists through the grace window is terminal and becomes `blocked_on_permission`.
 export const PERMISSION_GRACE_MS = 15 * 1000;
 
 export async function awaitCompletion({

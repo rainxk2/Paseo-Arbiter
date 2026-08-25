@@ -15,9 +15,11 @@ Run `$committee <problem>` in Codex or `/committee <problem>` in Claude. Treat a
 The committee judges a plan; it does not implement one. Members never edit the repository or
 working files. Committee output lives outside the worktree, so any change inside the worktree
 during a judgement is a procedural violation. Do not read a member's transcript to attribute that
-change: the evidence files and the manifest are the record. Members run with a permission mode that
-lets them write their own evidence file, so nothing mechanically prevents a member from writing into
-the worktree; the repository cleanliness gate detects such changes only afterwards.
+change: the evidence files and the manifest are the record. Members run with a non-interactive
+permission mode that lets them write their own evidence file, so nothing mechanically prevents a
+member from writing into the worktree; the repository cleanliness gate detects such changes only
+afterwards. If a member nevertheless reaches `permission`, the runner gives it a short grace period
+and records `blocked_on_permission` rather than waiting for an approver.
 
 ## Roles and lifetimes
 
@@ -121,10 +123,22 @@ Read the spawn result before doing anything else with the round:
 ```
 
 Per-seat `status` is one of `submitted`, `alreadySubmitted`, `stub_only`, `no_evidence`, `timeout`,
-`incomplete`, `spawn_failed`, or `member_skill_missing`. Nothing in this object names a provider or
-a model. `alreadySubmitted` means that seat had already sealed its evidence for the round and was
-left untouched: it is complete, not live, and not dead. `result` is `success` only when every
-requested seat submitted.
+`incomplete`, `launch_timeout`, `blocked_on_permission`, `spawn_failed`, `member_skill_missing`,
+`alreadyRunning`, or (in archive modes) `alreadyArchived`. Nothing in this object names a provider
+or a model. `alreadySubmitted` means that seat had already sealed its evidence for the round and
+was left untouched: it is complete, not live, and not dead. `launch_timeout` means the launcher
+bound expired; inspect `--submissions` and `--liveness` before deciding whether to retry.
+`blocked_on_permission` means a permission request persisted through the short grace period; no
+approver will clear it, so fix the configured mode or stop and re-dispatch the seat deliberately.
+
+`alreadyRunning` is a duplicate-launch refusal. Its `detail` says what blocked the launch:
+`running` means stop that named member with `--stop-round`; `permission` means stop it and repair
+the non-interactive mode; `unreadable` means inspect the named or pinned agent before launching;
+`ambiguous` means inspect every scoped candidate rather than choosing one; and `reserved` means a
+different launch owns the nonce, so wait for its result and re-check. An unrecognized detail is
+also conservative: treat the candidate as live until it is resolved. `alreadyArchived` means the
+archive command found no live agent left to stop, and is success with a truthful outcome. `result`
+is `success` only when every requested seat submitted (or an archive/stop operation succeeded).
 
 A `failure` ends the round: record it and do not treat one member as a round. A `partial` is not a
 committee round either — never use it for cross-critique. Either restart the missing seat within the
@@ -211,9 +225,13 @@ answers a different one. Two answers to two questions are not a cross-critique.
 
 So:
 
-1. **Stop the members first, then rewrite.** `spawn-round.mjs --dir <dir> --judgement N --archive
-   --round N` archives that round's recorded dispatches. Rewriting D1 while they run leaves them
-   reading a document that no longer exists on disk.
+1. **Stop the members first, then rewrite.** `spawn-round.mjs --dir <dir> --judgement N
+   --round N --stop-round [--seat cN]` sweeps the round's scoped labels and pinned dispatches,
+   force-archives every candidate, and means that the round has no members left alive. It reports
+   `stopped` only for an agent it actually archived and `alreadyArchived` when the agent was already
+   gone; failures remain failures. The `--archive` mode force-archives recorded dispatches and
+   reports the same distinction, but `--stop-round` is the complete round close. Rewriting D1 while
+   any member runs leaves it reading a document that no longer exists on disk.
 2. **Rewrite D1 in place and re-verify the manifest.** Same round number, same file. The round has
    produced nothing worth keeping — its evidence files hold stubs.
 3. **Dispatch the round again.** Fresh members, one D1, one question.
@@ -224,10 +242,12 @@ So:
 **Never leave two generations of one seat alive.** This happened: new material arrived, D1 was
 rewritten from 17KB to 21KB, the round was dispatched again without stopping the first pair, and
 four members ran in one round — two reading a D1 that no longer existed, all four writing to two
-evidence paths, whichever finished last overwriting the other. The spawn script now refuses a seat
-whose recorded agent is still `running` or `permission`, answering `alreadyRunning` instead of
-launching a duplicate; treat that answer as an instruction to stop the old member, not as a reason
-to pick a different path.
+evidence paths, whichever finished last overwriting the other. The spawn script sweeps the
+repository/judgement/round/seat labels and the pin's nonce reservation before launching. It refuses
+a seat when a scoped or pinned candidate is not explicitly terminal (`idle`, `closed`, `complete`,
+`completed`, or `archived`), answering `alreadyRunning` instead of launching a duplicate. Dead prior
+generations no longer block a restart; an unknown or unreadable status still does, and the Arbiter
+must inspect it or use `--stop-round` before trying again.
 
 If the change arrives after a round has *completed* and its evidence is sealed, the round stands.
 Fold the new material into the next round's document, where the members will see it and can say what
@@ -468,9 +488,9 @@ liveness answer
   -> submitted -> that seat is finished. Do not restart it.
   -> alive     -> keep waiting. A timeout is not a death.
   -> stalled   -> the member is blocked on a permission prompt; it will not proceed on its own.
-                  Treat it as dead and restart that seat.
+                  Stop it with --stop-round, repair the non-interactive mode, then restart that seat.
   -> dead      -> restart that seat through the spawn script
-  -> unknown   -> treat as dead and restart that seat
+  -> unknown   -> do not restart blindly; inspect the agent and resolve the state first
 ```
 
 A timeout is not a death. Real analysis takes a long time, and no output for several minutes is

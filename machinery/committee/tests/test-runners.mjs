@@ -8,8 +8,9 @@
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { TEST_ROOTS } from "./test-roots.mjs";
 
-const SKILLS = path.join(os.homedir(), ".claude", "skills");
+const SKILLS = TEST_ROOTS.skills;
 const src = (p) => readFileSync(path.join(SKILLS, p), "utf8");
 
 let failures = 0;

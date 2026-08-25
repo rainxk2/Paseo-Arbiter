@@ -14,15 +14,11 @@
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { fileURLToPath } from "node:url";
+import { TEST_ROOTS, pathToFileURL } from "./test-roots.mjs";
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HERE = TEST_ROOTS.tests;
 const FIX = path.join(HERE, "fixtures-paseo");
-const T = await import(pathToUrl(path.join(os.homedir(), ".committee", "lib", "paseo-transport.mjs")));
-
-function pathToUrl(p) {
-  return `file:///${p.replace(/\\/g, "/")}`;
-}
+const T = await import(pathToFileURL(TEST_ROOTS.transport).href);
 
 let failures = 0;
 let checks = 0;
@@ -121,7 +117,7 @@ section("inspectAgent — reads whichever stream carried the document");
 // implementers in parallel had to do it by hand after reading that it was already handled.
 section("staggerSameProvider - same provider, never the same instant");
 {
-  const marks = path.join(os.homedir(), ".committee", "spawn-marks");
+  const marks = path.join(TEST_ROOTS.committeeHome, "spawn-marks");
   rmSync(marks, { recursive: true, force: true });
   const ms = 300;
 

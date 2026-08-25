@@ -12,6 +12,7 @@
 import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { pathToFileURL, TEST_ROOTS } from "./test-roots.mjs";
 // Set before the driver is imported: it reads COMMITTEE_DOCS when it resolves where judgements and
 // runs live. Without this the suite wrote its stubs into the user's own judgement directory, where
 // they sat next to real work in the chain listing and would have collided with a project of the
@@ -19,7 +20,7 @@ import os from "node:os";
 const docs = path.join(os.tmpdir(), "committee-test-docs");
 process.env.COMMITTEE_DOCS = docs;
 
-const { runChain } = await import("../../.claude/skills/arbiter-loop/loop-run.mjs");
+const { runChain } = await import(pathToFileURL(TEST_ROOTS.driver).href);
 
 const PROJECT = "ReopenTest";
 const judgeRoot = path.join(docs, "Committee", PROJECT);

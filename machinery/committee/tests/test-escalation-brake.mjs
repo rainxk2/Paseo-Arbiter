@@ -2,8 +2,9 @@
 // source rather than a copy of the logic.
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { TEST_ROOTS } from "./test-roots.mjs";
 
-const SRC = "C:/Users/Lua/.claude/skills/arbiter-loop/loop-run.mjs";
+const SRC = TEST_ROOTS.driver;
 const src = readFileSync(SRC, "utf8");
 
 function extract(name) {

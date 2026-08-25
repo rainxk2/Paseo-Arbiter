@@ -243,6 +243,7 @@ if (process.platform === "win32") {
     eq(result && result.reason, "launch_timeout", "a failed tree kill still names launch_timeout");
     eq(result && result.code, null, "the grace path resolves a failed tree kill with a null exit code");
   } finally {
+    if (existsSync(`${state}.pid`)) killForCleanup(readFileSync(`${state}.pid`, "utf8").trim());
     if (existsSync(`${state}.grandchild.pid`)) killForCleanup(readFileSync(`${state}.grandchild.pid`, "utf8").trim());
     rmSync(fake.dir, { recursive: true, force: true });
   }
@@ -462,14 +463,14 @@ section("awaitCompletion — permission becomes terminal after persistent wall-c
           file: path.join(dir, "blocked.md"),
           stubMarker: marker,
           agentId: "fake-agent",
-          deadlineMs: Date.now() + 2000,
+          deadlineMs: Date.now() + 8000,
           progressDir: dir,
           pollMs: 5,
-          permissionGraceMs: 400,
+          permissionGraceMs: 3000,
         });
         eq(blocked, "blocked_on_permission", "persistent permission reaches the terminal verdict");
         const blockedElapsedMs = Date.now() - blockedStartedAt;
-        check(blockedElapsedMs >= 400, "the permission verdict waits at least its wall-clock grace", `${blockedElapsedMs}ms`);
+        check(blockedElapsedMs >= 3000, "the permission verdict waits at least its wall-clock grace", `${blockedElapsedMs}ms`);
 
         const continuedFile = path.join(dir, "continued.md");
         process.env.FAKE_PASEO_STATE = path.join(dir, "continued-state");

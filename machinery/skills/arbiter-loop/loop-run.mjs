@@ -430,6 +430,8 @@ async function main() {
 
   // Validate first, detach second: a bad argument should be reported to the caller that can still
   // read it, not written to a log nobody knows to open.
+  const modeError = loopConfigModeError(loopConfig());
+  if (modeError) fail(modeError.reason, modeError.message);
   if (o.detach) return relaunchDetached(argv);
 
   return runChain(o);
@@ -458,9 +460,11 @@ export async function runChain(o, { runStage = runDriver } = {}) {
   const links = [];
   let seed = null;
 
-  const modeError = loopConfigModeError(cfg);
-  if (modeError) {
-    return await finish(chainLog, "failed", `${modeError.reason}: ${modeError.message}`, links);
+  if (runStage === runDriver) {
+    const modeError = loopConfigModeError(cfg);
+    if (modeError) {
+      return await finish(chainLog, "failed", `${modeError.reason}: ${modeError.message}`, links);
+    }
   }
 
   for (let j = 1; j <= o.maxJudgements; j++) {

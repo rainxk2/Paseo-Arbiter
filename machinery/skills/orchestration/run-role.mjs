@@ -15,7 +15,15 @@
 // loop runners.  It used to be a copy, and the copy drifted within a day: the argument guard that
 // judgement 002 ordered was added to the committee runner and silently missing here.
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -27,27 +35,25 @@ import { pathToFileURL } from "node:url";
 const LIB = path.join(process.env.COMMITTEE_HOME || path.join(homedir(), ".committee"), "lib", "paseo-transport.mjs");
 const T = await import(pathToFileURL(LIB).href);
 const {
-  READ_TOOLS, EDIT_TOOLS, resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
-  lastJsonObject, inspectAgent, startPermissionApprover, outputState, awaitCompletion, parseDuration,
-  staggerSameProvider,
+  resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
+  lastJsonObject, inspectAgent, readAgentState, findAgentByLabels, outputState, awaitCompletion,
+  parseDuration, staggerSameProvider,
 } = T;
 
 const ROLES = ["finder", "implementer", "reviewer"];
 const STUB_MARKER = "<!-- orchestration role stub";
 const DEFAULT_TIMEOUT = "45m";
 
-// Every role gets the edit tools, including finder and reviewer. They were read-only here at first,
-// which deadlocked a live run: a reviewer had written its review and then blocked forever asking to
-// create the `.done` sentinel beside it. Every role must write its own output, so denying the edit
+// Every role can finish its own output; provider permissions are observed through the agent state.
+// Finder and reviewer read-only behavior is a prompt and diff-review constraint, not a launch-time
+// The worker writes its sealed output directly; this runner waits on that file.
 // tools does not make a role read-only — it only makes it unable to finish.
 //
-// "Read-only work" for finder and reviewer is therefore a protocol constraint, stated in their
-// prompt and in the role skill, exactly as analysis-only is for a committee member. It is enforced
-// after the fact by the diff, not before the fact by this list.
+// A permission state that persists past its grace period becomes a named role failure.
+// The role skill and the eventual diff enforce finder and reviewer read-only behavior.
+// No provider tool list is maintained here.
 // Nothing is refused any more — this is only the set considered ordinary, so anything outside it
-// is recorded on the role's result rather than silently allowed. See startPermissionApprover.
-const ORDINARY_TOOLS = new Set([...READ_TOOLS, ...EDIT_TOOLS]);
-
+// A permission state that persists past its grace period becomes a named role failure.
 // ---------------------------------------------------------------- configuration
 
 const committeeHome = () => process.env.COMMITTEE_HOME || path.join(homedir(), ".committee");
@@ -155,6 +161,201 @@ function rolePrompt({ role, dir, brief, out, task, worktree, repo }) {
 }
 
 
+// ---------------------------------------------------------------- launch ownership
+
+// A launch reservation is per role, task, and attempt: an implementer and its reviewer have
+// different output files, while two invocations of the same role must never share one. The file is
+// created exclusively before the CLI is called, so a second runner cannot pass the preflight sweep
+// merely because the first runner has not received its agent id yet.
+function agentMarkerPath(dir, task, role, attempt) {
+  return path.join(dir, "tasks", task, `.agent-${role}${attemptSuffix(attempt)}`);
+}
+
+function readReservation(file) {
+  if (!existsSync(file)) return null;
+  try {
+    const value = JSON.parse(readFileSync(file, "utf8"));
+    if (!value || typeof value !== "object" || typeof value.nonce !== "string" || !value.nonce) {
+      return { invalid: true };
+    }
+    return value;
+  } catch {
+    return { invalid: true };
+  }
+}
+
+// `wx` makes the reservation itself the cross-process lock. The id update below uses a temporary
+// file and rename so another runner can only observe a complete JSON document, never a half-written
+// agent id.
+function createReservation(file, reservation) {
+  try {
+    writeFileSync(file, JSON.stringify(reservation) + "\n", { encoding: "utf8", flag: "wx" });
+    return true;
+  } catch (e) {
+    if (e && e.code === "EEXIST") return false;
+    throw e;
+  }
+}
+
+function writeReservation(file, reservation) {
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(reservation) + "\n", "utf8");
+    renameSync(temporary, file);
+  } finally {
+    if (existsSync(temporary)) {
+      try {
+        unlinkSync(temporary);
+      } catch {
+        /* the rename already removed it, or the process is shutting down */
+      }
+    }
+  }
+}
+
+function releaseReservation(file, nonce) {
+  const current = readReservation(file);
+  if (!current || current.invalid || current.nonce !== nonce) return;
+  try {
+    unlinkSync(file);
+  } catch {
+    /* another runner may have observed a stale reservation and replaced it */
+  }
+}
+
+function agentIdOf(value) {
+  if (typeof value === "string" && value) return value;
+  if (!value || typeof value !== "object") return null;
+  for (const key of ["agentId", "id", "Id", "AgentId"]) {
+    if (typeof value[key] === "string" && value[key]) return value[key];
+  }
+  return null;
+}
+
+// Paseo reports idle while an agent waits for a background command. That is still an occupied
+// generation, so only explicit terminal states are considered safe to replace. Unknown statuses
+// are treated as alive to keep a liveness uncertainty from becoming a duplicate launch.
+const TERMINAL_AGENT_STATUSES = new Set([
+  "complete", "completed", "success", "succeeded", "failed", "failure", "error", "stopped", "killed",
+  "cancelled", "canceled", "dead", "terminated", "exited", "finished",
+]);
+
+function agentIsAlive(status) {
+  return typeof status === "string" && status.trim() && !TERMINAL_AGENT_STATUSES.has(status.trim().toLowerCase());
+}
+
+async function inspectLiveness(agentId) {
+  try {
+    return readAgentState(await inspectAgent(agentId));
+  } catch {
+    return { status: null, error: "unreadable" };
+  }
+}
+
+// Label recovery is intentionally conservative. A missing match is safe; an ambiguous match or
+// an inspection that cannot be read is not. No recovery path ever chooses or kills one candidate.
+async function sweepDispatchLabels(labels) {
+  let matches;
+  try {
+    matches = await findAgentByLabels(labels);
+  } catch (e) {
+    return { detail: "unreadable", error: String(e && e.message ? e.message : e) };
+  }
+  if (!matches || matches.status === "error") {
+    return { detail: "unreadable", error: matches && matches.reason ? matches.reason : "label_sweep_failed" };
+  }
+  if (matches.status === "none") return null;
+  if (matches.status === "ambiguous") return { detail: "ambiguous" };
+  if (matches.status !== "found") return { detail: "unreadable" };
+
+  const agentId = agentIdOf(matches.agent);
+  if (!agentId) return { detail: "unreadable" };
+  const state = await inspectLiveness(agentId);
+  if (state.error || !state.status) return { agentId, detail: "unreadable", error: state.error };
+  return agentIsAlive(state.status) ? { agentId, detail: state.status } : null;
+}
+
+function alreadyRunningResult(o, out, provider, refusal) {
+  return {
+    result: "failure",
+    reason: "alreadyRunning",
+    role: o.role,
+    task: o.task,
+    status: "alreadyRunning",
+    output: out,
+    provider,
+    ...(refusal && refusal.agentId ? { agentId: refusal.agentId } : {}),
+    detail: refusal && refusal.detail ? refusal.detail : "unreadable",
+    ...(refusal && refusal.error ? { livenessError: refusal.error } : {}),
+  };
+}
+
+async function reserveLaunch({ dir, task, role, attempt, runLabel, labels, nonce }) {
+  const file = agentMarkerPath(dir, task, role, attempt);
+  mkdirSync(path.dirname(file), { recursive: true });
+  const reservation = {
+    version: 1,
+    run: runLabel,
+    role,
+    task,
+    attempt,
+    nonce,
+    agentId: null,
+    createdAt: Date.now(),
+  };
+
+  for (;;) {
+    if (createReservation(file, reservation)) {
+      const sweep = await sweepDispatchLabels(labels);
+      if (sweep) {
+        releaseReservation(file, nonce);
+        return { ok: false, refusal: sweep };
+      }
+      return { ok: true, file, nonce, reservation };
+    }
+
+    const prior = readReservation(file);
+    if (!prior || prior.invalid) return { ok: false, refusal: { detail: "unreadable" } };
+
+    if (prior.agentId) {
+      const state = await inspectLiveness(prior.agentId);
+      if (state.error || !state.status) {
+        return { ok: false, refusal: { agentId: prior.agentId, detail: "unreadable", error: state.error } };
+      }
+      if (agentIsAlive(state.status)) {
+        return { ok: false, refusal: { agentId: prior.agentId, detail: state.status } };
+      }
+    } else {
+      // A reservation without an id may be between exclusive creation and the launcher's reply.
+      // Sweep once for an orphan, but do not replace a recent reservation just because its owner is
+      // in that small window.
+      const sweep = await sweepDispatchLabels(labels);
+      if (sweep) return { ok: false, refusal: sweep };
+      const age = Date.now() - Number(prior.createdAt);
+      if (!Number.isFinite(age) || age < 60000) {
+        return { ok: false, refusal: { detail: "launching" } };
+      }
+    }
+
+    // The recorded agent is terminal, or the reservation is old and has no agent. Removing only a
+    // reservation that was re-read above lets the loop retry exclusive creation without choosing a
+    // different live agent. A concurrent creator is handled by the next iteration.
+    try {
+      unlinkSync(file);
+    } catch (e) {
+      if (!e || e.code !== "ENOENT") return { ok: false, refusal: { detail: "unreadable" } };
+    }
+  }
+}
+
+function recordAgent(file, reservation, agentId) {
+  writeReservation(file, {
+    ...reservation,
+    agentId,
+    recordedAt: Date.now(),
+  });
+}
+
 // ---------------------------------------------------------------- modes
 
 async function modeRun(o) {
@@ -201,18 +402,25 @@ async function modeRun(o) {
   }
 
   const runLabel = `r${String(o.run).padStart(3, "0")}`;
-  const args = ["run", "--provider", provider];
+  const dispatchLabels = [
+    `run=${runLabel}`,
+    `role=${o.role}`,
+    `task=${o.task}`,
+    `attempt=${o.attempt}`,
+  ];
+  const nonce = randomUUID();
+  const launchLabels = [...dispatchLabels, `nonce=${nonce}`];
+  const roleTitle = o.role.charAt(0).toUpperCase() + o.role.slice(1);
+  const titleAttempt = attemptSuffix(o.attempt).replace(/^-a/, " A").toUpperCase();
+  const args = ["run", "-d", "--provider", provider];
   if (model) args.push("--model", model);
   if (thinking) args.push("--thinking", thinking);
   if (mode) args.push("--mode", mode);
   if (o.worktree) args.push("--new-workspace", "worktree");
   args.push(
     "--cwd", cwd,
-    "--title", `Orchestration ${runLabel} ${o.role} ${o.task}`,
-    "--label", `run=${runLabel}`,
-    "--label", `role=${o.role}`,
-    "--label", `task=${o.task}`,
-    "--wait-timeout", o.timeout,
+    "--title", `Orchestration ${runLabel.toUpperCase()} ${roleTitle} ${String(o.task).toUpperCase()}${titleAttempt}`,
+    ...launchLabels.flatMap((label) => ["--label", label]),
     "--json",
     "",
   );
@@ -233,57 +441,142 @@ async function modeRun(o) {
     return { result: "failure", reason: safe.reason, role: o.role, task: o.task, detail: safe.detail };
   }
 
-  const control = { stop: false };
-  const approver = startPermissionApprover({
-    // These labels select this dispatch's role and nothing else. A nested runner must not share a
-    // label set: the committee's members carry judgement/seat/round, which do not collide with
-    // these, so an orchestration approver never answers for a committee member.
-    labels: [`run=${runLabel}`, `task=${o.task}`, `role=${o.role}`],
-    notable: ORDINARY_TOOLS,
-    control,
+  const reservationResult = await reserveLaunch({
+    dir: o.dir,
+    task: o.task,
+    role: o.role,
+    attempt: o.attempt,
+    runLabel,
+    labels: dispatchLabels,
+    nonce,
   });
-  const deadlineMs = Date.now() + parseDuration(o.timeout);
+  if (!reservationResult.ok) {
+    return alreadyRunningResult(o, out, provider, reservationResult.refusal);
+  }
+  const { file: agentFile, nonce: reservationNonce, reservation } = reservationResult;
 
   let res;
   let agentId = null;
-  try {
-    // Same provider, same CLI home, same state database: two of them booting together corrupts it.
-    await staggerSameProvider(provider);
-    res = await runPaseo(args);
-    const parsed = lastJsonObject(res.out);
-    agentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
-    if (res.code !== 0 && !agentId) {
+  let completionState = null;
+  let launchTimedOut = false;
+  // The stagger is outside the role deadline: the role gets its full configured working time.
+  await staggerSameProvider(provider);
+  const deadlineMs = Date.now() + parseDuration(o.timeout);
+
+  res = await runPaseo(args, { timeoutMs: 60000 });
+  const parsed = lastJsonObject(res.out);
+  const parsedAgentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
+  if (res.timedOut === true || res.reason === "launch_timeout") {
+    launchTimedOut = true;
+    let recovered;
+    try {
+      recovered = await findAgentByLabels(launchLabels);
+    } catch (e) {
+      recovered = { status: "error", reason: String(e && e.message ? e.message : e) };
+    }
+    if (recovered && recovered.status === "found") agentId = agentIdOf(recovered.agent);
+    if (!agentId) agentId = parsedAgentId;
+    if (!agentId) {
+      releaseReservation(agentFile, reservationNonce);
       return {
         result: "failure",
-        reason: "spawn_failed",
+        reason: "launch_timeout",
         role: o.role,
         task: o.task,
-        detail: (res.err || res.out).trim().slice(0, 400),
+        output: out,
+        provider,
+        detail: recovered && recovered.reason ? recovered.reason : "agent_not_found",
       };
     }
-    // Paseo chooses the worktree path itself, so the agent is the only place it is knowable.
-    // Recorded as soon as the agent exists, before waiting: a later review needs it even if this
-    // implementer goes on to fail.
-    if (agentId && o.role === "implementer" && o.worktree) {
-      await recordWorktree(o.dir, o.task, agentId).catch(() => {});
+  } else {
+    agentId = parsedAgentId;
+  }
+  if (res.code !== 0 && !agentId) {
+    releaseReservation(agentFile, reservationNonce);
+    return {
+      result: "failure",
+      reason: "spawn_failed",
+      role: o.role,
+      task: o.task,
+      detail: (res.err || res.out).trim().slice(0, 400),
+    };
+  }
+  if (agentId) {
+    try {
+      recordAgent(agentFile, reservation, agentId);
+    } catch (e) {
+      return {
+        result: "failure",
+        reason: "agent_record_failed",
+        role: o.role,
+        task: o.task,
+        agentId,
+        provider,
+        detail: String(e && e.message ? e.message : e),
+      };
     }
-    // `paseo run` returns the moment its agent raises a permission request. The role is still
-    // alive; wait for the role itself rather than fencing a healthy one.
-    if (stateOf(out) !== "complete" && agentId) {
-      // Progress is watched across the whole run directory, not just this role's own folder: a
-      // role can be legitimately idle while a background command it started is still running.
-      await awaitCompletion({ file: out, stubMarker: STUB_MARKER, agentId, deadlineMs, progressDir: o.dir });
-    }
-  } finally {
-    control.stop = true;
-    await approver.done.catch(() => {});
+  } else {
+    releaseReservation(agentFile, reservationNonce);
   }
 
-  let status =
+  // Paseo chooses the worktree path itself, so the agent is the only place it is knowable. Record it
+  // after the agent id reservation is sealed and before the reviewer can be dispatched.
+  if (agentId && o.role === "implementer" && o.worktree) {
+    await recordWorktree(o.dir, o.task, agentId).catch(() => {});
+  }
+
+  // A background launch returns an id before the role has finished. Await the role's sealed output
+  // and keep the launch timeout separate from the working-time deadline below.
+  if (stateOf(out) !== "complete" && agentId) {
+    completionState = await awaitCompletion({ file: out, stubMarker: STUB_MARKER, agentId, deadlineMs, progressDir: o.dir });
+  }
+  const status =
     stateOf(out) === "complete" ? "complete" : stateOf(out) === "stub" ? "stub_only" : "no_output";
-  const unusual = agentId && approver.surprises.has(agentId) ? [...approver.surprises.get(agentId)] : null;
   const blockerFile = path.join(o.dir, "tasks", o.task, "blocker.md");
   const blocked = o.role === "implementer" && existsSync(blockerFile);
+
+  // These are transport-level terminal states, not ordinary output states. Keep their reasons
+  // visible so a blocked permission request or an exhausted working deadline is not mistaken for a
+  // worker that merely wrote no file.
+  if (status !== "complete" && completionState === "blocked_on_permission") {
+    return {
+      result: "failure",
+      reason: "blocked_on_permission",
+      role: o.role,
+      task: o.task,
+      status,
+      output: out,
+      agentId,
+      provider,
+      ...(blocked ? { blocker: blockerFile } : {}),
+    };
+  }
+  if (status !== "complete" && completionState === "timeout") {
+    return {
+      result: "failure",
+      reason: "timeout",
+      role: o.role,
+      task: o.task,
+      status,
+      output: out,
+      agentId,
+      provider,
+      ...(blocked ? { blocker: blockerFile } : {}),
+    };
+  }
+  if (status !== "complete" && launchTimedOut) {
+    return {
+      result: "failure",
+      reason: "launch_timeout",
+      role: o.role,
+      task: o.task,
+      status,
+      output: out,
+      agentId,
+      provider,
+      ...(blocked ? { blocker: blockerFile } : {}),
+    };
+  }
 
   return {
     result: status === "complete" ? "success" : "failure",
@@ -294,7 +587,6 @@ async function modeRun(o) {
     agentId,
     provider,
     ...(blocked ? { blocker: blockerFile } : {}),
-    ...(unusual ? { unusualTools: unusual } : {}),
   };
 }
 

@@ -3,7 +3,7 @@
 This repository is the canonical source for the committee/orchestration/arbiter-loop machinery.
 The running system reads the **live paths** below, not this repo — a change here does nothing
 until it is copied out. It was assembled 2026-08-25 from the live copies, which were verified
-identical (md5) across all mirrors at that moment; deployment must install every skill to **all three** mirrors.
+identical (md5) across all mirrors at that moment, apart from the gap noted below the table.
 
 ## Map: repo → live
 

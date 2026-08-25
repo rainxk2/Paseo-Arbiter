@@ -207,7 +207,7 @@ function workspaceIdentityFromRows(rows, preamble, cwd) {
 }
 
 async function resolveWorkspaceIdentity(res, cwd) {
-  const parsed = parseWorkspacePreamble(res && res.out);
+  const parsed = parseWorkspacePreamble([res && res.out, res && res.err].filter(Boolean).join("\n"));
   if (!parsed) return { ok: false, reason: "workspace_unresolved", detail: "preamble_unparseable" };
   let listed;
   try {

@@ -648,6 +648,47 @@ section("orchestration ??workspace identity, partial records, cleanup outcomes, 
   );
   eq(partial.unresolved, "preamble_id_mismatch", "partial record names why identity was unresolved");
 
+  const identitySource = [
+    lift(s, "parseWorkspacePreamble"),
+    lift(s, "normalizeWorkspaceCwd"),
+    lift(s, "parseWorkspaceRows"),
+    lift(s, "workspaceIdentityFromRows"),
+    lift(s, "resolveWorkspaceIdentity"),
+  ].join("\n");
+  const workspaceCwd = "C:\\Users\\Lua\\.paseo\\worktrees\\probe\\probe-pre-1";
+  const fakePaseo = async (args) => {
+    if (args[0] === "run") {
+      return {
+        code: 0,
+        out: JSON.stringify({ agentId: "agent-live", cwd: workspaceCwd }),
+        err: "Created workspace wks-live - probe-pre-1 (probe-pre-1)\nTip: pass --workspace <id> ...\n",
+      };
+    }
+    check(
+      JSON.stringify(args) === JSON.stringify(["workspace", "ls", "--json"]),
+      "identity verification asks the fake CLI for workspace ls JSON",
+      JSON.stringify(args),
+    );
+    return {
+      code: 0,
+      out: JSON.stringify([{ workspaceId: "wks-live", cwd: workspaceCwd }]),
+      err: "",
+    };
+  };
+  const resolveWorkspaceIdentity = new Function(
+    "path",
+    "runPaseo",
+    `${identitySource}; return resolveWorkspaceIdentity;`,
+  )(path, fakePaseo);
+  const fakeLaunch = await fakePaseo(["run", "--json"]);
+  check(!fakeLaunch.out.includes("Created workspace") && fakeLaunch.err.includes("Created workspace"), "the fake launch puts JSON on stdout and the preamble on stderr");
+  const resolvedFromStderr = await resolveWorkspaceIdentity(fakeLaunch, workspaceCwd);
+  sameJson(
+    resolvedFromStderr,
+    { ok: true, workspaceId: "wks-live", branch: "probe-pre-1", cwd: workspaceCwd },
+    "stderr-only launch preamble resolves workspace identity",
+  );
+
   const workspaceRecordError = new Function(`${lift(s, "workspaceRecordError")}; return workspaceRecordError;`)();
   eq(workspaceRecordError({ invalid: true }), "workspace_record_unreadable", "invalid JSON remains unreadable");
   eq(workspaceRecordError({ workspaceId: "wks-only" }), "workspace_record_incomplete", "parsed but incomplete JSON has its own reason");

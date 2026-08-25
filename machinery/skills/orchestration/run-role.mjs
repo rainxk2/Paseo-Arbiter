@@ -220,10 +220,11 @@ async function resolveWorkspaceIdentity(res, cwd) {
 }
 
 function launchWorkspaceRecord({ prior, identity, agentId, nonce, attempt, createdAt }) {
-  const previousAgents = Array.isArray(prior && prior.agentIds) ? prior.agentIds : [];
-  const agentIds = [...new Set([...previousAgents, prior && prior.agentId, agentId].filter(Boolean))];
+  const sameWorkspace = prior && !prior.invalid && prior.workspaceId === identity.workspaceId;
+  const previousAgents = Array.isArray(sameWorkspace && prior.agentIds) ? prior.agentIds : [];
+  const agentIds = [...new Set([...previousAgents, sameWorkspace && prior.agentId, agentId].filter(Boolean))];
   return {
-    ...(prior && !prior.invalid ? prior : {}),
+    ...(sameWorkspace ? prior : {}),
     version: 1,
     workspaceId: identity.workspaceId,
     cwd: identity.cwd,
@@ -232,20 +233,50 @@ function launchWorkspaceRecord({ prior, identity, agentId, nonce, attempt, creat
     agentIds,
     nonce,
     attempt,
-    createdAt: prior && prior.createdAt ? prior.createdAt : createdAt,
+    createdAt: sameWorkspace && prior.createdAt ? prior.createdAt : createdAt,
     recordedAt: Date.now(),
   };
 }
 
-function appendWorkspaceAgent(prior, { agentId, nonce, attempt }) {
-  const previousAgents = Array.isArray(prior && prior.agentIds) ? prior.agentIds : [];
-  const agentIds = [...new Set([...previousAgents, prior && prior.agentId, agentId].filter(Boolean))];
+function appendWorkspaceAgent(prior, { agentId, nonce, attempt, workspaceId }) {
+  const next = { ...(prior || {}) };
+  if (workspaceId && next.workspaceId !== workspaceId) delete next.cleanup;
+  const previousAgents = Array.isArray(next.agentIds) ? next.agentIds : [];
+  const agentIds = [...new Set([...previousAgents, next.agentId, agentId].filter(Boolean))];
   return {
-    ...prior,
+    ...next,
     agentId,
     agentIds,
     nonce,
     attempt,
+    recordedAt: Date.now(),
+  };
+}
+
+async function inspectWorkspaceCwd(agentId) {
+  try {
+    const parsed = lastJsonObject(await inspectAgent(agentId));
+    const cwd = parsed && (parsed.Cwd || parsed.cwd);
+    return typeof cwd === "string" && cwd.trim() ? cwd : null;
+  } catch {
+    return null;
+  }
+}
+
+function partialWorkspaceRecord({ response, cwd, agentId, nonce, attempt, unresolved }) {
+  const preamble = parseWorkspacePreamble(response && response.out);
+  const cleanCwd = typeof cwd === "string" ? cwd.replace(/[\r\n]/g, "").trim() : "";
+  return {
+    version: 1,
+    ...(preamble && preamble.workspaceId ? { workspaceId: preamble.workspaceId } : {}),
+    ...(cleanCwd ? { cwd: cleanCwd } : {}),
+    ...(preamble && preamble.branch ? { branch: preamble.branch } : {}),
+    agentId,
+    agentIds: [agentId],
+    nonce,
+    attempt,
+    createdAt: Date.now(),
+    unresolved,
     recordedAt: Date.now(),
   };
 }
@@ -584,6 +615,7 @@ async function modeRun(o) {
 
   let recordedWorkspace = null;
   let reworkWarning = null;
+  let workspaceWarning = null;
   if (o.role === "implementer" && o.attempt > 1) {
     recordedWorkspace = readWorkspaceRecord(o.dir, o.task);
     if (workspaceRecordError(recordedWorkspace)) {
@@ -609,8 +641,11 @@ async function modeRun(o) {
       };
     }
   }
-  const withReworkWarning = (result) =>
-    reworkWarning ? { ...result, warning: reworkWarning } : result;
+  const withReworkWarning = (result) => {
+    const warnings = [reworkWarning, workspaceWarning].filter(Boolean);
+    if (warnings.length === 0) return result;
+    return { ...result, warning: warnings.length === 1 ? warnings[0] : warnings };
+  };
 
   let provider = roleCfg.provider;
   let model = roleCfg.model || null;
@@ -666,12 +701,11 @@ async function modeRun(o) {
   if (o.role === "implementer" && o.worktree) {
     const worktreeSlug = `${runLabel}-${o.task}`;
     args.push("--worktree-slug", worktreeSlug, "--new-branch", worktreeSlug, "--new-workspace", "worktree");
+  } else if (o.role === "implementer" && o.attempt > 1 && recordedWorkspace) {
+    args.push("--workspace", recordedWorkspace.workspaceId);
   } else if (o.worktree) {
     // Keep the old behavior for non-implementer callers that explicitly supplied this flag.
     args.push("--new-workspace", "worktree");
-  }
-  if (o.role === "implementer" && o.attempt > 1 && recordedWorkspace) {
-    args.push("--workspace", recordedWorkspace.workspaceId);
   }
   args.push(
     "--cwd", cwd,
@@ -805,32 +839,40 @@ async function modeRun(o) {
     }
     let nextWorkspace;
     if (o.worktree) {
-      const identity = await resolveWorkspaceIdentity(res, parsedCwd);
+      let identity = await resolveWorkspaceIdentity(res, parsedCwd);
       if (!identity.ok) {
-        return withReworkWarning({
-          result: "failure",
-          reason: identity.reason,
-          role: o.role,
-          task: o.task,
+        const inspectedCwd = await inspectWorkspaceCwd(agentId);
+        const fallbackCwd = inspectedCwd || parsedCwd;
+        if (fallbackCwd) identity = await resolveWorkspaceIdentity(res, fallbackCwd);
+        if (!identity.ok) {
+          const unresolved = identity.detail || identity.reason || "workspace_unresolved";
+          workspaceWarning = unresolved;
+          nextWorkspace = partialWorkspaceRecord({
+            response: res,
+            cwd: fallbackCwd,
+            agentId,
+            nonce,
+            attempt: o.attempt,
+            unresolved,
+          });
+        }
+      }
+      if (identity.ok) {
+        nextWorkspace = launchWorkspaceRecord({
+          prior: priorWorkspace,
+          identity,
           agentId,
-          provider,
-          detail: identity.detail,
-          ...(identity.error ? { error: identity.error } : {}),
+          nonce,
+          attempt: o.attempt,
+          createdAt: Date.now(),
         });
       }
-      nextWorkspace = launchWorkspaceRecord({
-        prior: priorWorkspace,
-        identity,
-        agentId,
-        nonce,
-        attempt: o.attempt,
-        createdAt: Date.now(),
-      });
     } else {
       nextWorkspace = appendWorkspaceAgent(priorWorkspace, {
         agentId,
         nonce,
         attempt: o.attempt,
+        workspaceId: priorWorkspace.workspaceId,
       });
     }
     try {
@@ -1075,13 +1117,14 @@ async function recordedAgentAlive(record) {
 
 function workspaceArchiveOutcome(res) {
   if (!res || res.timedOut === true || res.reason === "launch_timeout") return null;
+  if (res.code === 0) return "archived";
   const text = [res.reason, res.out, res.err]
     .filter((value) => typeof value === "string")
     .join(" ");
   if (/already[\s_-]*(?:archived|archive)|(?:workspace|worktree)[\s_-]*(?:not[\s_-]*found|missing|unknown)|(?:workspace|worktree).*(?:not found|does not exist|not exist|unknown)|no such (?:workspace|worktree)/i.test(text)) {
     return "already-archived";
   }
-  return res.code === 0 ? "archived" : null;
+  return null;
 }
 
 function gitPruneOutcome(res) {
@@ -1091,17 +1134,19 @@ function gitPruneOutcome(res) {
 
 function gitBranchDeleteOutcome(res) {
   if (!res || res.timedOut === true) return null;
-  if (res.code === 0) return "deleted";
-  if (res.code === -1) return null;
+  if (res.code === 0) return { status: "deleted" };
   const text = [res.out, res.err]
     .filter((value) => typeof value === "string")
     .join(" ");
   if (/(?:branch|pathspec|revision)[\s_-]*(?:not[\s_-]*found|missing|unknown)|(?:branch|pathspec|revision).*(?:not found|does not exist|unknown)|not a valid branch|no such branch/i.test(text)) {
-    return "already-deleted";
+    return { status: "already-deleted" };
   }
-  // `git branch -d` is deliberately the safe delete. A refusal is named rather than retried with a
-  // forceful variant, so cleanup cannot discard unmerged work.
-  return "branch_not_merged";
+  if (/not fully merged/i.test(text)) {
+    // `git branch -d` is deliberately the safe delete. A refusal is named rather than retried with a
+    // forceful variant, so cleanup cannot discard unmerged work.
+    return { status: "branch_not_merged" };
+  }
+  return { status: "branch_delete_failed", detail: String(res.err || "").trim() };
 }
 
 function validWorkspaceRecord(record) {
@@ -1143,9 +1188,20 @@ async function modeCleanup(o) {
   if (!cleanupPhaseComplete(current, "archive")) {
     try {
       current = writeCleanupPhase(o.dir, o.task, current, "archive", { status: "running" });
-      const archive = workspaceArchiveOutcome(
-        await runPaseo(["workspace", "archive", current.workspaceId], { timeoutMs: 60000 }),
-      );
+      const archiveArgs = ["workspace", "archive", current.workspaceId];
+      const safe = assertShellSafe(resolvePaseo(), archiveArgs);
+      if (!safe.ok) {
+        current = writeCleanupPhase(o.dir, o.task, current, "archive", {
+          status: "failed",
+          reason: "workspace_archive_failed",
+          detail: safe.reason,
+        });
+        return cleanupOutput(current, o.task, "refused", {
+          reason: "workspace_archive_failed",
+          detail: safe.reason,
+        });
+      }
+      const archive = workspaceArchiveOutcome(await runPaseo(archiveArgs, { timeoutMs: 60000 }));
       if (!archive) {
         current = writeCleanupPhase(o.dir, o.task, current, "archive", {
           status: "failed",
@@ -1217,10 +1273,16 @@ async function modeCleanup(o) {
         });
         return cleanupOutput(current, o.task, "refused", { reason: "branch_delete_failed" });
       }
-      current = writeCleanupPhase(o.dir, o.task, current, "branch", { status: branch });
-      if (branch === "deleted") changed = true;
-      if (branch === "branch_not_merged") {
+      current = writeCleanupPhase(o.dir, o.task, current, "branch", branch);
+      if (branch.status === "deleted") changed = true;
+      if (branch.status === "branch_not_merged") {
         return cleanupOutput(current, o.task, "refused", { reason: "branch_not_merged" });
+      }
+      if (branch.status === "branch_delete_failed") {
+        return cleanupOutput(current, o.task, "refused", {
+          reason: "branch_delete_failed",
+          detail: branch.detail,
+        });
       }
     } catch (e) {
       try {
@@ -1240,17 +1302,19 @@ async function modeCleanup(o) {
   }
 
   const allPhasesComplete = ["archive", "prune", "branch"].every((phase) => cleanupPhaseComplete(current, phase));
-  const alreadyClean = !changed && allPhasesComplete && !existsSync(current.cwd);
+  const lingeringCwd = existsSync(current.cwd);
+  const alreadyClean = !changed && allPhasesComplete;
   const result = alreadyClean ? "already-clean" : "cleaned";
+  const lingering = lingeringCwd ? { lingeringCwd: true } : {};
   try {
-    current = writeCleanupSummary(o.dir, o.task, current, result);
+    current = writeCleanupSummary(o.dir, o.task, current, result, lingering);
   } catch (e) {
     return cleanupOutput(current, o.task, "refused", {
       reason: "cleanup_record_failed",
       detail: String(e && e.message ? e.message : e),
     });
   }
-  return cleanupOutput(current, o.task, result);
+  return cleanupOutput(current, o.task, result, lingering);
 }
 
 // Keyed by attempt: a rework's cross-review must avoid the provider that reviewed *that* rework, not

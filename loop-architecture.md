@@ -282,7 +282,74 @@ three that already exist.
 Both trees sit outside the worktree, so history survives worktree deletion and the repository
 cleanliness gate needs no exception.
 
-## The driver
+## The chain's two entry routes
+
+There are two ways into a chain, and the first judgement has different ownership in each:
+
+### Route A: an invoking conversation owns judgement 1
+
+When a conversation invokes `/arbiter-loop`, that session is the Arbiter of the first judgement. It
+allocates `<Documents>/Committee/<project>/judgement-NNN/` with the driver's max-plus-one rule:
+choose the next number, attempt `mkdir`, and retry on a collision. Creating the directory is the
+lock. Before round 1 it writes `adoption-intent.md`, one canonical field per line:
+
+```text
+Problem: <absolute problem file>
+Repo: <absolute repository path>
+Project: <project>
+Judgement: <N>
+Cap: <max-judgements>
+Nonce: <fresh non-empty nonce>
+```
+
+`Nonce:` is mandatory. The adoption parser accepts plain, bolded, or bulleted `Key: value` lines in
+any case, and `=` works. It does not parse `## Nonce: X` or `**Nonce (fixed):** X`; a malformed or
+missing nonce fails closed. The same intent file records the literal continuation command:
+
+```text
+node loop-run.mjs --detach --from-judgement <absolute dir> --problem <problem file> --repo <repo path> --project <project>
+```
+
+The session then runs the normal committee protocol. After exactly one terminal file and seat
+disclosure, it writes `jNNN-ready.json` atomically with exactly
+`judgementNumber`, `terminalFilename`, `terminalSha256`, and `intentNonce`; the hash is over the
+finalized terminal bytes and the nonce equals the intent file's nonce. Only then does it start the
+continuation with `--detach`. The intent file leaves a dead conversation a self-explaining judgement
+and a pastable command. Adoption uses that judgement as iteration 1, is idempotent, and refuses
+`adopted_judgement_already_used` when a run already references it.
+
+### Route B: the plugin Start tab
+
+The plugin Start tab remains a non-agent driver launch. The driver creates and spawns the first
+judgement. The rule is: *the driver arbitrates the first judgement unless someone hands it one.*
+
+The driver has no resume operation. A completed session-owned judgement is continued only by the
+explicit `--from-judgement <absolute-dir>` adoption path.
+
+## Adoption validation and driver safety
+
+The driver validates adoption before detaching. The supplied path must be absolute, exist as a
+directory named `judgement-NNN`, and be the highest-numbered judgement in its project. It must have
+exactly one non-empty terminal whose number matches the directory. Its `jNNN-ready.json` must bind
+the matching judgement number and terminal filename, contain a 64-hex `terminalSha256` that matches
+the terminal bytes, and contain a non-empty `intentNonce`. `adoption-intent.md` must cross-check the
+project and nonce. A run that already references the judgement is refused rather than continued a
+second time. The adopted judgement counts against `--max-judgements` as iteration 1.
+
+The committee-stage readiness gate requires the terminal and ready marker together. If a driver
+stage fails after its terminal appears, the driver re-polls for the marker for a bounded 30-second
+grace. If it still is not ready, the terminal is discarded and named in the chain log. Stage
+deadlines cover driver-run stages; a Route-A session judgement has a person, not a driver timer.
+
+At the detached boundary, the driver removes `PASEO_AGENT_ID`, `PASEO_AGENT_CWD`, and
+`PASEO_WORKSPACE_ID`, while keeping `PASEO_CLI`. Those caller-binding values would carry the
+invoking conversation's parentage, cwd, or workspace into a driver that must outlive it. The driver
+also refuses `--repo` when it resolves inside `~/.paseo/worktrees/`, with reason
+`repo_inside_paseo_worktrees`. This guard exists because the `weak-bedbug` incident treated a
+worktree as a chain repository and created `Committee/weak-bedbug/`, `Orchestration/weak-bedbug/`,
+and `pins/weak-bedbug/` trees.
+
+## Driver mechanics
 
 `~/.claude/skills/arbiter-loop/loop-run.mjs`, invoked as `/arbiter-loop`. Not `/loop` — Claude
 Code already owns that name for its recurring-interval skill.
@@ -290,6 +357,7 @@ Code already owns that name for its recurring-interval skill.
 ```text
 node loop-run.mjs --problem <file> --repo <path> [--project <name>]
                   [--max-judgements 3] [--judgement-timeout 60m] [--run-timeout 90m]
+node loop-run.mjs --detach --from-judgement <absolute-dir> --problem <file> --repo <path> [--project <name>]
 ```
 
 It spawns two kinds of agent and reads files between them: an **arbiter** following the committee
@@ -299,8 +367,9 @@ decides that from files on disk rather than from anything an agent reports about
 
 What it enforces directly:
 
-- **A stage is finished when its terminal file exists.** An agent that goes idle without writing
-  one has failed, whatever its last message said.
+- **A committee stage is finished only when two files pass.** The driver requires exactly one
+  terminal file and the matching `jNNN-ready.json` marker; an orchestration stage requires its
+  `outcome.md`.
 - **The repeat-question brake.** It passes the orchestrator every question already escalated in
   this chain. If the orchestrator escalates one of them anyway, the driver refuses to spend a
   judgement on it and stops. Matching is loose word overlap and deliberately errs toward "same": a

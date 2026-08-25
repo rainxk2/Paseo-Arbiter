@@ -3,6 +3,7 @@
 //
 //   node loop-run.mjs --problem <file> --repo <path> [--project <name>]
 //                     [--max-judgements 3] [--judgement-timeout 60m] [--run-timeout 90m]
+//                     [--from-judgement <absolute-dir>]
 //
 // It spawns two kinds of agent and reads files between them:
 //
@@ -13,8 +14,19 @@
 // only decides when to stop, and it does that from files on disk rather than from anything an
 // agent reports about itself.
 
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, openSync, readFileSync, writeFileSync, mkdirSync, readdirSync, appendFileSync } from "node:fs";
+import {
+  existsSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  readdirSync,
+  appendFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -156,7 +168,7 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
   if (!agentId) {
     return { ok: false, reason: "agent_id_missing" };
   }
-  // A stage is finished when its terminal file exists — not when a launcher says so, and not when
+  // A stage is finished when its terminal file and ready marker exist — not when a launcher says so,
   // the agent goes idle.
   //
   // **Idle does not mean finished.** An arbiter starts a committee round as a background command
@@ -207,6 +219,99 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
 // ---------------------------------------------------------------- committee stage
 
 const jidOf = (n) => `j${String(n).padStart(3, "0")}`;
+const TERMINAL_FILE_RE = /^j(\d{3})-(verdict|verdict-handoff|error)\.md$/;
+
+function readyMarkerPath(dir, n) {
+  return path.join(dir, `${jidOf(n)}-ready.json`);
+}
+
+function sha256File(file) {
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+function terminalFiles(dir) {
+  if (!existsSync(dir)) return [];
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .map((file) => {
+      const match = TERMINAL_FILE_RE.exec(file);
+      if (!match) return null;
+      const kind = match[2] === "verdict-handoff" ? "handoff" : match[2];
+      return { file, path: path.join(dir, file), kind, n: Number(match[1]) };
+    })
+    .filter(Boolean);
+}
+
+function markerField(marker, names) {
+  for (const name of names) {
+    if (Object.prototype.hasOwnProperty.call(marker, name)) return marker[name];
+  }
+  return undefined;
+}
+
+function normalizeReadyMarker(marker) {
+  if (!marker || typeof marker !== "object" || Array.isArray(marker)) return null;
+  return {
+    judgementNumber: markerField(marker, ["judgementNumber", "judgement", "number"]),
+    terminalFilename: markerField(marker, ["terminalFilename", "terminal", "terminalFile"]),
+    terminalSha256: markerField(marker, ["terminalSha256", "sha256", "hash"]),
+    intentNonce: markerField(marker, ["intentNonce", "nonce"]),
+  };
+}
+
+function markerNumberMatches(value, n) {
+  return value === n || value === String(n) || value === String(n).padStart(3, "0") || value === jidOf(n);
+}
+
+function readReadyMarker(dir, n, terminal) {
+  const markerPath = readyMarkerPath(dir, n);
+  if (!existsSync(markerPath)) {
+    return { ok: false, reason: "adopted_judgement_marker_missing", path: markerPath };
+  }
+
+  let marker;
+  try {
+    marker = normalizeReadyMarker(JSON.parse(readFileSync(markerPath, "utf8")));
+  } catch {
+    return { ok: false, reason: "adopted_judgement_marker_invalid", path: markerPath };
+  }
+  if (!marker || !markerNumberMatches(marker.judgementNumber, n)) {
+    return { ok: false, reason: "adopted_judgement_number_mismatch", path: markerPath };
+  }
+  if (terminal && marker.terminalFilename !== terminal.file) {
+    return { ok: false, reason: "adopted_judgement_marker_terminal_mismatch", path: markerPath };
+  }
+  if (typeof marker.terminalSha256 !== "string" || !/^[a-f0-9]{64}$/i.test(marker.terminalSha256)) {
+    return { ok: false, reason: "adopted_judgement_marker_invalid", path: markerPath };
+  }
+  if (!terminal) {
+    return { ok: false, reason: "adopted_judgement_terminal_missing", path: markerPath };
+  }
+  let actualHash;
+  try {
+    actualHash = sha256File(terminal.path);
+  } catch {
+    return { ok: false, reason: "adopted_judgement_terminal_unreadable", path: terminal.path };
+  }
+  if (marker.terminalSha256.toLowerCase() !== actualHash) {
+    return { ok: false, reason: "adopted_judgement_hash_mismatch", path: terminal.path };
+  }
+  if (typeof marker.intentNonce !== "string" || !marker.intentNonce.trim()) {
+    return { ok: false, reason: "adopted_judgement_marker_invalid", path: markerPath };
+  }
+  return { ok: true, path: markerPath, marker };
+}
+
+function committeeReady(dir, n) {
+  const terminal = committeeTerminal(dir, n);
+  if (!terminal) return { ok: false, reason: "adopted_judgement_terminal_missing" };
+  return readReadyMarker(dir, n, terminal);
+}
 
 function committeeTerminal(dir, n) {
   const jid = jidOf(n);
@@ -221,13 +326,257 @@ function committeeTerminal(dir, n) {
   return null;
 }
 
+function cleanIntentValue(value) {
+  return String(value)
+    .trim()
+    .replace(/^([`"'])(.*)\1$/, "$2")
+    .replace(/^\*\*(.*)\*\*$/, "$1")
+    .trim();
+}
+
+function intentField(text, names) {
+  const wanted = new Set(names.map((name) => name.toLowerCase()));
+  for (const line of String(text).split(/\r?\n/)) {
+    const match = /^\s*(?:[-*]\s*)?(?:\*\*)?([a-z][a-z -]*)(?:\*\*)?\s*[:=]\s*(.*?)\s*$/.exec(line);
+    if (!match || !wanted.has(match[1].trim().toLowerCase())) continue;
+    return cleanIntentValue(match[2]);
+  }
+  return null;
+}
+
+function adoptionFailure(reason, message) {
+  return { ok: false, reason, message };
+}
+
+function validateAdoption(fromJudgement, explicitProject) {
+  if (typeof fromJudgement !== "string" || !path.isAbsolute(fromJudgement)) {
+    return adoptionFailure(
+      "adopted_judgement_not_absolute",
+      `--from-judgement must be an absolute judgement directory: ${fromJudgement || "<missing>"}`,
+    );
+  }
+
+  const dir = path.resolve(fromJudgement);
+  if (!existsSync(dir)) return adoptionFailure("adopted_judgement_missing", dir);
+  try {
+    if (!statSync(dir).isDirectory()) return adoptionFailure("adopted_judgement_not_directory", dir);
+  } catch {
+    return adoptionFailure("adopted_judgement_unreadable", dir);
+  }
+
+  const nameMatch = /^judgement-(\d{3})$/.exec(path.basename(dir));
+  if (!nameMatch) {
+    return adoptionFailure("adopted_judgement_name_invalid", `${dir} must be named judgement-NNN`);
+  }
+  const n = Number(nameMatch[1]);
+  const judgeRoot = path.dirname(dir);
+  const project = path.basename(judgeRoot);
+  if (explicitProject && explicitProject !== project) {
+    return adoptionFailure(
+      "adoption_project_mismatch",
+      `--project ${explicitProject} conflicts with adopted project ${project}`,
+    );
+  }
+
+  let siblings;
+  try {
+    siblings = readdirSync(judgeRoot);
+  } catch {
+    return adoptionFailure("adopted_judgement_parent_unreadable", judgeRoot);
+  }
+  const judgementNumbers = siblings
+    .filter((name) => /^judgement-\d{3}$/.test(name))
+    .filter((name) => {
+      try {
+        return statSync(path.join(judgeRoot, name)).isDirectory();
+      } catch {
+        return false;
+      }
+    })
+    .map((name) => Number(name.slice("judgement-".length)));
+  if (judgementNumbers.length === 0 || Math.max(...judgementNumbers) !== n) {
+    return adoptionFailure(
+      "adopted_judgement_not_highest",
+      `${dir} is not the highest-numbered judgement directory in ${judgeRoot}`,
+    );
+  }
+
+  const terminals = terminalFiles(dir);
+  if (terminals.length === 0) {
+    return adoptionFailure("adopted_judgement_terminal_missing", `No terminal file exists in ${dir}`);
+  }
+  if (terminals.length > 1) {
+    return adoptionFailure(
+      "adopted_judgement_multiple_terminals",
+      `Multiple terminal files exist in ${dir}: ${terminals.map((terminal) => terminal.file).join(", ")}`,
+    );
+  }
+  const terminal = terminals[0];
+  if (terminal.n !== n) {
+    return adoptionFailure(
+      "adopted_judgement_number_mismatch",
+      `${terminal.file} does not match ${path.basename(dir)}`,
+    );
+  }
+  try {
+    if (!readFileSync(terminal.path, "utf8").trim()) {
+      return adoptionFailure("adopted_judgement_terminal_empty", terminal.path);
+    }
+  } catch {
+    return adoptionFailure("adopted_judgement_terminal_unreadable", terminal.path);
+  }
+
+  const ready = readReadyMarker(dir, n, terminal);
+  if (!ready.ok) {
+    return adoptionFailure(ready.reason, `${ready.reason}: ${ready.path || dir}`);
+  }
+
+  const intentPath = path.join(dir, "adoption-intent.md");
+  if (!existsSync(intentPath)) return adoptionFailure("adoption_intent_missing", intentPath);
+  let intentText;
+  try {
+    intentText = readFileSync(intentPath, "utf8");
+  } catch {
+    return adoptionFailure("adoption_intent_unreadable", intentPath);
+  }
+  if (!intentText.trim()) return adoptionFailure("adoption_intent_missing", intentPath);
+
+  const intentProject = intentField(intentText, ["project"]);
+  if (intentProject !== project) {
+    return adoptionFailure(
+      "adoption_intent_mismatch",
+      `adoption-intent.md records project ${intentProject || "<missing>"}; expected ${project}`,
+    );
+  }
+  const intentNonce = intentField(intentText, ["nonce", "intent nonce", "intent-nonce", "intent_nonce"]);
+  if (intentNonce && ready.marker.intentNonce.trim() !== intentNonce) {
+    return adoptionFailure(
+      "adoption_intent_mismatch",
+      `ready marker nonce does not match adoption-intent.md in ${dir}`,
+    );
+  }
+
+  return {
+    ok: true,
+    dir,
+    n,
+    project,
+    judgeRoot,
+    terminal,
+    marker: ready.marker,
+    intentPath,
+    intentNonce: intentNonce || ready.marker.intentNonce.trim(),
+  };
+}
+
+function resolvedPath(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+function pathInside(root, target) {
+  const relative = path.relative(resolvedPath(root), resolvedPath(target));
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function repoInsidePaseoWorktrees(repo) {
+  return pathInside(path.join(homedir(), ".paseo", "worktrees"), repo);
+}
+
+function normalizeReference(value) {
+  return String(value).replace(/\\/g, "/").toLowerCase();
+}
+
+function runTextFiles(dir, depth = 0) {
+  if (depth > 4 || !existsSync(dir)) return [];
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const files = [];
+  for (const entry of entries) {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...runTextFiles(file, depth + 1));
+      continue;
+    }
+    if (/\.(?:md|json|txt|log|yaml|yml)$/i.test(entry.name)) files.push(file);
+  }
+  return files;
+}
+
+function existingRunReferencesJudgement(runRoot, adoption) {
+  if (!existsSync(runRoot)) return null;
+  let names;
+  try {
+    names = readdirSync(runRoot);
+  } catch {
+    return null;
+  }
+
+  const project = adoption.project;
+  const judgementName = path.basename(adoption.dir);
+  const terminalName = adoption.terminal.file;
+  const baseNeedles = [
+    adoption.dir,
+    adoption.terminal.path,
+    terminalName,
+    path.join(judgementName, terminalName),
+    path.join(project, judgementName, terminalName),
+    path.join("Committee", project, judgementName, terminalName),
+  ];
+
+  for (const name of names.filter((candidate) => /^run-\d{3}$/.test(candidate))) {
+    const runDir = path.join(runRoot, name);
+    try {
+      if (!statSync(runDir).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    const needles = [
+      ...baseNeedles,
+      path.relative(runDir, adoption.dir),
+      path.relative(runDir, adoption.terminal.path),
+    ].map(normalizeReference);
+    for (const file of runTextFiles(runDir)) {
+      let text;
+      try {
+        if (path.basename(file) === "source-verdict.md" && sha256File(file) === adoption.marker.terminalSha256.toLowerCase()) {
+          return { dir: runDir, file };
+        }
+        text = readFileSync(file, "utf8");
+      } catch {
+        continue;
+      }
+      const normalized = normalizeReference(text);
+      if (needles.some((needle) => normalized.includes(needle))) return { dir: runDir, file };
+    }
+  }
+  return null;
+}
+
+function adoptionRunRoot(adoption) {
+  const committeeRoot = path.dirname(adoption.judgeRoot);
+  const docsRoot = path.basename(committeeRoot).toLowerCase() === "committee"
+    ? path.dirname(committeeRoot)
+    : documentsRoot();
+  return path.join(docsRoot, "Orchestration", adoption.project);
+}
+
 function arbiterPrompt({ dir, n, problemFile, repo, seed }) {
+  const marker = readyMarkerPath(dir, n);
   const parts = [
     "Use the committee skill and follow it exactly. You are the Arbiter.",
     `Judgement directory: ${dir}. Judgement number: ${n}.`,
     `The problem to judge is in the file ${problemFile} — read it first.`,
     `The repository under judgement is ${repo}; cite evidence in it by absolute path.`,
     "Write D1 yourself, run the rounds with the spawn script, and finish with exactly one terminal file.",
+    `Only after the terminal file and its seat disclosure are finalized, write ${marker} atomically by writing a temporary file in ${dir} and renaming it. Its JSON fields must be exactly judgementNumber (number ${n}), terminalFilename (the exact terminal filename), terminalSha256 (the SHA-256 of the finalized terminal bytes), and intentNonce (the nonce from adoption-intent.md when present, otherwise a fresh non-empty nonce). Do not write the ready marker before disclosure succeeds.`,
   ];
   if (seed) {
     parts.push(
@@ -386,6 +735,10 @@ function parseArgs(argv) {
     else if (a === "--judgement-timeout") o.judgementTimeout = take();
     else if (a === "--run-timeout") o.runTimeout = take();
     else if (a === "--detach") o.detach = true;
+    else if (a === "--from-judgement") {
+      o.fromJudgement = take();
+      if (!o.fromJudgement) fail("bad_argument", "--from-judgement <absolute-dir> is required.");
+    }
     else fail("bad_argument", `Unknown argument: ${a}`);
   }
   return o;
@@ -407,10 +760,16 @@ function parseArgs(argv) {
 function relaunchDetached(argv) {
   const log = process.env.ARBITER_LOOP_LOG || `${argv[argv.indexOf("--problem") + 1]}.log`;
   const fd = openSync(log, "a");
+  const env = { ...process.env };
+  delete env.PASEO_AGENT_ID;
+  delete env.PASEO_AGENT_CWD;
+  // Paseo documents this variable as an alternative to --workspace. It would bind the detached
+  // driver's stages to the invoking conversation's workspace just as the agent context does.
+  delete env.PASEO_WORKSPACE_ID;
   const child = spawn(
     process.execPath,
     [fileURLToPath(import.meta.url), ...argv.filter((a) => a !== "--detach")],
-    { detached: true, stdio: ["ignore", fd, fd], windowsHide: true },
+    { detached: true, stdio: ["ignore", fd, fd], windowsHide: true, env },
   );
   child.unref();
   return { result: "detached", pid: child.pid ?? null, log };
@@ -423,10 +782,39 @@ async function main() {
   if (!o.repo) fail("bad_argument", "--repo <path> is required.");
   o.problem = path.resolve(o.problem);
   o.repo = path.resolve(o.repo);
+  if (o.fromJudgement !== undefined) {
+    if (!path.isAbsolute(o.fromJudgement)) {
+      fail("adopted_judgement_not_absolute", `--from-judgement must be absolute: ${o.fromJudgement}`);
+    }
+    o.fromJudgement = path.resolve(o.fromJudgement);
+  }
   if (!existsSync(o.problem)) fail("problem_missing", o.problem);
   if (!existsSync(o.repo)) fail("repo_missing", o.repo);
   for (const [name, p] of [["problem", o.problem], ["repo", o.repo]]) {
     if (!isPathShellSafe(p)) fail(`${name}_unsafe`, `${p} contains a character the command line cannot carry safely.`);
+  }
+  if (repoInsidePaseoWorktrees(o.repo)) {
+    fail(
+      "repo_inside_paseo_worktrees",
+      `--repo must not resolve inside ${path.join(homedir(), ".paseo", "worktrees")}: ${o.repo}`,
+    );
+  }
+
+  if (o.fromJudgement !== undefined) {
+    if (!isPathShellSafe(o.fromJudgement)) {
+      fail("adopted_judgement_unsafe", `${o.fromJudgement} contains a character the command line cannot carry safely.`);
+    }
+    const adoption = validateAdoption(o.fromJudgement, o.project);
+    if (!adoption.ok) fail(adoption.reason, adoption.message);
+    o.fromJudgement = adoption.dir;
+    o.adoption = adoption;
+    const usedBy = existingRunReferencesJudgement(adoptionRunRoot(adoption), adoption);
+    if (usedBy) {
+      fail(
+        "adopted_judgement_already_used",
+        `adoption refused: ${path.basename(adoption.dir)} is already referenced by ${usedBy.dir}`,
+      );
+    }
   }
 
   // Validate first, detach second: a bad argument should be reported to the caller that can still
@@ -446,16 +834,44 @@ async function main() {
 // driver itself decides (which stage runs next, when a question is a repeat, when to stop) is the
 // same code in both cases.
 export async function runChain(o, { runStage = runDriver } = {}) {
-  const project = o.project || path.basename(o.repo);
+  const repo = path.resolve(o.repo);
+  if (repoInsidePaseoWorktrees(repo)) {
+    return {
+      result: "failure",
+      status: "failed",
+      reason: "repo_inside_paseo_worktrees",
+      message: `--repo must not resolve inside ${path.join(homedir(), ".paseo", "worktrees")}: ${repo}`,
+    };
+  }
+
+  let adoption = null;
+  if (o.fromJudgement !== undefined) {
+    adoption = o.adoption && o.adoption.ok
+      ? o.adoption
+      : validateAdoption(o.fromJudgement, o.project);
+    if (!adoption.ok) {
+      return { result: "failure", status: "failed", reason: adoption.reason, message: adoption.message };
+    }
+  }
+
+  const project = adoption ? adoption.project : o.project || path.basename(repo);
+  if (adoption && o.project && o.project !== project) {
+    return {
+      result: "failure",
+      status: "failed",
+      reason: "adoption_project_mismatch",
+      message: `--project ${o.project} conflicts with adopted project ${project}`,
+    };
+  }
   const cfg = loopConfig();
-  const judgeRoot = path.join(documentsRoot(), "Committee", project);
-  const runRoot = path.join(documentsRoot(), "Orchestration", project);
+  const judgeRoot = adoption ? adoption.judgeRoot : path.join(documentsRoot(), "Committee", project);
+  const runRoot = adoption ? adoptionRunRoot(adoption) : path.join(documentsRoot(), "Orchestration", project);
   mkdirSync(judgeRoot, { recursive: true });
   mkdirSync(runRoot, { recursive: true });
 
   const chainLog = path.join(judgeRoot, `chain-${new Date().toISOString().slice(0, 10)}.md`);
   if (!existsSync(chainLog)) writeFileSync(chainLog, `# Chain log — ${project}\n\n`);
-  log(chainLog, `chain start: problem=${path.basename(o.problem)} repo=${o.repo}`);
+  log(chainLog, `chain start: problem=${path.basename(o.problem)} repo=${repo}`);
 
   const asked = [];
   const links = [];
@@ -469,27 +885,69 @@ export async function runChain(o, { runStage = runDriver } = {}) {
     }
   }
 
+  if (adoption) {
+    const usedBy = existingRunReferencesJudgement(runRoot, adoption);
+    if (usedBy) {
+      return await finish(
+        chainLog,
+        "failed",
+        `adoption refused: ${path.basename(adoption.dir)} is already referenced by ${usedBy.dir}`,
+        links,
+        "adopted_judgement_already_used",
+      );
+    }
+  }
+
   for (let j = 1; j <= o.maxJudgements; j++) {
     // ---- committee
-    const { dir: jdir, n: jn } = nextNumberedDir(judgeRoot, "judgement");
-    log(chainLog, `judgement ${jidOf(jn)} opened at ${jdir}`);
-    const jprompt = arbiterPrompt({ dir: jdir, n: jn, problemFile: o.problem, repo: o.repo, seed });
-    const jres = await runStage({
-      kind: "arbiter",
-      prompt: jprompt,
-      cwd: jdir,
-      labels: [`chain=${project}`, `stage=arbiter`, `judgement=${jidOf(jn)}`],
-      title: `Loop Arbiter J${String(jn).padStart(3, "0")}`,
-      timeout: o.judgementTimeout,
-      cfg: cfg.arbiter,
-      isDone: () => committeeTerminal(jdir, jn) !== null,
-    });
+    let jdir;
+    let jn;
+    let adoptedThisIteration = false;
+    if (j === 1 && adoption) {
+      jdir = adoption.dir;
+      jn = adoption.n;
+      adoptedThisIteration = true;
+      log(chainLog, `judgement ${jidOf(jn)} adopted from ${jdir}`);
+    } else {
+      const allocated = nextNumberedDir(judgeRoot, "judgement");
+      jdir = allocated.dir;
+      jn = allocated.n;
+      log(chainLog, `judgement ${jidOf(jn)} opened at ${jdir}`);
+    }
+
+    let jres = { ok: true };
+    if (!adoptedThisIteration) {
+      const jprompt = arbiterPrompt({ dir: jdir, n: jn, problemFile: o.problem, repo, seed });
+      jres = await runStage({
+        kind: "arbiter",
+        prompt: jprompt,
+        cwd: jdir,
+        labels: [`chain=${project}`, `stage=arbiter`, `judgement=${jidOf(jn)}`],
+        title: `Loop Arbiter J${String(jn).padStart(3, "0")}`,
+        timeout: o.judgementTimeout,
+        cfg: cfg.arbiter,
+        isDone: () => committeeTerminal(jdir, jn) !== null && committeeReady(jdir, jn).ok,
+      });
+    }
+
     const terminal = committeeTerminal(jdir, jn);
     if (!jres.ok && !terminal) {
       log(chainLog, `judgement ${jidOf(jn)} produced no terminal file (${jres.reason})`);
       return await finish(chainLog, "failed", `arbiter produced no terminal file: ${jres.reason}`, links);
     }
     if (!terminal) return await finish(chainLog, "failed", "terminal_file_missing: arbiter stage ended without a terminal file", links);
+    if (adoptedThisIteration || runStage === runDriver) {
+      const ready = committeeReady(jdir, jn);
+      if (!ready.ok) {
+        return await finish(
+          chainLog,
+          "failed",
+          `judgement ${jidOf(jn)} is not ready: ${ready.reason}`,
+          links,
+          ready.reason,
+        );
+      }
+    }
     links.push({ kind: "judgement", id: jidOf(jn), dir: jdir, outcome: terminal.kind });
     log(chainLog, `judgement ${jidOf(jn)} → ${terminal.file}`);
 
@@ -559,9 +1017,16 @@ export async function runChain(o, { runStage = runDriver } = {}) {
 
 // Returns rather than exits: the process boundary belongs to main(), so runChain stays callable
 // from a test without taking the process down with it.
-async function finish(chainLog, status, message, links) {
+async function finish(chainLog, status, message, links, reason = null) {
   log(chainLog, `chain end: ${status} — ${message}`);
-  return { result: status === "failed" ? "failure" : "success", status, message, links, chainLog };
+  return {
+    result: status === "failed" ? "failure" : "success",
+    status,
+    message,
+    ...(reason ? { reason } : {}),
+    links,
+    chainLog,
+  };
 }
 
 // Only run the CLI when this file is the entry point, not when a test imports runChain.

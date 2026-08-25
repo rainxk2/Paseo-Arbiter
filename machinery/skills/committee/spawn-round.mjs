@@ -8,11 +8,24 @@
 //   node spawn-round.mjs --dir <judgement-dir> --judgement N --round N --submissions
 //   node spawn-round.mjs --dir <judgement-dir> --judgement N --round N --liveness
 //   node spawn-round.mjs --dir <judgement-dir> --judgement N --archive [--round N] [--seat c1]
+//   node spawn-round.mjs --dir <judgement-dir> --judgement N --round N --stop-round [--seat c1]
 //   node spawn-round.mjs --dir <judgement-dir> --judgement N --disclose-seats
 //
 // Output is always one JSON object on stdout.
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  appendFileSync,
+  renameSync,
+  unlinkSync,
+  openSync,
+  closeSync,
+  statSync,
+} from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -23,18 +36,14 @@ import { pathToFileURL } from "node:url";
 const LIB = path.join(process.env.COMMITTEE_HOME || path.join(homedir(), ".committee"), "lib", "paseo-transport.mjs");
 const T = await import(pathToFileURL(LIB).href);
 const {
-  READ_TOOLS, EDIT_TOOLS, resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
-  lastJsonObject, readAgentState, inspectAgent, sleep, startPermissionApprover, outputState, awaitCompletion, parseDuration,
-  staggerSameProvider,
+  resolvePaseo, runPaseo, assertShellSafe, isPathShellSafe,
+  lastJsonObject, readAgentState, inspectAgent, awaitCompletion, parseDuration, staggerSameProvider,
+  SPAWN_STAGGER_MS, findAgentByLabels,
 } = T;
 
 const SEATS = ["c1", "c2"];
 const STUB_MARKER = "<!-- committee-member evidence stub";
 const DEFAULT_TIMEOUT = "45m";
-// Nothing is refused any more — this is only the set considered ordinary, so anything outside it
-// is recorded on the seat rather than silently allowed. See startPermissionApprover.
-const ORDINARY_TOOLS = new Set([...READ_TOOLS, ...EDIT_TOOLS]);
-
 // ---------------------------------------------------------------- configuration
 
 function committeeHome() {
@@ -76,13 +85,16 @@ function loadOrCreatePin(dir, judgement) {
   const p = pinPath(dir, judgement);
   if (existsSync(p)) {
     try {
-      return JSON.parse(readFileSync(p, "utf8"));
+      const pin = JSON.parse(readFileSync(p, "utf8"));
+      pin.agents ||= {};
+      pin.reservations ||= {};
+      return pin;
     } catch (e) {
       fail("pin_unreadable", `${p}: ${e.message}`);
     }
   }
   const cfg = readSeatsConfig();
-  const pin = { version: 1, judgement: Number(judgement), seats: {}, agents: {}, disclosed: false };
+  const pin = { version: 1, judgement: Number(judgement), seats: {}, agents: {}, reservations: {}, disclosed: false };
   for (const seat of SEATS) {
     const s = cfg[seat];
     pin.seats[seat] = {
@@ -92,15 +104,63 @@ function loadOrCreatePin(dir, judgement) {
       mode: s.mode ? String(s.mode).trim() : null,
     };
   }
-  mkdirSync(path.dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(pin, null, 2) + "\n");
+  savePin(dir, judgement, pin);
   return pin;
 }
 
 function savePin(dir, judgement, pin) {
   const p = pinPath(dir, judgement);
   mkdirSync(path.dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(pin, null, 2) + "\n");
+  const tmp = `${p}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(pin, null, 2) + "\n");
+    renameSync(tmp, p);
+  } catch (e) {
+    try {
+      if (existsSync(tmp)) unlinkSync(tmp);
+    } catch {
+      /* preserve the original write or rename failure */
+    }
+    throw e;
+  }
+}
+
+const PIN_LOCK_WAIT_MS = 120000;
+const PIN_LOCK_STALE_MS = 300000;
+
+async function withPinLock(dir, judgement, work) {
+  const lock = `${pinPath(dir, judgement)}.lock`;
+  const deadline = Date.now() + PIN_LOCK_WAIT_MS;
+  let fd = null;
+  while (fd === null) {
+    try {
+      mkdirSync(path.dirname(lock), { recursive: true });
+      fd = openSync(lock, "wx");
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > PIN_LOCK_STALE_MS) unlinkSync(lock);
+      } catch {
+        /* the owner may have released it between stat and unlink */
+      }
+      if (Date.now() >= deadline) return null;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  try {
+    return await work();
+  } finally {
+    try {
+      closeSync(fd);
+    } finally {
+      try {
+        unlinkSync(lock);
+      } catch {
+        /* the stale-lock recovery may have removed it after a hard process failure */
+      }
+    }
+  }
 }
 
 // ---------------------------------------------------------------- evidence state
@@ -161,12 +221,257 @@ function memberPrompt(dir, round, seat) {
   );
 }
 
-async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout, deadlineMs }) {
+const LAUNCH_TIMEOUT_MS = 60000;
+const RESERVATION_SLACK_MS = 15000;
+const RESERVATION_TTL_MS =
+  LAUNCH_TIMEOUT_MS + (Number.isFinite(SPAWN_STAGGER_MS) ? Math.max(0, SPAWN_STAGGER_MS) : 0) + RESERVATION_SLACK_MS;
+
+function seatKey(round, seat) {
+  return `${round}:${seat}`;
+}
+
+function seatLabels(dir, jid, round, seat) {
+  const repo = path.basename(path.dirname(path.resolve(dir))) || "unknown";
+  return [`repo=${repo}`, `judgement=${jid}`, `round=${round}`, `seat=${seat}`];
+}
+
+function agentIdOf(agent) {
+  if (!agent || typeof agent !== "object") return null;
+  for (const key of ["id", "Id", "agentId", "agentID"]) {
+    if (typeof agent[key] === "string" && agent[key]) return agent[key];
+  }
+  return null;
+}
+
+function pinAgentId(entry) {
+  if (typeof entry === "string" && entry) return entry;
+  return agentIdOf(entry);
+}
+
+function agentStatusOf(agent) {
+  if (!agent || typeof agent !== "object") return null;
+  const status = agent.status ?? agent.Status;
+  return typeof status === "string" && status ? status.toLowerCase() : null;
+}
+
+function isLiveAgentStatus(status) {
+  return status === "running" || status === "permission";
+}
+
+async function inspectedAgentStatus(agentId) {
+  try {
+    const state = readAgentState(await inspectAgent(agentId));
+    return {
+      status: typeof state.status === "string" ? state.status.toLowerCase() : null,
+      error: state.error,
+    };
+  } catch {
+    return { status: null, error: "unreadable" };
+  }
+}
+
+function reserveLaunch({ dir, judgement, round, seat, pin }) {
+  const nonce = `${Date.now().toString(36)}-${process.pid}-${randomUUID()}`;
+  const labels = [...seatLabels(dir, jidOf(judgement), round, seat), `nonce=${nonce}`];
+  pin.reservations ||= {};
+  pin.reservations[seatKey(round, seat)] = {
+    nonce,
+    labels,
+    createdAt: Date.now(),
+  };
+  savePin(dir, judgement, pin);
+  return { nonce, labels };
+}
+
+async function recordAgent({ dir, judgement, round, seat, pin, agentId }) {
+  const key = seatKey(round, seat);
+  const current = await withPinLock(dir, judgement, async () => {
+    const latest = loadOrCreatePin(dir, judgement);
+    latest.agents[key] = agentId;
+    const reservation = latest.reservations && latest.reservations[key];
+    if (reservation && typeof reservation === "object") reservation.agentId = agentId;
+    savePin(dir, judgement, latest);
+    return latest;
+  });
+  if (!current) throw new Error("pin lock unavailable");
+  pin.agents = current.agents;
+  pin.reservations = current.reservations;
+}
+
+async function releaseReservation({ dir, judgement, round, seat, pin, nonce }) {
+  const key = seatKey(round, seat);
+  const current = await withPinLock(dir, judgement, async () => {
+    const latest = loadOrCreatePin(dir, judgement);
+    const reservation = latest.reservations && latest.reservations[key];
+    if (reservation && typeof reservation === "object" && (!nonce || reservation.nonce === nonce)) {
+      delete latest.reservations[key];
+      savePin(dir, judgement, latest);
+    }
+    return latest;
+  });
+  if (!current) throw new Error("pin lock unavailable");
+  pin.agents = current.agents;
+  pin.reservations = current.reservations;
+}
+
+async function restampReservation({ dir, judgement, round, seat, pin, nonce }) {
+  const key = seatKey(round, seat);
+  const current = await withPinLock(dir, judgement, async () => {
+    const latest = loadOrCreatePin(dir, judgement);
+    const reservation = latest.reservations && latest.reservations[key];
+    if (!reservation || typeof reservation !== "object" || reservation.nonce !== nonce) return null;
+    reservation.createdAt = Date.now();
+    savePin(dir, judgement, latest);
+    return latest;
+  });
+  if (!current) throw new Error("launch reservation missing or pin lock unavailable");
+  pin.agents = current.agents;
+  pin.reservations = current.reservations;
+}
+
+async function guardSeat({ dir, judgement, round, seat, pin }) {
+  const key = seatKey(round, seat);
+  const priorId = pinAgentId(pin.agents[key]);
+  let priorDecision = null;
+
+  if (priorId) {
+    const prior = await inspectedAgentStatus(priorId);
+    if (!prior.status) {
+      priorDecision = { status: "alreadyRunning", agentId: priorId, detail: "unreadable" };
+    } else if (isLiveAgentStatus(prior.status)) {
+      priorDecision = { status: "alreadyRunning", agentId: priorId, detail: prior.status };
+    }
+  }
+
+  let sweep;
+  try {
+    sweep = await findAgentByLabels(seatLabels(dir, jidOf(judgement), round, seat));
+  } catch {
+    sweep = { status: "error" };
+  }
+
+  if (!sweep || sweep.status === "error") {
+    return priorDecision || { status: "alreadyRunning", detail: "unreadable" };
+  }
+  if (sweep.status === "ambiguous") {
+    if (!Array.isArray(sweep.agents) || sweep.agents.length === 0) {
+      return { status: "alreadyRunning", detail: "ambiguous" };
+    }
+    const live = [];
+    for (const candidate of sweep.agents) {
+      const candidateId = agentIdOf(candidate);
+      let candidateStatus = agentStatusOf(candidate);
+      if (candidateId && !candidateStatus) candidateStatus = (await inspectedAgentStatus(candidateId)).status;
+      if (!candidateStatus || isLiveAgentStatus(candidateStatus)) {
+        live.push({ agentId: candidateId, detail: candidateStatus || "unreadable" });
+      }
+    }
+    if (live.length > 1) return { status: "alreadyRunning", detail: "ambiguous" };
+    if (live.length === 1) {
+      return {
+        status: "alreadyRunning",
+        ...(live[0].agentId ? { agentId: live[0].agentId } : {}),
+        detail: live[0].detail,
+      };
+    }
+  }
+  if (sweep.status !== "none" && sweep.status !== "found" && sweep.status !== "ambiguous") {
+    return priorDecision || { status: "alreadyRunning", detail: "unreadable" };
+  }
+  if (sweep.status === "found") {
+    const foundId = agentIdOf(sweep.agent);
+    if (!foundId) return priorDecision || { status: "alreadyRunning", detail: "unreadable" };
+    let foundStatus = agentStatusOf(sweep.agent);
+    if (!foundStatus) foundStatus = (await inspectedAgentStatus(foundId)).status;
+    if (!foundStatus) {
+      return priorDecision || { status: "alreadyRunning", agentId: foundId, detail: "unreadable" };
+    }
+    if (isLiveAgentStatus(foundStatus)) {
+      return { status: "alreadyRunning", agentId: foundId, detail: foundStatus };
+    }
+  }
+
+  if (priorDecision) return priorDecision;
+
+  // A reservation closes the small interval between the label sweep and the background launch. A
+  // fresh reservation is presumed live; an old one gets a nonce-specific sweep before it is cleared.
+  const reservation = pin.reservations && pin.reservations[key];
+  if (reservation && typeof reservation === "object" && !priorDecision) {
+    const createdAt = Number(reservation.createdAt);
+    const fresh = !Number.isFinite(createdAt) || Date.now() - createdAt < RESERVATION_TTL_MS;
+    if (fresh) return { status: "alreadyRunning", detail: "reserved" };
+
+    let recovery;
+    try {
+      recovery = await findAgentByLabels([
+        ...seatLabels(dir, jidOf(judgement), round, seat),
+        `nonce=${reservation.nonce}`,
+      ]);
+    } catch {
+      recovery = { status: "error" };
+    }
+    if (!recovery || recovery.status === "error") {
+      return { status: "alreadyRunning", detail: "unreadable" };
+    }
+    if (recovery.status === "ambiguous") {
+      if (!Array.isArray(recovery.agents) || recovery.agents.length === 0) {
+        return { status: "alreadyRunning", detail: "ambiguous" };
+      }
+      const live = [];
+      for (const candidate of recovery.agents) {
+        const candidateId = agentIdOf(candidate);
+        let candidateStatus = agentStatusOf(candidate);
+        if (candidateId && !candidateStatus) candidateStatus = (await inspectedAgentStatus(candidateId)).status;
+        if (!candidateStatus || isLiveAgentStatus(candidateStatus)) {
+          live.push({ agentId: candidateId, detail: candidateStatus || "unreadable" });
+        }
+      }
+      if (live.length > 1) return { status: "alreadyRunning", detail: "ambiguous" };
+      if (live.length === 1) {
+        return {
+          status: "alreadyRunning",
+          ...(live[0].agentId ? { agentId: live[0].agentId } : {}),
+          detail: live[0].detail,
+        };
+      }
+    }
+    if (recovery.status === "found") {
+      const recoveryId = agentIdOf(recovery.agent);
+      if (!recoveryId) return { status: "alreadyRunning", detail: "unreadable" };
+      let recoveryStatus = agentStatusOf(recovery.agent);
+      if (!recoveryStatus) recoveryStatus = (await inspectedAgentStatus(recoveryId)).status;
+      if (!recoveryStatus) return { status: "alreadyRunning", agentId: recoveryId, detail: "unreadable" };
+      if (isLiveAgentStatus(recoveryStatus)) {
+        return { status: "alreadyRunning", agentId: recoveryId, detail: recoveryStatus };
+      }
+    }
+    delete pin.reservations[key];
+    savePin(dir, judgement, pin);
+  }
+
+  return null;
+}
+
+function launchTimedOut(res) {
+  return !!res && (res.timedOut === true || res.reason === "launch_timeout");
+}
+
+function archiveSucceeded(res) {
+  if (!res || launchTimedOut(res)) return false;
+  if (res.code === 0) return true;
+  return [res.reason, res.out, res.err].some((value) =>
+    typeof value === "string" && /\bAGENT_ALREADY_ARCHIVED\b/i.test(value),
+  );
+}
+
+async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout, nonce, labels }) {
   const cfg = pin.seats[seat];
   if (!memberSkillInstalled(cfg.provider)) {
+    await releaseReservation({ dir, judgement, round, seat, pin, nonce });
     return { seat, status: "member_skill_missing" };
   }
   const jid = `j${String(judgement).padStart(3, "0")}`;
+  const launchLabels = labels || [...seatLabels(dir, jid, round, seat), `nonce=${nonce}`];
   const args = ["run", "--provider", cfg.provider];
   if (cfg.model) args.push("--model", cfg.model);
   if (cfg.thinking) args.push("--thinking", cfg.thinking);
@@ -174,30 +479,45 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
   if (workspace) args.push("--workspace", workspace);
   args.push(
     "--cwd", dir,
-    "--title", `Committee ${jid} ${seat.toUpperCase()}`,
-    "--label", `judgement=${jid}`,
-    "--label", `seat=${seat}`,
-    "--label", `round=${round}`,
-    "--wait-timeout", timeout,
-    "--json",
-    memberPrompt(dir, round, seat),
+    "--title", `Committee ${jid.toUpperCase()} R${round} ${seat.toUpperCase()}`,
   );
+  for (const label of launchLabels) args.push("--label", label);
+  args.push("-d", "--json", memberPrompt(dir, round, seat));
 
   const safe = assertShellSafe(resolvePaseo(), args);
   if (!safe.ok) {
     // Loud and diagnosable. Delivering this silently would present as an ordinary no_evidence or
     // timeout, which points nowhere near the cause.
+    await releaseReservation({ dir, judgement, round, seat, pin, nonce });
     return { seat, status: safe.reason, detail: safe.detail };
   }
 
   // Both seats may share a provider, and two of its processes booting together corrupt the state
   // database they share. The committee staggered this by hand before the runner did it.
   await staggerSameProvider(cfg.provider);
-  const res = await runPaseo(args);
+  // The role deadline starts after the courtesy stagger, so waiting for another seat does not bill
+  // against the member's working time.
+  const deadlineMs = Date.now() + parseDuration(timeout);
+  await restampReservation({ dir, judgement, round, seat, pin, nonce });
+  const res = await runPaseo(args, { timeoutMs: LAUNCH_TIMEOUT_MS });
   const parsed = lastJsonObject(res.out);
-  const agentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
+  let agentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
+  if (launchTimedOut(res)) {
+    let recovery;
+    try {
+      recovery = await findAgentByLabels(launchLabels);
+    } catch {
+      recovery = { status: "error" };
+    }
+    const recoveredId = recovery && recovery.status === "found" ? agentIdOf(recovery.agent) : null;
+    if (!agentId) agentId = recoveredId;
+    if (agentId) await recordAgent({ dir, judgement, round, seat, pin, agentId });
+    return { seat, status: "launch_timeout", ...(agentId ? { agentId } : {}) };
+  }
   if (agentId) {
-    pin.agents[`${round}:${seat}`] = agentId;
+    // Record the id before any evidence wait. A second invocation must see the member as soon as the
+    // background launcher has made it exist, even if this invocation later dies waiting for output.
+    await recordAgent({ dir, judgement, round, seat, pin, agentId });
   }
   if (res.code !== 0 && !agentId) {
     return { seat, status: "spawn_failed", detail: (res.err || res.out).trim().slice(0, 400) };
@@ -213,8 +533,8 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
 }
 
 // Thin wrapper over the shared `awaitCompletion`, which speaks in files: it returns "complete" /
-// "stub_only" / "no_output" / "timeout" and this maps those onto the seat vocabulary the Arbiter
-// guide uses.
+// "stub_only" / "no_output" / "timeout" / "blocked_on_permission" and this maps those onto the
+// seat vocabulary the Arbiter guide uses.
 async function awaitSeatCompletion({ dir, round, seat, agentId, deadlineMs }) {
   const state = await awaitCompletion({
     file: evidencePath(dir, round, seat),
@@ -227,6 +547,7 @@ async function awaitSeatCompletion({ dir, round, seat, agentId, deadlineMs }) {
   });
   if (state === "complete") return "submitted";
   if (state === "no_output") return "no_evidence";
+  if (state === "blocked_on_permission") return "blocked_on_permission";
   return state; // stub_only | timeout
 }
 
@@ -234,7 +555,7 @@ async function awaitSeatCompletion({ dir, round, seat, agentId, deadlineMs }) {
 
 async function modeSpawn(opts) {
   const { dir, judgement, round } = opts;
-  const pin = loadOrCreatePin(dir, judgement);
+  let pin = loadOrCreatePin(dir, judgement);
   const wanted = opts.seat ? [opts.seat] : SEATS;
 
   const seats = {};
@@ -251,60 +572,50 @@ async function modeSpawn(opts) {
     // and a second member launched onto the same evidence path. Observed live: new material arrived,
     // the Arbiter rewrote D1 and dispatched again, and four members ran in one round — two of them
     // reading a D1 that no longer existed, all four writing two files.
-    const priorId = pin.agents[`${round}:${seat}`];
-    if (priorId) {
-      const { status } = readAgentState(await inspectAgent(priorId));
-      if (status === "running" || status === "permission") {
-        seats[seat] = { status: "alreadyRunning", agentId: priorId, detail: status };
-        continue;
-      }
+    let prepared;
+    try {
+      prepared = await withPinLock(dir, judgement, async () => {
+        const currentPin = loadOrCreatePin(dir, judgement);
+        const guard = await guardSeat({ dir, judgement, round, seat, pin: currentPin });
+        if (guard) return { pin: currentPin, guard };
+        mkdirSync(path.join(dir, `round-${round}`, seat), { recursive: true });
+        return {
+          pin: currentPin,
+          launch: reserveLaunch({ dir, judgement, round, seat, pin: currentPin }),
+        };
+      });
+    } catch {
+      prepared = { pin, guard: { status: "alreadyRunning", detail: "unreadable" } };
     }
-    mkdirSync(path.join(dir, `round-${round}`, seat), { recursive: true });
-    toLaunch.push(seat);
+    if (!prepared) {
+      seats[seat] = { status: "alreadyRunning", detail: "unreadable" };
+      continue;
+    }
+    pin = prepared.pin;
+    if (prepared.guard) {
+      seats[seat] = prepared.guard;
+      continue;
+    }
+    toLaunch.push({ seat, ...prepared.launch });
   }
 
-  const control = { stop: false };
-  const approver =
-    toLaunch.length > 0
-      ? startPermissionApprover({
-          // These labels select this judgement's members and nothing else. A nested runner must not
-          // share a label set, or an outer approver answers for an inner one's workers.
-          labels: [`judgement=${jidOf(judgement)}`, `round=${round}`],
-          notable: ORDINARY_TOOLS,
-          control,
-        })
-      : null;
-  const deadlineMs = Date.now() + parseDuration(opts.timeout);
-
-  let results = [];
-  try {
-    results = await Promise.all(
-      toLaunch.map((seat) =>
-        spawnSeat({ ...opts, seat, pin, deadlineMs }).catch((e) => ({
-          seat,
-          status: "spawn_failed",
-          detail: String(e.message),
-        })),
-      ),
-    );
-  } finally {
-    control.stop = true;
-    if (approver) await approver.done.catch(() => {});
-  }
+  const results = await Promise.all(
+    toLaunch.map(({ seat, ...launch }) =>
+      spawnSeat({ ...opts, seat, pin, ...launch }).catch((e) => ({
+        seat,
+        status: "spawn_failed",
+        detail: String(e.message),
+      })),
+    ),
+  );
   for (const r of results) {
     const { seat, ...rest } = r;
     seats[seat] = rest;
-    // A member left blocked on a write-class permission did not merely fail: it tried to do
-    // something the analysis-only rule forbids. Say so rather than reporting a bare timeout.
-    // The filesystem still outranks this: a seat whose evidence is sealed is finished, even if it
-    // was blocked earlier in the round and someone cleared the request by hand.
-    // Not a status any more: nothing is refused. A surprising tool is worth recording so the
-    // Arbiter can see it, but it never stops the seat.
-    if (approver && rest.agentId && approver.surprises.has(rest.agentId)) {
-      seats[seat].unusualTools = [...approver.surprises.get(rest.agentId)];
-    }
   }
-  savePin(dir, judgement, pin);
+  await withPinLock(dir, judgement, async () => {
+    const latest = loadOrCreatePin(dir, judgement);
+    savePin(dir, judgement, latest);
+  });
 
   const submitted = Object.values(seats).filter((s) => s.status === "submitted" || s.status === "alreadySubmitted");
   const result = submitted.length === wanted.length ? "success" : submitted.length > 0 ? "partial" : "failure";
@@ -327,7 +638,7 @@ async function modeLiveness({ dir, judgement, round }) {
       seats[seat] = { status: "submitted" };
       continue;
     }
-    const agentId = pin.agents[`${round}:${seat}`];
+    const agentId = pinAgentId(pin.agents[seatKey(round, seat)]);
     if (!agentId) {
       seats[seat] = { status: "dead" };
       continue;
@@ -350,14 +661,108 @@ async function modeLiveness({ dir, judgement, round }) {
 async function modeArchive({ dir, judgement, round, seat }) {
   const pin = loadOrCreatePin(dir, judgement);
   const seats = {};
+  let failed = false;
   for (const key of Object.keys(pin.agents)) {
     const [r, s] = key.split(":");
     if (round && String(round) !== r) continue;
     if (seat && seat !== s) continue;
-    const res = await runPaseo(["archive", pin.agents[key], "--json"], { timeoutMs: 60000 });
-    seats[key] = { status: res.code === 0 ? "archived" : "failure" };
+    const agentId = pinAgentId(pin.agents[key]);
+    if (!agentId) {
+      seats[key] = { status: "failure" };
+      failed = true;
+      continue;
+    }
+    try {
+      const res = await runPaseo(["archive", agentId, "--force", "--json"], { timeoutMs: LAUNCH_TIMEOUT_MS });
+      const ok = archiveSucceeded(res);
+      seats[key] = { status: ok ? "archived" : "failure" };
+      if (!ok) failed = true;
+    } catch {
+      seats[key] = { status: "failure" };
+      failed = true;
+    }
   }
-  return { result: "success", judgement: Number(judgement), seats };
+  return { result: failed ? "failure" : "success", judgement: Number(judgement), seats };
+}
+
+// `archive --force` is Paseo's force-stop operation: it interrupts a running agent and then removes
+// it from the active list. This mode finds the round by labels first, so it also catches an agent a
+// timed-out launcher never managed to put into the pin.
+async function modeStopRound({ dir, judgement, round, seat }) {
+  const wanted = seat ? [seat] : SEATS;
+  const seats = {};
+  let failed = false;
+  const pin = existsSync(pinPath(dir, judgement)) ? loadOrCreatePin(dir, judgement) : { agents: {} };
+
+  for (const currentSeat of wanted) {
+    let sweep;
+    try {
+      sweep = await findAgentByLabels(seatLabels(dir, jidOf(judgement), round, currentSeat));
+    } catch {
+      sweep = { status: "error" };
+    }
+
+    let sweepUnreadable = !sweep || sweep.status === "error";
+    const labelCandidates = [];
+    if (sweep && sweep.status === "found") {
+      if (sweep.agent) labelCandidates.push(sweep.agent);
+      else sweepUnreadable = true;
+    } else if (sweep && sweep.status === "ambiguous") {
+      if (Array.isArray(sweep.agents) && sweep.agents.length > 0) labelCandidates.push(...sweep.agents);
+      else sweepUnreadable = true;
+    } else if (sweep && sweep.status !== "none") {
+      sweepUnreadable = true;
+    }
+
+    const candidateIds = new Set();
+    for (const candidate of labelCandidates) {
+      const agentId = agentIdOf(candidate);
+      if (agentId) candidateIds.add(agentId);
+      else sweepUnreadable = true;
+    }
+    const pinnedEntry = pin.agents && pin.agents[seatKey(round, currentSeat)];
+    const pinnedAgentId = pinAgentId(pinnedEntry);
+    if (pinnedEntry && !pinnedAgentId) sweepUnreadable = true;
+    if (pinnedAgentId) candidateIds.add(pinnedAgentId);
+
+    if (candidateIds.size === 0) {
+      if (sweep && sweep.status === "none" && !sweepUnreadable) {
+        seats[currentSeat] = { status: "none" };
+      } else {
+        seats[currentSeat] = { status: "failure", detail: "unreadable" };
+        failed = true;
+      }
+      continue;
+    }
+
+    const stopped = [];
+    const notStopped = [];
+    for (const agentId of candidateIds) {
+      try {
+        const res = await runPaseo(["archive", agentId, "--force", "--json"], { timeoutMs: LAUNCH_TIMEOUT_MS });
+        if (archiveSucceeded(res)) stopped.push(agentId);
+        else notStopped.push(agentId);
+      } catch {
+        notStopped.push(agentId);
+      }
+    }
+
+    if (notStopped.length > 0 || sweepUnreadable) {
+      failed = true;
+      seats[currentSeat] = {
+        status: "failure",
+        ...(sweepUnreadable ? { detail: "unreadable" } : {}),
+        ...(stopped.length === 1 ? { stoppedAgentId: stopped[0] } : stopped.length > 1 ? { stoppedAgentIds: stopped } : {}),
+        failedAgentIds: notStopped.filter(Boolean),
+      };
+    } else if (stopped.length === 1) {
+      seats[currentSeat] = { status: "stopped", agentId: stopped[0] };
+    } else {
+      seats[currentSeat] = { status: "stopped", agentIds: stopped };
+    }
+  }
+
+  return { result: failed ? "failure" : "success", judgement: Number(judgement), round: Number(round), seats };
 }
 
 // Disclosure runs last, after the terminal outcome file exists. Until then the Arbiter must stay
@@ -410,6 +815,7 @@ function parseArgs(argv) {
     else if (a === "--submissions") o.mode = "submissions";
     else if (a === "--liveness") o.mode = "liveness";
     else if (a === "--archive") o.mode = "archive";
+    else if (a === "--stop-round") o.mode = "stop-round";
     else if (a === "--disclose-seats") o.mode = "disclose";
     else fail("bad_argument", `Unknown argument: ${a}`);
   }
@@ -430,7 +836,7 @@ async function main() {
   if (o.seat && !SEATS.includes(o.seat)) fail("bad_argument", `--seat must be one of ${SEATS.join(", ")}`);
 
   const mode = o.mode || "spawn";
-  if ((mode === "spawn" || mode === "submissions" || mode === "liveness") && !o.round) {
+  if ((mode === "spawn" || mode === "submissions" || mode === "liveness" || mode === "stop-round") && !o.round) {
     fail("bad_argument", "--round N is required for this mode.");
   }
 
@@ -439,6 +845,7 @@ async function main() {
   else if (mode === "submissions") out = modeSubmissions(o);
   else if (mode === "liveness") out = await modeLiveness(o);
   else if (mode === "archive") out = await modeArchive(o);
+  else if (mode === "stop-round") out = await modeStopRound(o);
   else out = modeDisclose(o);
 
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");

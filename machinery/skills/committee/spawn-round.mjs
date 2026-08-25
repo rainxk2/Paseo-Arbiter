@@ -38,7 +38,7 @@ const T = await import(pathToFileURL(LIB).href);
 const {
   resolvePaseo, runPaseo, assertShellSafe, isPathShellSafe,
   lastJsonObject, readAgentState, inspectAgent, awaitCompletion, parseDuration, staggerSameProvider,
-  findAgentByLabels,
+  SPAWN_STAGGER_MS, findAgentByLabels,
 } = T;
 
 const SEATS = ["c1", "c2"];
@@ -222,14 +222,17 @@ function memberPrompt(dir, round, seat) {
 }
 
 const LAUNCH_TIMEOUT_MS = 60000;
-const RESERVATION_TTL_MS = LAUNCH_TIMEOUT_MS + 15000;
+const RESERVATION_SLACK_MS = 15000;
+const RESERVATION_TTL_MS =
+  LAUNCH_TIMEOUT_MS + (Number.isFinite(SPAWN_STAGGER_MS) ? Math.max(0, SPAWN_STAGGER_MS) : 0) + RESERVATION_SLACK_MS;
 
 function seatKey(round, seat) {
   return `${round}:${seat}`;
 }
 
-function seatLabels(jid, round, seat) {
-  return [`judgement=${jid}`, `round=${round}`, `seat=${seat}`];
+function seatLabels(dir, jid, round, seat) {
+  const repo = path.basename(path.dirname(path.resolve(dir))) || "unknown";
+  return [`repo=${repo}`, `judgement=${jid}`, `round=${round}`, `seat=${seat}`];
 }
 
 function agentIdOf(agent) {
@@ -269,7 +272,7 @@ async function inspectedAgentStatus(agentId) {
 
 function reserveLaunch({ dir, judgement, round, seat, pin }) {
   const nonce = `${Date.now().toString(36)}-${process.pid}-${randomUUID()}`;
-  const labels = [...seatLabels(jidOf(judgement), round, seat), `nonce=${nonce}`];
+  const labels = [...seatLabels(dir, jidOf(judgement), round, seat), `nonce=${nonce}`];
   pin.reservations ||= {};
   pin.reservations[seatKey(round, seat)] = {
     nonce,
@@ -295,6 +298,37 @@ async function recordAgent({ dir, judgement, round, seat, pin, agentId }) {
   pin.reservations = current.reservations;
 }
 
+async function releaseReservation({ dir, judgement, round, seat, pin, nonce }) {
+  const key = seatKey(round, seat);
+  const current = await withPinLock(dir, judgement, async () => {
+    const latest = loadOrCreatePin(dir, judgement);
+    const reservation = latest.reservations && latest.reservations[key];
+    if (reservation && typeof reservation === "object" && (!nonce || reservation.nonce === nonce)) {
+      delete latest.reservations[key];
+      savePin(dir, judgement, latest);
+    }
+    return latest;
+  });
+  if (!current) throw new Error("pin lock unavailable");
+  pin.agents = current.agents;
+  pin.reservations = current.reservations;
+}
+
+async function restampReservation({ dir, judgement, round, seat, pin, nonce }) {
+  const key = seatKey(round, seat);
+  const current = await withPinLock(dir, judgement, async () => {
+    const latest = loadOrCreatePin(dir, judgement);
+    const reservation = latest.reservations && latest.reservations[key];
+    if (!reservation || typeof reservation !== "object" || reservation.nonce !== nonce) return null;
+    reservation.createdAt = Date.now();
+    savePin(dir, judgement, latest);
+    return latest;
+  });
+  if (!current) throw new Error("launch reservation missing or pin lock unavailable");
+  pin.agents = current.agents;
+  pin.reservations = current.reservations;
+}
+
 async function guardSeat({ dir, judgement, round, seat, pin }) {
   const key = seatKey(round, seat);
   const priorId = pinAgentId(pin.agents[key]);
@@ -311,7 +345,7 @@ async function guardSeat({ dir, judgement, round, seat, pin }) {
 
   let sweep;
   try {
-    sweep = await findAgentByLabels(seatLabels(jidOf(judgement), round, seat));
+    sweep = await findAgentByLabels(seatLabels(dir, jidOf(judgement), round, seat));
   } catch {
     sweep = { status: "error" };
   }
@@ -320,9 +354,28 @@ async function guardSeat({ dir, judgement, round, seat, pin }) {
     return priorDecision || { status: "alreadyRunning", detail: "unreadable" };
   }
   if (sweep.status === "ambiguous") {
-    return { status: "alreadyRunning", detail: "ambiguous" };
+    if (!Array.isArray(sweep.agents) || sweep.agents.length === 0) {
+      return { status: "alreadyRunning", detail: "ambiguous" };
+    }
+    const live = [];
+    for (const candidate of sweep.agents) {
+      const candidateId = agentIdOf(candidate);
+      let candidateStatus = agentStatusOf(candidate);
+      if (candidateId && !candidateStatus) candidateStatus = (await inspectedAgentStatus(candidateId)).status;
+      if (!candidateStatus || isLiveAgentStatus(candidateStatus)) {
+        live.push({ agentId: candidateId, detail: candidateStatus || "unreadable" });
+      }
+    }
+    if (live.length > 1) return { status: "alreadyRunning", detail: "ambiguous" };
+    if (live.length === 1) {
+      return {
+        status: "alreadyRunning",
+        ...(live[0].agentId ? { agentId: live[0].agentId } : {}),
+        detail: live[0].detail,
+      };
+    }
   }
-  if (sweep.status !== "none" && sweep.status !== "found") {
+  if (sweep.status !== "none" && sweep.status !== "found" && sweep.status !== "ambiguous") {
     return priorDecision || { status: "alreadyRunning", detail: "unreadable" };
   }
   if (sweep.status === "found") {
@@ -350,14 +403,38 @@ async function guardSeat({ dir, judgement, round, seat, pin }) {
 
     let recovery;
     try {
-      recovery = await findAgentByLabels(Array.isArray(reservation.labels) ? reservation.labels : []);
+      recovery = await findAgentByLabels([
+        ...seatLabels(dir, jidOf(judgement), round, seat),
+        `nonce=${reservation.nonce}`,
+      ]);
     } catch {
       recovery = { status: "error" };
     }
     if (!recovery || recovery.status === "error") {
       return { status: "alreadyRunning", detail: "unreadable" };
     }
-    if (recovery.status === "ambiguous") return { status: "alreadyRunning", detail: "ambiguous" };
+    if (recovery.status === "ambiguous") {
+      if (!Array.isArray(recovery.agents) || recovery.agents.length === 0) {
+        return { status: "alreadyRunning", detail: "ambiguous" };
+      }
+      const live = [];
+      for (const candidate of recovery.agents) {
+        const candidateId = agentIdOf(candidate);
+        let candidateStatus = agentStatusOf(candidate);
+        if (candidateId && !candidateStatus) candidateStatus = (await inspectedAgentStatus(candidateId)).status;
+        if (!candidateStatus || isLiveAgentStatus(candidateStatus)) {
+          live.push({ agentId: candidateId, detail: candidateStatus || "unreadable" });
+        }
+      }
+      if (live.length > 1) return { status: "alreadyRunning", detail: "ambiguous" };
+      if (live.length === 1) {
+        return {
+          status: "alreadyRunning",
+          ...(live[0].agentId ? { agentId: live[0].agentId } : {}),
+          detail: live[0].detail,
+        };
+      }
+    }
     if (recovery.status === "found") {
       const recoveryId = agentIdOf(recovery.agent);
       if (!recoveryId) return { status: "alreadyRunning", detail: "unreadable" };
@@ -379,13 +456,22 @@ function launchTimedOut(res) {
   return !!res && (res.timedOut === true || res.reason === "launch_timeout");
 }
 
+function archiveSucceeded(res) {
+  if (!res || launchTimedOut(res)) return false;
+  if (res.code === 0) return true;
+  return [res.reason, res.out, res.err].some((value) =>
+    typeof value === "string" && /\bAGENT_ALREADY_ARCHIVED\b/i.test(value),
+  );
+}
+
 async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout, nonce, labels }) {
   const cfg = pin.seats[seat];
   if (!memberSkillInstalled(cfg.provider)) {
+    await releaseReservation({ dir, judgement, round, seat, pin, nonce });
     return { seat, status: "member_skill_missing" };
   }
   const jid = `j${String(judgement).padStart(3, "0")}`;
-  const launchLabels = labels || [...seatLabels(jid, round, seat), `nonce=${nonce}`];
+  const launchLabels = labels || [...seatLabels(dir, jid, round, seat), `nonce=${nonce}`];
   const args = ["run", "--provider", cfg.provider];
   if (cfg.model) args.push("--model", cfg.model);
   if (cfg.thinking) args.push("--thinking", cfg.thinking);
@@ -402,6 +488,7 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
   if (!safe.ok) {
     // Loud and diagnosable. Delivering this silently would present as an ordinary no_evidence or
     // timeout, which points nowhere near the cause.
+    await releaseReservation({ dir, judgement, round, seat, pin, nonce });
     return { seat, status: safe.reason, detail: safe.detail };
   }
 
@@ -411,7 +498,8 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
   // The role deadline starts after the courtesy stagger, so waiting for another seat does not bill
   // against the member's working time.
   const deadlineMs = Date.now() + parseDuration(timeout);
-  const res = await runPaseo(args, { timeoutMs: 60000 });
+  await restampReservation({ dir, judgement, round, seat, pin, nonce });
+  const res = await runPaseo(args, { timeoutMs: LAUNCH_TIMEOUT_MS });
   const parsed = lastJsonObject(res.out);
   let agentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
   if (launchTimedOut(res)) {
@@ -586,7 +674,7 @@ async function modeArchive({ dir, judgement, round, seat }) {
     }
     try {
       const res = await runPaseo(["archive", agentId, "--force", "--json"], { timeoutMs: LAUNCH_TIMEOUT_MS });
-      const ok = !!res && res.code === 0 && !launchTimedOut(res);
+      const ok = archiveSucceeded(res);
       seats[key] = { status: ok ? "archived" : "failure" };
       if (!ok) failed = true;
     } catch {
@@ -600,61 +688,70 @@ async function modeArchive({ dir, judgement, round, seat }) {
 // `archive --force` is Paseo's force-stop operation: it interrupts a running agent and then removes
 // it from the active list. This mode finds the round by labels first, so it also catches an agent a
 // timed-out launcher never managed to put into the pin.
-async function modeStopRound({ judgement, round, seat }) {
+async function modeStopRound({ dir, judgement, round, seat }) {
   const wanted = seat ? [seat] : SEATS;
   const seats = {};
   let failed = false;
+  const pin = existsSync(pinPath(dir, judgement)) ? loadOrCreatePin(dir, judgement) : { agents: {} };
 
   for (const currentSeat of wanted) {
     let sweep;
     try {
-      sweep = await findAgentByLabels(seatLabels(jidOf(judgement), round, currentSeat));
+      sweep = await findAgentByLabels(seatLabels(dir, jidOf(judgement), round, currentSeat));
     } catch {
       sweep = { status: "error" };
     }
 
-    if (!sweep || sweep.status === "error") {
-      seats[currentSeat] = { status: "failure", detail: "unreadable" };
-      failed = true;
-      continue;
-    }
-    if (sweep.status === "none") {
-      seats[currentSeat] = { status: "none" };
-      continue;
+    let sweepUnreadable = !sweep || sweep.status === "error";
+    const labelCandidates = [];
+    if (sweep && sweep.status === "found") {
+      if (sweep.agent) labelCandidates.push(sweep.agent);
+      else sweepUnreadable = true;
+    } else if (sweep && sweep.status === "ambiguous") {
+      if (Array.isArray(sweep.agents) && sweep.agents.length > 0) labelCandidates.push(...sweep.agents);
+      else sweepUnreadable = true;
+    } else if (sweep && sweep.status !== "none") {
+      sweepUnreadable = true;
     }
 
-    const candidates = sweep.status === "found"
-      ? [sweep.agent]
-      : sweep.status === "ambiguous" && Array.isArray(sweep.agents)
-        ? sweep.agents
-        : [];
-    if (candidates.length === 0) {
-      seats[currentSeat] = { status: "failure", detail: "unreadable" };
-      failed = true;
+    const candidateIds = new Set();
+    for (const candidate of labelCandidates) {
+      const agentId = agentIdOf(candidate);
+      if (agentId) candidateIds.add(agentId);
+      else sweepUnreadable = true;
+    }
+    const pinnedEntry = pin.agents && pin.agents[seatKey(round, currentSeat)];
+    const pinnedAgentId = pinAgentId(pinnedEntry);
+    if (pinnedEntry && !pinnedAgentId) sweepUnreadable = true;
+    if (pinnedAgentId) candidateIds.add(pinnedAgentId);
+
+    if (candidateIds.size === 0) {
+      if (sweep && sweep.status === "none" && !sweepUnreadable) {
+        seats[currentSeat] = { status: "none" };
+      } else {
+        seats[currentSeat] = { status: "failure", detail: "unreadable" };
+        failed = true;
+      }
       continue;
     }
 
     const stopped = [];
     const notStopped = [];
-    for (const candidate of candidates) {
-      const agentId = agentIdOf(candidate);
-      if (!agentId) {
-        notStopped.push(null);
-        continue;
-      }
+    for (const agentId of candidateIds) {
       try {
         const res = await runPaseo(["archive", agentId, "--force", "--json"], { timeoutMs: LAUNCH_TIMEOUT_MS });
-        if (res && res.code === 0 && !launchTimedOut(res)) stopped.push(agentId);
+        if (archiveSucceeded(res)) stopped.push(agentId);
         else notStopped.push(agentId);
       } catch {
         notStopped.push(agentId);
       }
     }
 
-    if (notStopped.length > 0) {
+    if (notStopped.length > 0 || sweepUnreadable) {
       failed = true;
       seats[currentSeat] = {
         status: "failure",
+        ...(sweepUnreadable ? { detail: "unreadable" } : {}),
         ...(stopped.length === 1 ? { stoppedAgentId: stopped[0] } : stopped.length > 1 ? { stoppedAgentIds: stopped } : {}),
         failedAgentIds: notStopped.filter(Boolean),
       };

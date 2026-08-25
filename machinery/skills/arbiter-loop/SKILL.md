@@ -114,8 +114,11 @@ node LOOP --detach --from-judgement <absolute-dir> --problem <file> --repo <path
 `~/.codex/skills/`.
 
 `--detach` is the lifetime boundary for the driver process. Route A uses it only after its session
-judgement has been finalized; Route B uses it for its driver-owned chain. It validates the arguments,
-re-launches this script as a process of its own, and returns immediately:
+judgement has been finalized. Route B's plugin spawns the driver as its own already-detached child
+process (never passing `--detach`), so the validate-then-relaunch and env-scrub behavior is specific
+to the CLI's own `--detach` flag and does not run on that path; a Route-B startup failure surfaces
+only in the chain log. The CLI's `--detach` validates the arguments, re-launches this script as a
+process of its own, and returns immediately:
 
 ```json
 { "result": "detached", "pid": 31084, "log": "<problem file>.log" }
@@ -123,6 +126,9 @@ re-launches this script as a process of its own, and returns immediately:
 
 Report the log path to whoever started the chain. A detached process has nowhere else to say that it
 failed, and the chain log inside the judgement directory only exists once the chain gets that far.
+For a direct CLI launch, omit `--detach` only when something else already owns the process for its
+whole life -- a test harness, or a wrapper that intends to block. Route B's plugin launch is already
+detached by its own child-process boundary.
 
 The problem file is prose: what is wrong, what you want, what you already know. It becomes the
 arbiter's input for D1. Write it as if for a colleague who has not seen the code.
@@ -172,6 +178,11 @@ For a driver-run committee stage, readiness requires the terminal and marker tog
 has failed after leaving its terminal, the driver re-polls for the marker for a bounded 30-second
 grace, polling about once per second. If the marker still does not arrive, it discards the terminal,
 names that terminal in the chain log, and fails the chain with the readiness reason.
+
+The driver-side marker mechanism is the driver's own Arbiter stage prompt in `loop-run.mjs`: it
+instructs marker-writing with the intent nonce when present, otherwise a fresh non-empty nonce. This
+applies to every driver-run committee stage, including Route B's first judgement and reopened
+judgements, which do not have an intent file.
 
 ## Detached environment and entry safety
 

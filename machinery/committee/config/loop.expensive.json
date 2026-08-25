@@ -1,0 +1,14 @@
+{
+  "arbiter": {
+    "provider": "claude",
+    "model": "claude-opus-5",
+    "thinking": "high",
+    "mode": "acceptEdits"
+  },
+  "orchestrator": {
+    "provider": "claude",
+    "model": "claude-opus-5",
+    "thinking": "high",
+    "mode": "acceptEdits"
+  }
+}

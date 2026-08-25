@@ -1,0 +1,276 @@
+// Unit tests for the pure logic inside the three runners — the parts that decide what a worker is
+// told and how its result is read, without spawning anything.
+//
+// These functions are not exported (the runners are CLI entry points), so each is lifted out of the
+// source by name and evaluated. That is deliberate: it tests the shipped text rather than a copy,
+// so a change to the runner is a change to what is tested here.
+
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import path from "node:path";
+import os from "node:os";
+
+const SKILLS = path.join(os.homedir(), ".claude", "skills");
+const src = (p) => readFileSync(path.join(SKILLS, p), "utf8");
+
+let failures = 0;
+let checks = 0;
+function check(ok, label, detail = "") {
+  checks++;
+  if (!ok) failures++;
+  console.log(`${ok ? "OK  " : "FAIL"}  ${label}${detail ? `  — ${detail}` : ""}`);
+}
+const eq = (got, want, label) =>
+  check(got === want, label, got === want ? "" : `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+const section = (s) => console.log(`\n— ${s}`);
+
+// Lifts one function out of a source file by walking its braces.
+//
+// The body's opening brace is found after the parameter list closes, not as the first `{` in the
+// declaration: a destructured parameter — `function f({ a, b })` — opens a brace of its own, and
+// walking from there ends the function at the parameter list.
+function lift(text, name) {
+  const start = text.search(new RegExp(`(async\\s+)?function ${name}\\s*\\(`));
+  if (start < 0) throw new Error(`not found: ${name}`);
+
+  let i = text.indexOf("(", start);
+  let parens = 0;
+  for (; i < text.length; i++) {
+    if (text[i] === "(") parens++;
+    else if (text[i] === ")" && --parens === 0) break;
+  }
+  const open = text.indexOf("{", i);
+  if (open < 0) throw new Error(`no body: ${name}`);
+
+  let depth = 0;
+  for (let j = open; j < text.length; j++) {
+    if (text[j] === "{") depth++;
+    else if (text[j] === "}" && --depth === 0) return text.slice(start, j + 1);
+  }
+  throw new Error(`unbalanced: ${name}`);
+}
+
+// ---------------------------------------------------------------- committee: member prompt
+
+section("committee — the member prompt is the contract with a seat");
+{
+  const s = src("committee/spawn-round.mjs");
+  const memberPrompt = new Function(`${lift(s, "memberPrompt")}; return memberPrompt;`)();
+  const p1 = memberPrompt("D:\\j\\judgement-001", 2, "c1");
+  const p2 = memberPrompt("D:\\j\\judgement-001", 2, "c2");
+
+  check(!/[\r\n]/.test(p1), "single line — a newline would terminate the command line");
+  check(p1.includes("committee-member skill"), "names the installed skill rather than pasting a protocol");
+  check(p1.includes("round-2/c1/evidence2-c1.md"), "names the seat's exact output path");
+  check(p1.includes("round-2/document-2.md"), "names the round document to read");
+  check(/analysis only/i.test(p1), "states the analysis-only rule");
+  check(/Do not read the committee skill/i.test(p1), "keeps the Arbiter's guide away from the member");
+
+  // The one invariant everything else serves: both seats get the same bytes but their own id.
+  eq(p1.split("c1").join("SEAT"), p2.split("c2").join("SEAT"), "both seats receive byte-identical input apart from the seat id");
+  check(!/claude|codex|sonnet|luna|gpt|opus/i.test(p1), "carries no provider or model — blinding holds");
+}
+
+// ---------------------------------------------------------------- committee: submission state
+
+section("committee — a seat counts as submitted only when its evidence is sealed");
+{
+  const s = src("committee/spawn-round.mjs");
+  const body = `${lift(s, "evidencePath")}; ${lift(s, "submissionState")}; return { evidencePath, submissionState };`;
+  const { submissionState } = new Function("existsSync", "readFileSync", "path", "STUB_MARKER", body)(
+    existsSync,
+    readFileSync,
+    path,
+    "<!-- committee-member evidence stub",
+  );
+
+  const dir = path.join(os.tmpdir(), "runner-test-committee");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(path.join(dir, "round-1", "c1"), { recursive: true });
+  const f = path.join(dir, "round-1", "c1", "evidence1-c1.md");
+
+  eq(submissionState(dir, 1, "c1"), "missing", "no file");
+  writeFileSync(f, "<!-- committee-member evidence stub: replace before completion -->");
+  eq(submissionState(dir, 1, "c1"), "stub", "the stub is not evidence");
+  writeFileSync(f, "# Evidence\n\nReal analysis.\n");
+  eq(submissionState(dir, 1, "c1"), "stub", "evidence without its sentinel is not sealed");
+  writeFileSync(`${f}.done`, "");
+  eq(submissionState(dir, 1, "c1"), "submitted", "evidence plus sentinel is submitted");
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- orchestration: role prompt
+
+section("orchestration — each role is told where its work is");
+{
+  const s = src("orchestration/run-role.mjs");
+  const rolePrompt = new Function(`${lift(s, "rolePrompt")}; return rolePrompt;`)();
+  const base = { dir: "D:\\run-001", brief: "D:\\run-001\\b.md", out: "D:\\run-001\\o.md", task: "t001" };
+
+  const impl = rolePrompt({ ...base, role: "implementer" });
+  check(/your own git worktree/i.test(impl), "the implementer is pinned to its worktree");
+  check(/absolute path into another checkout/i.test(impl), "and warned off absolute paths into another checkout");
+  check(!/C:\\\\Users.*repo/i.test(impl), "no repository path is named, which is what defeated isolation once");
+
+  // The bug this guards: a reviewer told nothing reviews the main checkout, finds no diff, and
+  // rejects a correct change.
+  const revNo = rolePrompt({ ...base, role: "reviewer" });
+  const revYes = rolePrompt({ ...base, role: "reviewer", worktree: "C:\\wt\\lively-otter" });
+  check(!/worktree at/.test(revNo), "with no recorded worktree the sentence is omitted, not left blank");
+  check(revYes.includes("C:\\wt\\lively-otter"), "with one, the reviewer is told exactly where to look");
+  check(/not in the repository's main checkout/i.test(revYes), "and told where not to look");
+
+  for (const role of ["finder", "implementer", "reviewer"]) {
+    const p = rolePrompt({ ...base, role });
+    check(!/[\r\n]/.test(p), `${role}: single line`);
+    check(p.includes(base.out) && p.includes(base.brief), `${role}: names both its brief and its output path`);
+    check(/\.done sentinel/.test(p), `${role}: told to seal its output`);
+  }
+  check(/read-only work/i.test(rolePrompt({ ...base, role: "finder" })), "the finder is told its work is read-only");
+
+  // The bug this guards, found on a verification run: the finder's cwd is the run directory, which
+  // holds no source. Told nothing else it reported every requested file as absent — including one
+  // that existed — and named the missing checkout as the reason. `--repo` was parsed and safety-
+  // checked, then dropped before the prompt. Same shape as the reviewer's worktree bug above.
+  const findNo = rolePrompt({ ...base, role: "finder" });
+  const findYes = rolePrompt({ ...base, role: "finder", repo: "C:\\src\\orchcheck" });
+  check(!/repository to examine/.test(findNo), "with no repo the sentence is omitted, not left blank");
+  check(findYes.includes("C:\\src\\orchcheck"), "with one, the finder is told where the repository is");
+  check(/no source/i.test(findYes), "and told its own directory does not hold the code");
+
+  // Naming a checkout to the implementer is what defeated worktree isolation, so the repo argument
+  // must not leak into that prompt even when it is supplied.
+  const implRepo = rolePrompt({ ...base, role: "implementer", repo: "C:\\src\\orchcheck" });
+  check(!implRepo.includes("C:\\src\\orchcheck"), "the implementer is still never told a repository path");
+
+  // The orchestrator merges a branch and never edits a file, so work left uncommitted in the
+  // worktree is work the merge cannot take: the branch still points at the commit it started from.
+  // Observed on a verification run — a correct, tested change sat unstaged and the branch was
+  // unmoved. Neither the skill nor the prompt had ever asked for a commit.
+  check(/commit your change/i.test(impl), "the implementer is told to commit before finishing");
+  check(!/commit your change/i.test(rolePrompt({ ...base, role: "reviewer" })), "read-only roles are not");
+}
+
+// ---------------------------------------------------------------- orchestration: output paths
+
+section("orchestration — output paths, including the two distinct reviews");
+{
+  const s = src("orchestration/run-role.mjs");
+  // `outputPath` reads its sibling `attemptSuffix`, so both are lifted — a function pulled out
+  // without what it calls fails as a missing reference rather than as a wrong answer.
+  const outputPath = new Function(
+    "path",
+    `${lift(s, "attemptSuffix")}; ${lift(s, "outputPath")}; return outputPath;`,
+  )(path);
+  const d = "D:\\run";
+  eq(outputPath(d, "finder", "f001", false), path.join(d, "findings", "f001.md"), "finder");
+  eq(outputPath(d, "implementer", "t001", false), path.join(d, "tasks", "t001", "result.md"), "implementer");
+  eq(outputPath(d, "reviewer", "t001", false), path.join(d, "tasks", "t001", "review-1.md"), "reviewer");
+  eq(outputPath(d, "reviewer", "t001", true), path.join(d, "tasks", "t001", "review-2.md"), "independent reviewer");
+
+  // The rework loop turns only if each attempt writes its own file. Attempt 1 keeps the plain name
+  // so nothing already on disk moves; later attempts are suffixed.
+  eq(outputPath(d, "implementer", "t001", false, 1), path.join(d, "tasks", "t001", "result.md"), "attempt 1 is unsuffixed");
+  eq(outputPath(d, "implementer", "t001", false, 2), path.join(d, "tasks", "t001", "result-a2.md"), "a rework writes its own result");
+  eq(outputPath(d, "reviewer", "t001", false, 2), path.join(d, "tasks", "t001", "review-1-a2.md"), "and its own review");
+  eq(outputPath(d, "reviewer", "t001", true, 2), path.join(d, "tasks", "t001", "review-2-a2.md"), "and its own cross-review");
+  check(
+    outputPath(d, "implementer", "t001", false, 2) !== outputPath(d, "implementer", "t001", false, 1),
+    "a rework never overwrites the result under review — the guard that refuses a sealed output would block it forever",
+  );
+  check(
+    outputPath(d, "reviewer", "t001", false) !== outputPath(d, "reviewer", "t001", true),
+    "the cross-review cannot overwrite the review it is checking",
+  );
+}
+
+// ---------------------------------------------------------------- loop: outcome parsing
+
+section("loop — reading an orchestrator's outcome");
+{
+  const s = src("arbiter-loop/loop-run.mjs");
+  const head = s.slice(s.indexOf("const OUTCOME_STATUSES"), s.indexOf("function orchestratorPrompt"));
+  const orchestrationOutcome = new Function(
+    "existsSync",
+    "readFileSync",
+    "path",
+    `${head}; return orchestrationOutcome;`,
+  )(existsSync, readFileSync, path);
+
+  const dir = path.join(os.tmpdir(), "runner-test-loop");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const write = (t) => writeFileSync(path.join(dir, "outcome.md"), t);
+
+  eq(orchestrationOutcome(dir), null, "no outcome file means the stage is not finished");
+  write("# Outcome\n\nstatus: shipped\n");
+  eq(orchestrationOutcome(dir).status, "shipped", "the contract form");
+  // The form that actually shipped work and was recorded as a stopped chain.
+  write("# Outcome — Run 001\n\n## Status: `shipped`\n\nMerged.\n");
+  eq(orchestrationOutcome(dir).status, "shipped", "a markdown heading with backticks still reads as shipped");
+  write("# Outcome\n\n**status:** escalated\n");
+  eq(orchestrationOutcome(dir).status, "escalated", "bold");
+  write("# Outcome\n\nstatus: failed-procedural\n");
+  eq(orchestrationOutcome(dir).status, "failed-procedural", "a hyphenated status");
+  write("# Outcome\n\nThe run was stopped by a human.\n");
+  eq(orchestrationOutcome(dir).status, "stopped", "a single status word in prose is enough");
+  write("# Outcome\n\nnot shipped; escalated instead\n");
+  eq(orchestrationOutcome(dir).status, "unknown", "two candidates is ambiguous, and ambiguity is not a guess");
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- loop: escalation question
+
+section("loop — the escalated question and the repeat brake");
+{
+  const s = src("arbiter-loop/loop-run.mjs");
+  const stopwords = s.slice(s.indexOf("const QUESTION_STOPWORDS"), s.indexOf("]);", s.indexOf("const QUESTION_STOPWORDS")) + 3);
+  const body = [
+    stopwords,
+    lift(s, "escalationQuestion"),
+    lift(s, "stem"),
+    lift(s, "questionWords"),
+    lift(s, "alreadyAsked"),
+    "return { escalationQuestion, alreadyAsked };",
+  ].join("\n");
+  const { escalationQuestion, alreadyAsked } = new Function(
+    "existsSync",
+    "readdirSync",
+    "readFileSync",
+    "path",
+    body,
+  )(existsSync, (await import("node:fs")).readdirSync, readFileSync, path);
+
+  const dir = path.join(os.tmpdir(), "runner-test-esc");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+
+  eq(escalationQuestion(dir), null, "no escalation file means no question");
+  writeFileSync(
+    path.join(dir, "escalation-001.md"),
+    "# Escalation\n\n## What stopped it\n\nblah\n\n## Question\n\nShould the cache expire on a timer or on write?\n",
+  );
+  const q = escalationQuestion(dir);
+  check(!!q && /cache expire/.test(q), "the Question section is extracted, not the whole file", q);
+  check(!!q && !/What stopped it/.test(q), "  and the surrounding narrative is left out");
+
+  // Later escalations supersede earlier ones.
+  writeFileSync(path.join(dir, "escalation-002.md"), "# Escalation\n\n## Question\n\nShould retries be capped?\n");
+  check(/retries be capped/.test(escalationQuestion(dir)), "the latest escalation is the one read");
+
+  eq(alreadyAsked("Should retries be capped?", []), false, "a first question is not a repeat");
+  eq(alreadyAsked("Should retries be capped?", ["Should retries be capped?"]), true, "an identical question is");
+  eq(
+    alreadyAsked("Is capping the retry count the right call here?", ["Should retries be capped?"]),
+    true,
+    "and so is the same question reworded",
+  );
+  eq(
+    alreadyAsked("Should the log level default to debug?", ["Should retries be capped?"]),
+    false,
+    "an unrelated question is not",
+  );
+  rmSync(dir, { recursive: true, force: true });
+}
+
+console.log(`\n${failures === 0 ? `all ${checks} runner checks passed` : `${failures} of ${checks} check(s) failed`}`);
+process.exit(failures === 0 ? 0 : 1);

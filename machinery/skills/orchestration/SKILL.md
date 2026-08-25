@@ -1,0 +1,373 @@
+---
+name: orchestration
+description: >-
+  Implement a decided plan with a finder, an implementer, and a reviewer, cross-verify the review,
+  and escalate back to the committee when the work turns out to need a new judgement.
+user-invocable: true
+---
+
+# Orchestration
+
+**Status.** Six runs have shipped merged code. Run 001 took a real task from finder through
+implementer, reviewer, independent cross-review, and merge, with worktree isolation holding and the
+orchestrator editing nothing. Run 002 exercised a real merge conflict: aborted, diagnosed read-only,
+resolved by a fresh implementer in its own worktree, re-merged clean. The four after those ran
+**unattended under the loop driver** — problem file to merged commit with nobody in the middle.
+
+Still not exercised, in a live run: escalation, the implementer blocker file, and two reviews
+disagreeing. Treat claims about those as design. Escalation being rare is the system working rather
+than a gap — the committee has settled every question put to it — but it does mean the path below
+is verified deterministically and not in production.
+
+Run `/orchestration <verdict-file or task>`. The committee decides *what* is right; orchestration
+makes it real. Where the committee is analysis-only, orchestration writes code — so every rule here
+is about keeping that writing bounded, reviewed, and reversible.
+
+## Roles
+
+| Role             | Lifetime      | Writes                        | Reads                         |
+| ---------------- | ------------- | ----------------------------- | ----------------------------- |
+| **Orchestrator** | the whole run | plan, decisions, outcome      | everything                    |
+| **Finder**       | one query     | one findings file             | the repository, read-only     |
+| **Implementer**  | one task      | code in its worktree, result  | repo, findings, task brief    |
+| **Reviewer**     | one review    | one review file               | the diff, the brief, findings |
+
+The Orchestrator is the session where `/orchestration` is invoked. It never writes code itself and
+never reviews its own implementer's work alone — that is what the reviewer and the cross-check are
+for.
+
+Roles are spawned fresh per unit of work. A finder that answered one query does not answer the
+next; an implementer that finished a task does not take another. The reason is the same one the
+committee learned: a role that carries a conversation defends what it already did.
+
+## The graph
+
+```
+                    committee verdict
+                           │
+                           ▼
+                   ┌───────────────┐
+        ┌─────────▶│  Orchestrator │◀────────────┐
+        │          └───────┬───────┘             │
+        │                  │ 1. what exists?     │ 5. review result
+        │                  ▼                     │
+        │            ┌──────────┐                │
+        │       ┌───▶│  Finder  │────────┐       │
+        │       │    └──────────┘        │       │
+        │       │ 3. "find me X"         │ 2. findings
+        │       │                        ▼       │
+        │       │              ┌──────────────┐  │
+        │       └──────────────│ Implementer  │  │
+        │                      └──────┬───────┘  │
+        │                             │ 4. diff  │
+        │                             ▼          │
+        │                       ┌──────────┐     │
+        │                       │ Reviewer │─────┘
+        │                       └──────────┘
+        │
+        │  6. orchestrator cross-verifies the review
+        │     └─ defect confirmed → rework brief back to a fresh Implementer,
+        │        same worktree, same branch, then reviewed again
+        │  7. still blocked, or a real decision appears
+        ▼
+   new committee judgement
+```
+
+Three edges matter more than they look:
+
+- **Finder → Implementer directly.** Findings go to whoever needs them. An implementer that
+  discovers mid-task that it does not know where something lives asks the finder itself, without a
+  round trip through the orchestrator. The orchestrator sees the findings file afterwards; it is
+  not a gate.
+- **Reviewer → Orchestrator → cross-verify.** A review is a claim, not a fact. The orchestrator
+  does not accept it and move on; it checks the claim independently before acting on it. See below.
+- **Orchestrator → Implementer again.** A confirmed defect goes back as a rework brief and the fix
+  is reviewed like any other change. A task is finished when a review passes, not when an
+  implementer reports it is done.
+
+## Writing a task brief
+
+The brief is the orchestrator's real output. A role is fresh, reads nothing of the conversation
+that produced it, and knows only what the brief says.
+
+**Carry context, not procedure.** Say what is wrong, what should be true afterward, what you
+already ruled out. State the goal and the constraints and let the role plan; prescriptive
+step-by-step briefs measurably lower output quality on current models.
+
+**Name the files.** A role with specific paths goes straight to the code; a role with a vague brief
+searches the repository, and searching is what exhausts a context window. This binds sooner than it
+looks — a Codex role runs at 256k against Claude's 1M, and `roles.json` puts Codex on finder and
+implementer by default. **If you cannot name the files, that is a finder query, not a guess**: send
+the finder first and write the real brief from its findings file.
+
+**Include the definition of done.** Which tests must pass, what must not break, what the diff should
+not touch. A reviewer reads the brief too, and cannot judge "done" against a brief that never said.
+
+**Never tell a role to verify or double-check its own work.** Verification belongs to the reviewer
+and then to the orchestrator's cross-check — that separation is the whole point of the graph above.
+Current models already self-check without being asked, and the instruction buys over-verification
+rather than correctness.
+
+**Size a task by its diff, not by its difficulty.** The orchestrator cannot do anything itself, so
+the question is never whether to delegate, only how to cut the work. Split when two pieces are
+genuinely independent — start them both rather than serializing — and keep one task to one
+coherent change, because one task is one worktree, one review, and one merge.
+
+## Cross-verification: why the reviewer is not the last word
+
+A single reviewer reading a diff produced by one implementer shares too much with it: the same
+brief, the same framing, often the same model family. Accepting its verdict unchecked is the same
+autocorrelation problem the committee exists to break, moved downstream.
+
+So: **the reviewer reports to the orchestrator, and the orchestrator verifies the report before
+acting on it.** Verification is mechanical first, independent second.
+
+1. **Mechanical.** Every review claim must be checkable. A claim that a test fails is checked by
+   running the test. A claim that a file changed is checked by reading the diff. The orchestrator
+   runs those checks itself. A claim it cannot check mechanically is not yet a finding.
+2. **Independent.** For anything the mechanical check cannot settle — design judgement, "this is
+   the wrong abstraction", "this will not scale" — the orchestrator spawns a second reviewer from a
+   different provider, blind to the first review's text, given the same diff and brief. Two
+   independent reviews that agree is evidence; one review is an opinion.
+
+If the two reviews disagree on a point that matters, that point is a committee question, not an
+orchestration question. Escalate it rather than picking a side.
+
+## When a review finds a defect: rework, then review again
+
+A review that rejects is not the end of the task. It is one turn of a loop that runs until the work
+is clean or a brake fires:
+
+```
+implementer ──▶ reviewer ──▶ orchestrator (cross-verify)
+     ▲                                │
+     │         defect confirmed       │  no defect
+     └────────── rework brief ────────┤
+                                      ▼
+                                    merge
+```
+
+1. **Cross-verify the defect before acting on it.** A rejection is a claim like any other. Run what
+   the review says it ran. A defect that does not reproduce is not a defect, and sending an
+   implementer after it wastes a turn and teaches it to distrust the brief.
+2. **Write the rework brief from the diagnosis, not from the complaint.** The reviewer has already
+   located the code, shown the failure, and usually named the fix. That material *is* the brief.
+   Restate what must be true afterwards and what must not regress; do not re-derive the problem.
+3. **The rework implementer works in the same worktree, on the same branch.** Its commit stacks on
+   the one being fixed, so the branch stays the unit that gets merged. Call the runner with
+   `--repo <the path recorded in tasks/<task>/.worktree>` and **omit `--worktree`** — that flag
+   creates a *new* worktree, which would branch from main and silently discard the work under
+   review.
+4. **Review the rework.** A fix is a code change and earns the same review and cross-verification as
+   the change it fixes. Nothing merges on the strength of "the implementer says it is fixed."
+
+**The brake: three attempts at one defect, never a fourth.** The original implementation and two
+reworks are three tries at the same thing; if the reviewer still finds it, stop sending implementers.
+At that point the task is wrong, not the implementer — the brief is asking for something the code
+cannot do as specified, or two of its requirements conflict. That is a decision, so escalate it to
+the committee or record it and stop.
+
+Two reworks rather than one because the first often misreads the diagnosis and the second, given a
+sharper brief, lands it. A third adds a turn without adding information: by then the failure is
+telling you about the task.
+
+Rework turns are cheap and rejections are ordinary; a task that rejects once and passes on the
+second turn is the system working, not a failure worth reporting as one.
+
+## Escalating back to the committee
+
+**The orchestrator decides this alone.** There is no human gate on an escalation and none on the
+decision not to escalate. The run is meant to finish without anyone in the middle.
+
+Escalate only when the work has stopped being implementation and become a decision that changes
+what to build:
+
+- The implementer reports a blocker that is a design choice the verdict never settled.
+- Two independent reviews disagree on something that changes what to build.
+- The verdict being implemented rests on a premise the code contradicts.
+
+### Decide it yourself — do not escalate
+
+Most forks are not decisions in this sense. **Decide these and keep going**, recording the choice
+in `decisions.md`:
+
+- Technology and library choices the verdict left open.
+- How to decompose a function, where to put a file, what to name things.
+- Code style, error-handling shape, test structure.
+- Any difference whose answer does not change what the verdict asked for.
+
+Also do not escalate a missing fact — that is a finder query — or a flaky test — that is a check.
+
+### One escalation per question, per chain
+
+**The same question never goes to the committee twice.** Before escalating, read the chain's
+earlier escalations. If this question, or a materially identical one, has already been sent, do not
+send it again. Decide it yourself, record it in `decisions.md` with a note that it was a repeat, and
+proceed.
+
+A committee that has already answered a question will answer it the same way; asking again is the
+ping-pong that makes a loop infinite, and it is the round-count failure one scale up.
+
+### When the verdict is missing, unclear, or wrong
+
+Proceed anyway, on the orchestrator's own judgement, and record what it decided and why in
+`decisions.md`. A verdict that did not converge, that reads ambiguously, or that turns out not to
+fit the code is not a reason to stop the run. Stopping is for a machinery failure or a human.
+
+### Writing the escalation
+
+`escalation-NNN.md` names: what was being implemented, what stopped it, what the orchestrator
+already checked and ruled out, and **the single question the committee must answer**. Write the
+question so a later run can recognise it as already-asked.
+
+That file is the seed for the new judgement's D1 — it is not itself a D1, and the orchestrator does
+not write the committee's document.
+
+## Worktrees and merging
+
+**One worktree and one branch per task.** A worktree is a second working directory sharing the
+repository's `.git` with one branch checked out; two implementers working at once need two
+directories whose files cannot collide, so worktree granularity and branch granularity are the same
+decision. Per task, not per run.
+
+The orchestrator decides that division before dispatching anything: which tasks are independent
+enough to run in parallel, and which must be sequential because they touch the same files. Getting
+this wrong is expensive in a way review cannot catch — two implementers editing one file produce a
+conflict nobody asked for.
+
+**The orchestrator merges, after the review and its cross-verification pass.** This is one of the
+few actions it takes on the repository itself, and it is deliberate: the run is meant to complete
+without a human in the middle.
+
+### The orchestrator never edits a file
+
+This is absolute and it is what keeps merging safe. The orchestrator runs git operations — create
+worktree, merge, abort a merge, read a diff — and never changes a line of content. Not to fix a
+conflict, not to correct a typo, not to make a test pass, not "while I'm here".
+
+So when a merge fails:
+
+1. **Abort the merge.** Leave the target branch exactly as it was.
+2. **Diagnose it.** Which files conflict, which hunks, and what the two sides each intend. This is
+   reading, which the orchestrator may do freely.
+3. **Send it back to the implementer** as a new task whose brief *is* the diagnosis: the conflicting
+   files and hunks, what the other side changed and why, and what a correct resolution must
+   preserve. A fresh implementer resolves it in its worktree.
+4. **Re-review and re-merge.** A conflict resolution is a code change and gets the same review and
+   cross-verification as any other.
+
+The orchestrator diagnosing and the implementer resolving is not ceremony. An orchestrator that
+edits code becomes an unreviewed author, and its edits are the one class of change nothing in this
+system checks.
+
+## Run directory
+
+```text
+<Documents>/Orchestration/<repo-name>/run-001/
+  run.md                    append-only: plan, status, what happened
+  source-verdict.md         copy of the committee verdict that seeded this run
+  findings/
+    f001-<slug>.md          one finder query, one file
+  tasks/
+    t001/
+      brief.md              orchestrator's task for the implementer
+      result.md             implementer's report
+      blocker.md            optional: implementer stopped and why
+      review-1.md           reviewer
+      review-2.md           independent cross-review, only when needed
+  decisions.md              downstream choices the orchestrator made
+  escalation-001.md         optional: the question sent back to committee
+  outcome.md                exactly one terminal file
+```
+
+The run directory lives outside the worktree, for the same reason the judgement directory does:
+history survives the worktree, and the repository cleanliness check needs no exception.
+
+Number runs as max plus one and never reuse a number. Creating the run folder is the lock.
+
+## Terminal outcomes
+
+Exactly one `outcome.md`. Its **first line after the title must be exactly `status: <value>`** — a
+bare lowercase line, no heading, no bold, no backticks. Anything reading the run mechanically keys
+on that line; a live run wrote `## Status: \`shipped\`` instead and was recorded as `unknown`,
+turning a successful run into a stopped chain. Restate it prettily below if you like, never instead.
+
+The value is one of:
+
+| Status                | Meaning                                                                 |
+| --------------------- | ----------------------------------------------------------------------- |
+| `shipped`             | Implemented, reviewed, cross-verified, and **merged** by the orchestrator. Names the branch and the merge commit. |
+| `escalated`           | Stopped because the work turned out to need a decision the verdict never settled; names the escalation file. |
+| `failed-procedural`   | The machinery failed — a role could not start, a file was lost.         |
+| `stopped`             | A human ended the run.                                                  |
+
+A run is expected to reach `shipped` or `escalated` without anyone intervening. `stopped` exists for
+a human who chooses to step in, not for one the run waits on.
+
+`escalated` is a successful orchestration, not a failure. Finding out that a plan cannot be built
+as written is the loop working.
+
+## Running roles
+
+The orchestrator never runs the agent CLI itself. It calls the runner, which reads
+`~/.committee/roles.json`, resolves each role's provider and model, and returns only role-level
+answers:
+
+```text
+node RUNNER --dir RUNDIR --run 1 --role finder      --task f001 --brief findings/f001-auth.brief.md
+node RUNNER --dir RUNDIR --run 1 --role implementer --task t001 --brief tasks/t001/brief.md --worktree
+node RUNNER --dir RUNDIR --run 1 --role reviewer    --task t001 --brief tasks/t001/brief.md
+node RUNNER --dir RUNDIR --run 1 --role reviewer    --task t001 --brief tasks/t001/brief.md --independent
+
+# rework after a confirmed defect: the recorded worktree as --repo, no --worktree, next attempt
+node RUNNER --dir RUNDIR --run 1 --role implementer --task t001 --brief tasks/t001/rework-1.md \
+            --repo "$(cat RUNDIR/tasks/t001/.worktree)" --attempt 2
+node RUNNER --dir RUNDIR --run 1 --role reviewer    --task t001 --brief tasks/t001/rework-1.md --attempt 2
+```
+
+**`--attempt` is what lets the loop turn.** Outputs are keyed by it — attempt 1 writes `result.md`
+and `review-1.md`, attempt 2 writes `result-a2.md` and `review-1-a2.md`. Without it a rework aims at
+the sealed file it is meant to replace, and the runner refuses it as `alreadyComplete` — correctly,
+since relaunching a sealed result has destroyed work before. Every attempt therefore survives, which
+is also how the three-attempt brake stays checkable afterwards.
+
+`--worktree` and `--repo` are not interchangeable. `--repo` says *where the implementer works*;
+`--worktree` additionally asks Paseo for a **new** checkout branched from that repository. A rework
+passes the first and omits the second, because the branch it must build on already exists and a
+fresh worktree would start again from main.
+
+`RUNNER` is whichever of these exists:
+
+- `~/.claude/skills/orchestration/run-role.mjs`
+- `~/.codex/skills/orchestration/run-role.mjs`
+
+Unlike the committee, orchestration is **not blinded**. There is no decorrelation guarantee to
+protect here; knowing that the implementer is a particular model is useful for the orchestrator's
+judgement. The one exception is `--independent`: a cross-review must come from a different provider
+than the review it is checking, and the runner enforces that rather than the orchestrator choosing.
+
+## Rules carried over from the committee
+
+These were paid for in live failures. They apply unchanged.
+
+- **Completion is read from the filesystem, never from a launcher's report.** A role is finished
+  when its output file exists, is non-empty, is not the stub, and its `.done` sentinel exists.
+- **Never infer delivery or progress from screen text.**
+- **Before declaring a role dead, re-check its output file.** A launcher has reported failure for a
+  role whose work had already landed.
+- **Restart is one action followed by a fresh look, never a timer.**
+- **A role must be able to verify where its instructions came from** — the task names an installed
+  skill and points at a brief file; it never pastes a protocol.
+- **Roles that share a CLI home cannot boot in the same instant.** The runner staggers them.
+
+## What is not built yet
+
+- **Per-role write scope.** An implementer is confined to its worktree by its prompt and its cwd,
+  not by anything that would refuse a write outside them. A finder is read-only by instruction, not
+  by enforcement. What actually constrains a role today is the working directory, the review, and
+  the diff — which has held, but is a convention rather than a guarantee.
+- **Cost-tiered routing.** `roles.json` pins one model per role. Nothing picks a cheaper model for a
+  mechanical single-file task and an expensive one for a refactor; every task in a run costs the
+  same regardless of how hard it is.
+- **Reusing what the finder learned.** Findings are written per run and never read by the next one,
+  so the same area gets mapped from scratch every time.

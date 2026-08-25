@@ -1,0 +1,400 @@
+# The loop — committee, orchestration, and what joins them
+
+How a problem becomes a decision, a decision becomes code, and code that cannot be written becomes
+a new decision. Written 2026-08-22, after committee was ported to Paseo and proven through a real
+two-round judgement.
+
+## The shape
+
+```
+                              problem
+                                 │
+              ┌──────────────────▼──────────────────┐
+              │            COMMITTEE                │
+              │  D1 → R1 (blind) → R2 → R3          │
+              │  two members, one arbiter           │
+              └──────────────────┬──────────────────┘
+                                 │ one terminal file
+         ┌───────────────────────┼───────────────────────┐
+         │                       │                       │
+   verdict.md              verdict-handoff.md        error.md
+   converged               needs-evidence            stop
+   no-real-disagreement          │                       │
+   conditional                   │                       ▼
+         │                       │                    human
+         │                       │
+         │              ┌────────▼────────┐
+         │              │  run the check  │  ← stays inside the committee
+         │              └────────┬────────┘
+         │                       │ jNNN-check-result.md = new evidence
+         │                       └──────────► new judgement
+         ▼
+┌────────────────────────────────────────────┐
+│           ORCHESTRATION                    │
+│  orchestrator   — never edits a file       │
+│    ├─ finder ──────────┐                   │
+│    │      ▲            ▼                   │
+│    │      └──── implementer                │
+│    │                   │                   │
+│    │              reviewer                 │
+│    │                   │                   │
+│    ├── cross-verify ◄──┘                   │
+│    └── merge (orchestrator)                │
+└────────────────────┬───────────────────────┘
+                     │ one terminal file
+     ┌───────────────┼───────────────┬───────────────┐
+     │               │               │               │
+ shipped        escalated     failed-procedural   stopped
+ (merged)            │               │               │
+     │               │               ▼               ▼
+     ▼               │             human           human
+   done              │
+                     │  first time for this question ──► new judgement
+                     └─ already asked once ──► orchestrator decides, run continues
+```
+
+No arrow in this diagram waits for a human. `failed-procedural` and `stopped` reach one because the
+machinery broke or a person chose to step in — not because the loop paused for approval.
+
+## What each layer owns
+
+| | Committee | Orchestration |
+|---|---|---|
+| Question it answers | *What is right?* | *Is it built and does it hold?* |
+| Writes code | never | the implementer only, in a worktree |
+| Decorrelation | **the point** — blind members, seat blinding | not needed; identity is useful here |
+| Rounds | 3 maximum, enforced outside the arbiter | tasks, not rounds |
+| Terminal files | verdict / verdict-handoff / error | outcome.md |
+| Escalates to | nothing — it is the top | committee |
+
+The division is not "planning vs doing". It is **decisions vs facts**. A committee round is
+expensive because it buys an independent, evidenced decision. An orchestration task is cheap
+because it acts on a decision already made. The moment orchestration finds itself *deciding*, it
+has drifted, and the escalation edge exists to catch that.
+
+## The three handoffs
+
+Every handoff is a **file**, never a message. This is not stylistic: on the old transport, every
+message-passing mechanism eventually delivered a message twice, dropped one, or delivered a
+truncated one, and the file on disk was the only thing that never lied.
+
+### 1. Committee → orchestration (implement)
+
+`jNNN-verdict.md` with status `converged`, `no-real-disagreement`, or `conditional`.
+
+Orchestration copies it to `source-verdict.md` at the top of its run directory and never edits it.
+A `conditional` verdict carries a condition decided downstream: the orchestrator records its choice
+in `decisions.md` and never folds the choice back into the verdict.
+
+### 2. Committee → orchestration (check)
+
+`jNNN-verdict-handoff.md` with status `needs-evidence` carries a `## Check` block that names, in
+advance, what to observe and which result implies which position:
+
+```markdown
+## Check
+What: does foo.ts:42 acquire the lock before reading
+How: read the file / run `npm test -- x`
+If true: C1's position holds
+If false: C2's position holds
+```
+
+**Decided: this stays inside the committee.** A check is not an orchestration run and gets no run
+directory. The loop begins at the committee and a `needs-evidence` handoff is the committee asking
+for one observation, so the committee's own machinery carries it: the check is run, its result is
+written beside the handoff as `jNNN-check-result.md`, and that file becomes a manifest entry in the
+next judgement's D1.
+
+Building a full run directory for what is usually one command would put orchestration ceremony in
+front of a committee question. Deciding the implication in advance — which the `## Check` block
+already does — is what stops the result from reopening the argument.
+
+### 3. Orchestration → committee (escalate)
+
+`escalation-NNN.md` names: what was being implemented, what stopped it, what the orchestrator
+already checked and ruled out, and **the single question the committee must answer**.
+
+That file is the *seed* for the next judgement's D1 — it is not a D1. The new arbiter writes D1
+itself, because a document written by the layer that got stuck carries that layer's framing, and
+framing is exactly what a fresh judgement must be free of. This mirrors the rule that a judgement's
+arbiter notes are for the user, never seed material for the next judgement.
+
+## Cross-verification, and why it is the load-bearing part
+
+The reviewer is not the last word. The flow is:
+
+```
+implementer ──diff──► reviewer ──review-1.md──► orchestrator
+                                                    │
+                                    ┌───────────────┴───────────────┐
+                                    ▼                               ▼
+                          mechanical re-check              independent reviewer
+                       (run the test, read the diff)      (different provider, blind
+                        — the orchestrator does this       to review-1, same diff)
+                        itself, and records that it did)          │
+                                    └───────────────┬───────────────┘
+                                                    ▼
+                                          agree ──► act
+                                       disagree ──► escalate
+```
+
+A single reviewer shares the brief, the framing, and often the model family with the implementer it
+is checking. Accepting its verdict unchecked is the same autocorrelation the committee exists to
+break, just moved downstream one layer. So:
+
+- **Mechanical first.** Any review claim that a command can settle is settled by running it. The
+  orchestrator runs it and records the command and its output. A claim nothing can check is not yet
+  a finding.
+- **Independent second.** For judgement claims — wrong abstraction, will not scale — a second
+  reviewer from a **different provider**, given the same diff and brief and never the first review's
+  text. The runner enforces the provider difference rather than the orchestrator choosing it.
+- **Disagreement is a committee question.** Two independent reviews that split on something that
+  changes what to build is precisely the input committee is for. The orchestrator does not pick a
+  side.
+
+## Full automation, and where the safety actually is
+
+**The goal is a loop that runs to completion without a human in the middle.** No approval gate on a
+merge, on an escalation, or on a decision the verdict left open. A human reads the record
+afterwards — `run.md`, `decisions.md`, `outcome.md` — not during.
+
+That removes the obvious safety rail, so it is worth being explicit about what carries the weight
+instead. Three things, and they are structural rather than procedural:
+
+1. **Two independent reviews before any merge.** A single reviewer shares the brief and often the
+   model family with the implementer it checks; two, from different providers, do not. Nothing
+   merges on one opinion.
+2. **The orchestrator never edits a file.** It runs git operations and reads; it changes no content,
+   ever. This is what makes it safe to let it merge — an orchestrator that could edit would become
+   an unreviewed author, and its edits are the one class of change nothing here checks.
+3. **Every decision is written down before it is acted on.** `decisions.md` is append-only. A choice
+   nobody could later point at is a choice that was never really made.
+
+## Worktrees and merging
+
+**One worktree and one branch per task.** A worktree is a second working directory sharing one
+`.git` with one branch checked out; parallel implementers need separate directories so their edits
+cannot collide, so each gets a worktree and therefore a branch. Worktree granularity *is* branch
+granularity — one decision, not two.
+
+Dividing the work is the orchestrator's job and it is not mechanical: which tasks are independent,
+which touch the same files and must be sequential. A bad division manufactures conflicts that
+nothing else in the run would have produced.
+
+**The orchestrator merges**, once the review and its cross-verification pass.
+
+### A failed merge goes back to the implementer
+
+```
+merge fails
+   │
+   ▼
+orchestrator aborts the merge      ← target branch untouched
+   │
+   ▼
+orchestrator diagnoses it          ← reading only: which files, which hunks,
+   │                                  what each side intends
+   ▼
+new implementer task               ← the diagnosis IS the brief
+   │
+   ▼
+review + cross-verify + merge      ← a resolution is a code change like any other
+```
+
+The orchestrator diagnoses and the implementer resolves. That split is the whole point: conflict
+resolution is editing, and the orchestrator does not edit.
+
+## Loop termination
+
+Loops die by never ending, and with no human gate the brakes have to be in the design.
+
+| Scale | Brake |
+|---|---|
+| Round | 3 rounds maximum per judgement, enforced outside the arbiter |
+| Round | R3 opens only if R2 introduced new evidence — the movement rule |
+| Chain | **the same question never goes to the committee twice** |
+| Chain | most forks are decided by the orchestrator and never escalate at all |
+
+### The same question, once
+
+This is the load-bearing brake. Before escalating, the orchestrator reads the chain's earlier
+escalations; if this question or a materially identical one has already been sent, it is not sent
+again. The orchestrator decides it, records the decision as a repeat in `decisions.md`, and
+proceeds.
+
+The reason is not politeness about cost. **A committee that has already answered a question will
+answer it the same way.** Re-asking cannot change the outcome; it can only spend a judgement and
+return to the same place, which is precisely the ping-pong that makes a loop infinite. It is the
+round-count failure one scale up: an agent asked "should we go around again?" will keep saying yes.
+
+### Most forks are not escalations
+
+The far larger brake is that escalation is rare by construction. The orchestrator decides — without
+asking anyone — technology and library choices the verdict left open, how to decompose a function,
+where a file goes, naming, code style, error-handling shape, test structure, and anything else whose
+answer does not change what the verdict asked for. Those go in `decisions.md` and the run continues.
+
+Escalation is reserved for the three cases where the verdict itself is in question: a design choice
+it never settled, two independent reviews splitting on what to build, or a premise the code
+contradicts.
+
+### A missing or wrong verdict does not stop the run
+
+If the verdict did not converge, reads ambiguously, or turns out not to fit the code, the
+orchestrator proceeds on its own judgement and records what it decided and why. Stopping is for a
+machinery failure or a human who chooses to step in — not for an imperfect input.
+
+## The chain, and how it is reconstructed
+
+There is deliberately **no third directory tree**. A chain is reconstructed from the artifacts:
+
+- an orchestration run's `source-verdict.md` names the judgement it came from
+- a judgement's D1 names the escalation file it was seeded by
+- both are append-only and neither is edited after writing
+
+So `j001 → r001 → escalation-001 → j002 → r002` is walkable from either end, and the cap is a
+count over that walk. A separate chain database would be a fourth thing to keep consistent with the
+three that already exist.
+
+## Directory layout
+
+```text
+<Documents>/Committee/<repo>/judgement-001/     ← decisions
+  j001-arbiter-notes.md
+  j001-verdict.md | j001-verdict-handoff.md | j001-error.md
+  round-1/ round-2/ round-3/
+
+<Documents>/Orchestration/<repo>/run-001/        ← facts and code
+  run.md
+  source-verdict.md            names judgement-001
+  findings/f001-<slug>.md
+  tasks/t001/{brief,result,blocker,review-1,review-2}.md
+  decisions.md
+  escalation-001.md            optional; seeds judgement-002
+  outcome.md
+
+~/.committee/                                    ← configuration, never read by an arbiter
+  seats.json                   committee seat composition
+  roles.json                   orchestration role composition
+  pins/<repo>/judgement-NNN.json
+```
+
+Both trees sit outside the worktree, so history survives worktree deletion and the repository
+cleanliness gate needs no exception.
+
+## The driver
+
+`~/.claude/skills/arbiter-loop/loop-run.mjs`, invoked as `/arbiter-loop`. Not `/loop` — Claude
+Code already owns that name for its recurring-interval skill.
+
+```text
+node loop-run.mjs --problem <file> --repo <path> [--project <name>]
+                  [--max-judgements 3] [--judgement-timeout 60m] [--run-timeout 90m]
+```
+
+It spawns two kinds of agent and reads files between them: an **arbiter** following the committee
+skill, and an **orchestrator** following the orchestration skill. It makes no judgements of its
+own. Every decision belongs to one of those two; the driver decides only when to stop, and it
+decides that from files on disk rather than from anything an agent reports about itself.
+
+What it enforces directly:
+
+- **A stage is finished when its terminal file exists.** An agent that goes idle without writing
+  one has failed, whatever its last message said.
+- **The repeat-question brake.** It passes the orchestrator every question already escalated in
+  this chain. If the orchestrator escalates one of them anyway, the driver refuses to spend a
+  judgement on it and stops. Matching is loose word overlap and deliberately errs toward "same": a
+  false match costs one orchestrator decision, a false miss costs a whole judgement.
+- **The judgement cap**, three by default.
+- **Nobody is watching.** Both prompts say so explicitly. A guide that permits asking the user will
+  otherwise stall a run that has no user.
+
+## Transport, once, for both layers
+
+Both layers drive the official CLIs as Paseo agents. This is the part that cost a week on the old
+foundation, and the rules below are the residue of live failures — they are not preferences.
+
+- **Completion is read from the filesystem**, never from a launcher's report: a role or member is
+  finished when its output file is non-empty, is not the stub, and its `.done` sentinel exists.
+- **`paseo run` returns the instant its agent raises a permission request.** The agent is still
+  alive. Returning there fences a healthy worker; wait for the worker itself.
+- **A working directory outside the repository means every read raises a permission request.** The
+  runner approves read-and-execute tools for its own agents, identified by label — the agent id is
+  not available until the agent has already finished.
+- **Quote every argument.** `shell: true` concatenates without escaping; a bare judgement id once
+  arrived as an entire member prompt. Consequently prompts stay single-line.
+- **Never relaunch a worker whose output is already sealed.** A relaunch that skipped this check
+  destroyed finished evidence.
+- **Restart is one action followed by a fresh look, never a timer.**
+- **A worker must be able to verify where its instructions came from** — the dispatch names an
+  installed skill and points at a file; it never pastes a protocol. A pasted protocol has been
+  refused as prompt injection where an installed one was accepted.
+
+## Status
+
+| Piece | State |
+|---|---|
+| Committee protocol | **proven** — j002 ran D1 → R1 → R2 → converged verdict on a real question |
+| Committee transport on Paseo | **proven** — concurrent seats, blinding held through disclosure |
+| Evidence manifest | **proven** — the gate fired correctly on a real mid-judgement change and stopped j001 |
+| Cross-critique (R2) | **proven** — one member moved and named what moved it |
+| Committee failure paths | **proven** — relaunch refusal, disclosure refusal, procedural error file |
+| Argument-vector guard | **implemented and shared** — j002's own verdict, now in the one transport both layers import |
+| R3 | not run |
+| Orchestration roles | **proven** — run 001: finder → implementer → reviewer → cross-review → merge |
+| Cross-verification | **proven** — two reviews, different providers, each ran the tests itself |
+| Worktree isolation | **proven**, after it was found broken: an absolute repo path in the prompt sent the implementer to the main checkout |
+| Failed merge → diagnose → reimplement | **proven** — run 002, on a conflict that genuinely needed judgement |
+| Escalation edge | designed; the file contract exists, nothing has produced one yet |
+| Loop driver | **proven** — five live chains; the last three shipped merged code unattended |
+| Silent-failure guard | **built** — four test suites over real captured CLI output, `node ~/.committee/tests/run-all.mjs` |
+| Nested approver isolation | **proven** — `paseo ls --label` is AND, so the driver, the committee, and the role runner never answer each other's permission requests |
+| Permission handling | **proven** — a whole chain ran with every request auto-approved, longest held 8.9s, none stranded |
+
+The committee found two real defects in its own transport during j002: `winQuote` does not
+neutralise `%`, so a judgement directory containing a `%VAR%` pair would have launched members in
+the wrong directory silently; and the round-2 document labelled excerpt blocks relative to the
+reader, which is false in a byte-identical document. Both are fixed. That is the loop's first
+useful output, and it was produced before the loop was finished.
+
+## Decisions taken
+
+| Question | Decision |
+|---|---|
+| Automation | **Full.** No human gate on a merge, an escalation, or a decision. A human reads the record afterwards. |
+| Worktree granularity | **One per task**, with its own branch. |
+| Who merges | **The orchestrator**, after review and cross-verification pass. |
+| Orchestrator editing code | **Never.** Git operations and reading only. A failed merge is diagnosed by the orchestrator and resolved by a fresh implementer. |
+| Escalation authority | **The orchestrator alone.** No human approval, in either direction. |
+| Chain cap | **The same question never escalates twice.** A repeat is decided by the orchestrator and recorded. |
+| Imperfect verdict | **Proceed anyway** on the orchestrator's judgement, recorded in `decisions.md`. |
+| Check mode | **Stays in the committee.** A `needs-evidence` check writes `jNNN-check-result.md` beside the handoff and seeds the next D1. No orchestration run directory. |
+
+## Tests
+
+`node ~/.committee/tests/run-all.mjs` — four suites, no agents spawned, no tokens spent. Run it
+after touching the transport library, a runner, or the driver.
+
+| Suite | What it holds |
+|---|---|
+| `test-transport` | the shared library, against **real captured CLI output** in `fixtures-paseo/` |
+| `test-runners` | the prompt and completion logic lifted out of the three runners' own source |
+| `test-escalation-brake` | the repeat-question detector, against real escalation files |
+| `test-reopen` | the chain loop itself, with the two agent spawns stubbed |
+
+The fixtures matter more than the count. A parser bug lived here for hours doing damage while
+nothing raised an error, and it survived precisely because every check that could have caught it
+would have used hand-written JSON of the shape the author already had in mind. `paseo inspect --json`
+is nested four levels deep and answers for a missing agent with a valid `{"error":...}` object;
+neither is something you invent. Recapture the fixtures when the CLI changes.
+
+## Still open
+
+1. **A live escalation.** The reopen path is verified deterministically — an escalation opens a
+   second judgement, seeds its arbiter, and a repeat is refused — but no real orchestrator has yet
+   chosen to escalate. Across five live chains the committee settled every question it was given,
+   including one whose problem statement made a false claim about the code that it caught in D1.
+   That is the design working; it also means the repeat-question detector has never fired for real.
+2. **What the record has to contain to be auditable after the fact.** With no gate during the run,
+   `decisions.md` is the only place a wrong turn becomes visible. Whether its current shape is
+   enough to reconstruct why a run did what it did is untested.

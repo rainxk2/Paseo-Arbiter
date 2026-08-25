@@ -1,0 +1,14 @@
+{
+  "arbiter": {
+    "provider": "claude",
+    "model": "claude-fable-5",
+    "thinking": "high",
+    "mode": "bypassPermissions"
+  },
+  "orchestrator": {
+    "provider": "claude",
+    "model": "claude-fable-5",
+    "thinking": "high",
+    "mode": "bypassPermissions"
+  }
+}

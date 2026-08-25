@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "INSPECT_FAILED",
+    "message": "Failed to inspect agent: Agent not found: nonexistent-agent-id"
+  }
+}

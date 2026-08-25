@@ -1,0 +1,12 @@
+[
+  {
+    "id": "6a0a317e-fa37-40a4-a58d-7c3bd7562f61",
+    "shortId": "6a0a317",
+    "name": "Fixture probe",
+    "provider": "codex/gpt-5.6-luna",
+    "thinking": "low",
+    "status": "running",
+    "cwd": "~\\Documents\\Orchestration\\Fixture",
+    "created": "just now"
+  }
+]

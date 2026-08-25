@@ -1,0 +1,24 @@
+{
+  "finder": {
+    "provider": "codex",
+    "model": "gpt-5.6-luna",
+    "thinking": "medium",
+    "mode": "auto-review"
+  },
+  "implementer": {
+    "provider": "codex",
+    "model": "gpt-5.6-luna",
+    "thinking": "high",
+    "mode": "full-access"
+  },
+  "reviewer": {
+    "provider": "claude",
+    "model": "claude-opus-5",
+    "thinking": "high",
+    "mode": "acceptEdits",
+    "independentProvider": "codex",
+    "independentModel": "gpt-5.6-luna",
+    "independentMode": "auto-review",
+    "independentThinking": "high"
+  }
+}

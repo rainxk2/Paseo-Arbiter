@@ -3,7 +3,7 @@
 This repository is the canonical source for the committee/orchestration/arbiter-loop machinery.
 The running system reads the **live paths** below, not this repo — a change here does nothing
 until it is copied out. It was assembled 2026-08-25 from the live copies, which were verified
-identical (md5) across all mirrors at that moment, with one exception noted in the table.
+identical (md5) across all mirrors at that moment; deployment must install every skill to **all three** mirrors.
 
 ## Map: repo → live
 
@@ -14,8 +14,9 @@ identical (md5) across all mirrors at that moment, with one exception noted in t
 | `machinery/committee/config/{seats,roles,loop}.json` (+ `.example`, `.expensive` variants) | `~/.committee/{seats,roles,loop}.json` etc. |
 | `machinery/skills/<name>/**` | `~/.claude/skills/<name>/**`, `~/.codex/skills/<name>/**`, `~/.agents/skills/<name>/**` — **all three mirrors** |
 
-Exception at assembly time: `~/.agents/skills/committee-member/` did not exist; only the
-`.claude` and `.codex` mirrors had it. Every other skill file was identical across all three.
+Deployment must install every skill to **all three** mirrors. If
+`~/.agents/skills/committee-member/` is absent, deployment must create it (it was absent at
+assembly).
 
 Not in this repo, on purpose: `~/.committee/pins/`, `~/.committee/spawn-marks/`,
 `~/.committee/problems/` (runtime state), and `committee-plugin/node_modules/`.

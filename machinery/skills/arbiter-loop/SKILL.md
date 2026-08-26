@@ -253,7 +253,8 @@ decided -- so two committees in one chain could rule against each other on overl
 the next run would merge the second unattended. Every later committee is told instead how many
 judgements the chain has already had and which directory holds the latest of them, named as a
 sibling of its own directory rather than by absolute path: the plan-chain arbiter prompt is the
-longest the driver builds, and it is measured against its per-stage budget in `test-runners.mjs` --
+longest arbiter prompt the driver builds (the braked plan-chain orchestrator measures a little
+longer still), and it is measured against its per-stage budget in `test-runners.mjs` --
 the sentence has a fixed cost however many committees the chain opens. A needs-evidence handoff
 counts as a judgement here exactly as a verdict does.
 

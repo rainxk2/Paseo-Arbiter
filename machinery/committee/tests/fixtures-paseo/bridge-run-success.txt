@@ -1,0 +1,1 @@
+{"agentId":"b5f8491d-e73c-42ee-ab8f-3aa931e658c7","status":"running","provider":"claude","cwd":"C:\\Users\\Lua\\.paseo\\worktrees\\31k718a6\\r003-t001","title":"Fast smoke claude"}

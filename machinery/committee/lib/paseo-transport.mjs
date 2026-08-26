@@ -43,6 +43,69 @@ export class TransportError extends Error {
   }
 }
 
+/**
+ * Resolve the executable and internal JavaScript entry points used by the fast-launch bridge.
+ *
+ * `paseo.cmd` is deliberately not used for this path: on Windows it would put the payload on a
+ * cmd.exe command line. The installed CLI always sits at `<install>/resources/bin/paseo[.cmd]`,
+ * so the runtime pieces can be derived without searching a second installation or guessing a
+ * version-specific location. The client/helper files live inside the asar and are checked by the
+ * in-runtime entry after Electron has installed its asar filesystem hooks.
+ */
+export function resolvePaseoRuntime(input = {}) {
+  const options = typeof input === "string" ? { cliPath: input } : input || {};
+  const exists = options.existsSync ?? existsSync;
+  const platform = options.platform ?? process.platform;
+  const rawCli = options.cliPath ?? options.cli ?? resolvePaseo();
+  const cli = path.resolve(String(rawCli));
+
+  if (!exists(cli)) {
+    throw new TransportError("paseo_cli_missing", `Resolved paseo CLI does not exist: ${cli}`);
+  }
+
+  const binRoot = path.dirname(cli);
+  const resources = path.dirname(binRoot);
+  const installRoot = path.dirname(resources);
+  const exe = platform === "win32"
+    ? path.join(installRoot, "Paseo.exe")
+    : platform === "darwin"
+      ? path.join(path.dirname(resources), "MacOS", "Paseo")
+      : path.join(installRoot, "Paseo");
+  const asar = path.join(resources, "app.asar");
+  const runner = path.join(resources, "app.asar.unpacked", "dist", "daemon", "node-entrypoint-runner.js");
+  const cliPackageRoot = path.join(asar, "node_modules", "@getpaseo", "cli");
+  const client = path.join(cliPackageRoot, "dist", "utils", "client.js");
+  const resolveRunWorkspace = path.join(cliPackageRoot, "dist", "commands", "agent", "run.js");
+  const buildWorkspaceSource = path.join(cliPackageRoot, "dist", "commands", "workspace", "create.js");
+
+  const required = [
+    [exe, "paseo_runtime_executable_missing", "Paseo executable"],
+    [runner, "paseo_runtime_runner_missing", "Paseo node entrypoint runner"],
+    [asar, "paseo_runtime_cli_root_missing", "Paseo app.asar CLI root"],
+  ];
+  for (const [target, reason, label] of required) {
+    if (!exists(target)) {
+      throw new TransportError(reason, `${label} does not exist: ${target}`);
+    }
+  }
+
+  return {
+    cli,
+    exe,
+    runner,
+    asar,
+    // `cliRoot` is the asar root used by all bundled CLI imports. Keep the package root and
+    // individual pinned internals alongside it so callers cannot reconstruct a different path.
+    cliRoot: asar,
+    cliPackageRoot,
+    client,
+    resolveRunWorkspace,
+    buildWorkspaceSource,
+    resources,
+    installRoot,
+  };
+}
+
 // ---------------------------------------------------------------- argument safety
 
 // On Windows the CLI is a .cmd, which Node can only launch through a shell — and `shell: true`
@@ -84,6 +147,28 @@ export function assertShellSafe(cli, args) {
   }
   return { ok: true };
 }
+
+/**
+ * Validate the persisted fast-mode value at a boundary shared by every runner.
+ *
+ * `undefined` means the legacy/off state and is valid. `false` is valid and explicitly off. Any
+ * present value of another type is rejected so a truthiness check cannot silently enable a bad
+ * configuration.
+ */
+export function assertFastMode(value, field = "fast") {
+  if (value === undefined) return { ok: true, enabled: false };
+  if (typeof value !== "boolean") {
+    return {
+      ok: false,
+      reason: "fast_mode_not_boolean",
+      detail: `${field} must be a boolean when present; got ${typeof value}`,
+    };
+  }
+  return { ok: true, enabled: value };
+}
+
+// Alias for callers that prefer validation terminology; both names share one implementation.
+export const validateFastMode = assertFastMode;
 
 // A directory travels both inside a worker's prompt and as --cwd, so an unsafe one is rejected once
 // with a named reason rather than as a per-worker spawn refusal later.

@@ -12,6 +12,7 @@
 // the CLI changes.
 
 import { execFileSync, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { chmodSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -20,6 +21,8 @@ import { TEST_ROOTS, pathToFileURL } from "./test-roots.mjs";
 const HERE = TEST_ROOTS.tests;
 const FIX = path.join(HERE, "fixtures-paseo");
 const T = await import(pathToFileURL(TEST_ROOTS.transport).href);
+const FAST_ENTRY = await import(pathToFileURL(path.join(HERE, "..", "lib", "fast-launch-entry.mjs")).href);
+const FAST_LAUNCH = await import(pathToFileURL(path.join(HERE, "..", "lib", "paseo-fast-launch.mjs")).href);
 
 let failures = 0;
 let checks = 0;
@@ -106,6 +109,24 @@ if (args[0] === "run") {
     return { dir, cli };
   }
   return { dir, cli: sourceFile };
+}
+
+function makeSyntheticPaseoRuntime() {
+  const dir = path.join(os.tmpdir(), `transport-runtime-${process.pid}-${Date.now()}`);
+  const resources = path.join(dir, "resources");
+  const bin = path.join(resources, "bin");
+  // This fixture deliberately exercises the Windows layout on every test host.
+  const cli = path.join(bin, "paseo.cmd");
+  const exe = path.join(dir, "Paseo.exe");
+  const asar = path.join(resources, "app.asar");
+  const runner = path.join(resources, "app.asar.unpacked", "dist", "daemon", "node-entrypoint-runner.js");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(path.dirname(runner), { recursive: true });
+  writeFileSync(cli, "cli\n");
+  writeFileSync(exe, "exe\n");
+  writeFileSync(asar, "asar\n");
+  writeFileSync(runner, "runner\n");
+  return { dir, cli, exe, asar, runner };
 }
 
 function pidAlive(pid) {
@@ -289,6 +310,192 @@ eq(T.parseJsonObject(""), null, "empty string is null");
 eq(T.parseJsonObject("no json here"), null, "prose is null");
 eq(T.parseJsonObject("[1,2,3]"), null, "an array is not an object");
 
+// ---------------------------------------------------------------- fast capability and runtime foundations
+
+section("fast capability decision table");
+{
+  const supported = JSON.parse(fixture("feature-claude-opus-5.json"));
+  const unsupportedModel = JSON.parse(fixture("feature-claude-fable-5.json"));
+  const supportedCodex = JSON.parse(fixture("feature-codex-gpt-5.6-luna.json"));
+  const unsupportedProvider = JSON.parse(fixture("feature-copilot-unavailable.json"));
+  const models = JSON.parse(fixture("models-claude-negative.json"));
+
+  eq(
+    FAST_ENTRY.decideFastCapability(supported, "claude", "claude-opus-5").status,
+    "supported",
+    "a Claude feature response with fast_mode is supported",
+  );
+  eq(
+    FAST_ENTRY.decideFastCapability(supportedCodex, "codex", "gpt-5.6-luna").status,
+    "supported",
+    "a Codex feature response with fast_mode is supported",
+  );
+  eq(
+    FAST_ENTRY.decideFastCapability(unsupportedModel, "claude", "claude-fable-5").reason,
+    "fast_mode_unsupported",
+    "a feature response without fast_mode is refused without asserting a model-level cause",
+  );
+  eq(
+    FAST_ENTRY.decideFastCapability(unsupportedProvider, "copilot", "copilot").reason,
+    "fast_mode_unsupported_provider",
+    "a provider error is refused as a provider without Fast",
+  );
+  eq(
+    FAST_ENTRY.decideFastCapability({ provider: "claude", error: null }, "claude", "claude-opus-5").reason,
+    "fast_mode_capability_unanswerable",
+    "a missing feature field is an unanswerable capability",
+  );
+  eq(
+    FAST_ENTRY.decideFastCapability({ provider: "claude", error: "temporary model service timeout" }, "claude", "claude-opus-5").reason,
+    "fast_mode_capability_unanswerable",
+    "a transient error mentioning model stays unanswerable",
+  );
+  eq(
+    FAST_ENTRY.decideFastCapability({ provider: "claude", error: "Unknown model: claude-fable-5" }, "claude", "claude-fable-5").reason,
+    "fast_mode_unsupported_model",
+    "an explicit unknown-model error keeps the model refusal",
+  );
+  eq(
+    FAST_ENTRY.decideFastCapability({ provider: "claude", error: "temporary model service timeout" }, "claude", "claude-opus-5").status,
+    "unknown",
+    "an unanswerable error reports unknown status",
+  );
+  check(
+    models.every((entry) => !Object.prototype.hasOwnProperty.call(entry, "features") &&
+      !Object.prototype.hasOwnProperty.call(entry, "supportsFastMode")),
+    "the models-listing fixture carries no capability field",
+  );
+
+  let featureCalls = 0;
+  let failed = null;
+  try {
+    await FAST_ENTRY.probeFastCapability(
+      {
+        async listProviderFeatures() {
+          featureCalls++;
+          return unsupportedModel;
+        },
+      },
+      { provider: "claude", model: "claude-fable-5", cwd: "C:\\probe" },
+    );
+  } catch (error) {
+    failed = error;
+  }
+  eq(failed && failed.reason, "fast_mode_unsupported", "the bridge preserves the neutral unsupported reason");
+  eq(featureCalls, 1, "capability is probed through the bridge connection");
+}
+
+section("resolvePaseoRuntime ??every derived runtime piece has a named refusal");
+{
+  const layout = makeSyntheticPaseoRuntime();
+  try {
+    const runtime = T.resolvePaseoRuntime({ cliPath: layout.cli, platform: "win32" });
+    eq(runtime.exe, layout.exe, "runtime derives Paseo.exe from paseo.cmd");
+    eq(runtime.runner, layout.runner, "runtime derives the unpacked node entrypoint runner");
+    eq(runtime.cliRoot, layout.asar, "runtime derives app.asar as the CLI root");
+
+    const missingPieces = [
+      ["cli", layout.cli, "paseo_cli_missing"],
+      ["exe", layout.exe, "paseo_runtime_executable_missing"],
+      ["runner", layout.runner, "paseo_runtime_runner_missing"],
+      ["asar", layout.asar, "paseo_runtime_cli_root_missing"],
+    ];
+    for (const [label, target, reason] of missingPieces) {
+      const fresh = makeSyntheticPaseoRuntime();
+      try {
+        rmSync(
+          label === "cli" ? fresh.cli : label === "exe" ? fresh.exe : label === "runner" ? fresh.runner : fresh.asar,
+          { force: true },
+        );
+        let error = null;
+        try {
+          T.resolvePaseoRuntime({ cliPath: fresh.cli, platform: "win32" });
+        } catch (caught) {
+          error = caught;
+        }
+        eq(error && error.reason, reason, `${label} missing has a named runtime refusal`);
+      } finally {
+        rmSync(fresh.dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    rmSync(layout.dir, { recursive: true, force: true });
+  }
+}
+
+section("assertFastMode ??absent and false pass, every other present type fails");
+{
+  eq(T.assertFastMode(undefined).ok, true, "absent fast is legal");
+  eq(T.assertFastMode(false).ok, true, "false fast is legal");
+  eq(T.assertFastMode(false).enabled, false, "false remains explicitly disabled");
+  eq(T.assertFastMode(true).enabled, true, "true remains enabled");
+  for (const value of [null, 0, 1, "false", {}, []]) {
+    eq(T.assertFastMode(value).ok, false, `present ${JSON.stringify(value)} fast is fatal`);
+  }
+}
+
+section("fast workspace parity ??explicit, caller-scoped, and new worktree branches");
+{
+  let existingCalls = 0;
+  let builtOptions = null;
+  const resolveExisting = async (_client, id) => {
+    existingCalls++;
+    return { id, cwd: `C:\\existing\\${id}` };
+  };
+  const buildSource = (options) => {
+    builtOptions = options;
+    return { captured: true, ...options };
+  };
+  const fakeClient = {
+    async createWorkspace({ source }) {
+      return { workspace: { id: "wks-new", workspaceDirectory: "C:\\new" }, source };
+    },
+  };
+  const helpers = { resolveExistingRunWorkspace: resolveExisting, buildWorkspaceSource: buildSource };
+
+  const explicit = await FAST_ENTRY.resolveRunWorkspace(
+    fakeClient,
+    { workspace: "wks-explicit" },
+    "C:\\caller",
+    { env: { PASEO_AGENT_ID: "agent-caller" }, ...helpers },
+  );
+  eq(explicit.id, "wks-explicit", "explicit workspace id is reused");
+  eq(explicit.cwd, "C:\\existing\\wks-explicit", "explicit workspace uses the CLI helper's cwd");
+  eq(explicit.callerAgentId, "agent-caller", "explicit workspace retains callerAgentId for createAgent");
+
+  const caller = await FAST_ENTRY.resolveRunWorkspace(
+    fakeClient,
+    {},
+    "C:\\caller",
+    { env: { PASEO_AGENT_ID: "agent-caller" }, ...helpers },
+  );
+  eq(caller.cwd, "C:\\caller", "caller-scoped branch keeps the caller cwd");
+  eq(caller.callerAgentId, "agent-caller", "caller-scoped branch carries callerAgentId");
+
+  const ambient = await FAST_ENTRY.resolveRunWorkspace(
+    fakeClient,
+    {},
+    "C:\\caller",
+    { env: { PASEO_WORKSPACE_ID: "wks-ambient" }, callerAgentId: "agent-caller", ...helpers },
+  );
+  eq(ambient.id, "wks-ambient", "ambient workspace id follows the CLI precedence");
+  eq(ambient.callerAgentId, "agent-caller", "ambient workspace retains callerAgentId for createAgent");
+  eq(existingCalls, 2, "both existing-workspace branches reuse the exported resolver");
+
+  const created = await FAST_ENTRY.resolveRunWorkspace(
+    fakeClient,
+    { newWorkspace: "worktree", worktreeSlug: "r003-t001", newBranch: "r003-t001" },
+    "C:\\caller",
+    { env: { PASEO_AGENT_ID: "agent-caller" }, ...helpers },
+  );
+  eq(created.id, "wks-new", "new workspace branch returns the daemon workspace id");
+  eq(created.created, true, "new workspace branch marks cleanup ownership");
+  eq(builtOptions.isolation, "worktree", "worktree isolation reaches buildWorkspaceSource");
+  eq(builtOptions.worktreeSlug, "r003-t001", "worktree slug reaches buildWorkspaceSource");
+  eq(builtOptions.newBranch, "r003-t001", "new branch reaches buildWorkspaceSource");
+  eq(created.callerAgentId, "agent-caller", "new worktree workspace retains callerAgentId for createAgent");
+}
+
 // ---------------------------------------------------------------- readAgentState
 
 section("readAgentState — the three ways a status can be absent");
@@ -385,6 +592,183 @@ section("assertShellSafe");
   } else {
     eq(pct.ok, true, "a percent is allowed off Windows, where it is not a metacharacter");
   }
+}
+
+section("launchFastAgent ??the prompt travels only in the payload file");
+{
+  const dir = path.join(os.tmpdir(), `fast-launch-test-${process.pid}-${Date.now()}`);
+  mkdirSync(dir, { recursive: true });
+  const prompt = "secret prompt with spaces and % metacharacters";
+  const runtime = { exe: "C:\\Paseo\\Paseo.exe", runner: "C:\\Paseo\\runner.js", asar: "C:\\Paseo\\app.asar" };
+  let vector = null;
+  let payload = null;
+  const fakeSpawn = (_exe, args, options) => {
+    vector = { args, options };
+    payload = JSON.parse(readFileSync(args[3], "utf8"));
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    queueMicrotask(() => {
+      child.stdout.emit(
+        "data",
+        JSON.stringify({
+          agentId: "fast-test-agent",
+          status: "running",
+          provider: "codex",
+          cwd: "C:\\probe",
+          title: "Fast test",
+        }),
+      );
+      child.emit("close", 0);
+    });
+    return child;
+  };
+  try {
+    const result = await FAST_LAUNCH.launchFastAgent(
+      {
+        fast: true,
+        provider: "codex",
+        model: "gpt-5.6-luna",
+        cwd: "C:\\probe",
+        prompt,
+        title: "Fast test",
+      },
+      {
+        resolveRuntime: () => runtime,
+        entryPath: "C:\\committee\\fast-launch-entry.mjs",
+        payloadDirectory: dir,
+        spawn: fakeSpawn,
+      },
+    );
+    check(!!vector, "fast launcher invokes a child");
+    eq(vector && vector.args[0], runtime.runner, "the bridge receives Paseo's node entrypoint runner");
+    eq(vector && vector.args[1], "node-script", "the bridge uses node-script mode");
+    eq(vector && vector.options.shell, false, "fast bridge spawn never uses a shell");
+    eq(vector && vector.options.env?.ELECTRON_RUN_AS_NODE, "1", "the bridge enables Electron's Node mode");
+    check(vector && !vector.args.includes(prompt), "the prompt is absent from spawn argv");
+    eq(payload && payload.initialPrompt, prompt, "the payload file carries the complete prompt");
+    eq(result.agentId, "fast-test-agent", "the launcher parses the bridge result");
+    eq(existsSync(path.join(dir, "payload.json")), false, "the payload is removed after the bridge closes");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+section("shared bridge failure marker round-trips a named refusal");
+{
+  const refusalMarker = `${FAST_LAUNCH.FAST_LAUNCH_ERROR}\tfast_mode_unsupported\tcapability refused for this pair\n`;
+  const parsedMarker = FAST_LAUNCH.parseBridgeFailure(refusalMarker);
+  eq(parsedMarker && parsedMarker.reason, "fast_mode_unsupported", "the shared marker parses a named refusal");
+  eq(parsedMarker && parsedMarker.message, "capability refused for this pair", "the refusal message survives parsing");
+
+  const dir = path.join(os.tmpdir(), `fast-launch-refusal-${process.pid}-${Date.now()}`);
+  mkdirSync(dir, { recursive: true });
+  const refusalSpawn = () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    queueMicrotask(() => {
+      child.stderr.emit("data", refusalMarker);
+      child.emit("close", 1);
+    });
+    return child;
+  };
+  let refusalError = null;
+  try {
+    await FAST_LAUNCH.launchFastAgent(
+      { fast: true, provider: "claude", model: "claude-fable-5", cwd: "C:\\probe", prompt: "refuse" },
+      {
+        resolveRuntime: () => ({ exe: "C:\\Paseo\\Paseo.exe", runner: "C:\\Paseo\\runner.js", asar: "C:\\Paseo\\app.asar" }),
+        entryPath: "C:\\committee\\fast-launch-entry.mjs",
+        payloadDirectory: dir,
+        spawn: refusalSpawn,
+      },
+    );
+  } catch (caught) {
+    refusalError = caught;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  eq(refusalError && refusalError.reason, "fast_mode_unsupported", "launcher preserves the parsed named refusal end-to-end");
+}
+
+section("fast-off is opt-in and never resolves or probes the bridge");
+{
+  let runtimeCalls = 0;
+  let error = null;
+  try {
+    await FAST_LAUNCH.launchFastAgent(
+      { fast: false, provider: "claude", model: "claude-opus-5", cwd: "C:\\probe", prompt: "off" },
+      { resolveRuntime: () => { runtimeCalls++; throw new Error("must not resolve"); } },
+    );
+  } catch (caught) {
+    error = caught;
+  }
+  eq(error && error.reason, "fast_mode_not_requested", "false fast refuses the bridge before probing");
+  eq(runtimeCalls, 0, "false fast never resolves Paseo runtime");
+}
+
+section("bridge stdout keeps paseo run --json's exact object shape");
+{
+  const existing = T.parseJsonObject(fixture("run-success.txt"));
+  const bridge = T.parseJsonObject(fixture("bridge-run-success.txt"));
+  eq(JSON.stringify(Object.keys(bridge || {}).sort()), JSON.stringify(Object.keys(existing || {}).sort()), "bridge and run fixtures have the same keys");
+  check(!!(bridge && bridge.agentId && bridge.status && bridge.provider && bridge.cwd && typeof bridge.title === "string"), "bridge fixture parses as a complete run result");
+}
+
+section("createFastAgent ??creation carries fast and cleans a failed new workspace");
+{
+  let createOptions = null;
+  let archived = null;
+  let closed = false;
+  const fakeClient = {
+    async listProviderFeatures() {
+      return { provider: "claude", features: [{ id: "fast_mode", type: "toggle", value: false }], error: null };
+    },
+    async createWorkspace() {
+      return { workspace: { id: "wks-failed", workspaceDirectory: "C:\\failed" } };
+    },
+    async createAgent(options) {
+      createOptions = options;
+      throw new Error("creation refused");
+    },
+    async archiveWorkspace(id) {
+      archived = id;
+    },
+    async close() {
+      closed = true;
+    },
+  };
+  let error = null;
+  try {
+    await withEnvironment({ PASEO_AGENT_ID: "agent-caller" }, () => FAST_ENTRY.createFastAgent(
+      {
+        fast: true,
+        provider: "claude",
+        model: "claude-opus-5",
+        cwd: "C:\\caller",
+        initialPrompt: "create this fast",
+        newWorkspace: "worktree",
+        worktreeSlug: "r003-t001",
+        envForWorkspace: {},
+      },
+      {
+        client: fakeClient,
+        internals: {
+          resolveExistingRunWorkspace: async () => ({ id: "unused", cwd: "C:\\unused" }),
+          buildWorkspaceSource: () => ({ kind: "directory", path: "C:\\caller" }),
+        },
+      },
+    ));
+  } catch (caught) {
+    error = caught;
+  }
+  eq(error && error.reason, "fast_creation_rejected", "a daemon create rejection has a named reason");
+  eq(createOptions && createOptions.initialPrompt, "create this fast", "initial prompt is in the create request");
+  eq(createOptions && createOptions.featureValues?.fast_mode, true, "fast mode is in the same create request");
+  eq(createOptions && createOptions.callerAgentId, "agent-caller", "the worktree create request carries callerAgentId");
+  eq(archived, "wks-failed", "a workspace created by a failed launch is archived");
+  eq(closed, true, "the daemon connection closes after a failed launch");
 }
 
 section("winQuote");

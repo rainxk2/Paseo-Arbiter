@@ -1,0 +1,17 @@
+{
+  "provider": "claude",
+  "features": [
+    {
+      "type": "toggle",
+      "id": "fast_mode",
+      "label": "Fast",
+      "description": "Lower latency Opus responses at higher token cost",
+      "tooltip": "Toggle fast mode",
+      "icon": "zap",
+      "value": false
+    }
+  ],
+  "error": null,
+  "fetchedAt": "2026-08-26T04:43:05.727Z",
+  "requestId": "db75065e-a73f-41a6-b56a-64b938641ffa"
+}

@@ -106,6 +106,11 @@ const SlotSchema = z.object({
   group: z.enum(["committee", "orchestration"]),
   label: z.string(),
   note: z.string(),
+  // Empty for a slot every launcher honours. Non-empty names the launcher that does not, because a
+  // card that saves cleanly and then changes nothing has to say so where it is edited. This field
+  // is not decoration: SlotSchema is a z.object, which strips unknown keys, so without it the
+  // server's value would vanish on the wire and the badge would silently never render.
+  scope: z.string(),
   file: ConfigNameSchema,
   provider: z.string(),
   model: z.string(),

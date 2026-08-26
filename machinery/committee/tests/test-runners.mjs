@@ -919,6 +919,89 @@ section("loop — reading an orchestrator's outcome");
   );
 }
 
+// ---------------------------------------------------------------- loop: the driver's own stage prompts
+
+// The 1200-character budget above covers only run-role.mjs's three role prompts. The driver's own
+// arbiter and orchestrator prompts were covered by nothing, and they are longer — and one of them
+// grew with the chain rather than staying fixed. `escalationQuestion` keeps up to 400 characters
+// per escalated question, and every question already asked used to be interpolated into the next
+// orchestrator's prompt: with the default three-iteration cap, the third run's launch measured 2134
+// against the transport's 2000-character ceiling and would have been refused as
+// `command_line_too_long` — a chain dying at its last stage, hours in, over the length of a
+// sentence. Measure the driver's launches here, where it is cheap.
+//
+// Fast slots skip assertShellSafe entirely, so a live config with `fast` on hides this failure from
+// the person who set it while it still breaks every ordinary launch. That is a reason to test it,
+// not a reason to trust it.
+section("loop — the driver's stage prompts fit the command line");
+{
+  const s = src("arbiter-loop/loop-run.mjs");
+  const arbiterPrompt = new Function(
+    "path",
+    'const jidOf = (n) => "j" + String(n).padStart(3, "0");\n' +
+      lift(s, "readyMarkerPath") + "\n" + lift(s, "arbiterPrompt") + "\nreturn arbiterPrompt;",
+  )(path);
+  const orchestratorPrompt = new Function(lift(s, "orchestratorPrompt") + "\nreturn orchestratorPrompt;")();
+
+  const CLI = String.raw`C:\Users\Someone\AppData\Local\Programs\Paseo\resources\bin\paseo.cmd`;
+  const JDIR = String.raw`C:\Users\Someone\Documents\Committee\ArbiterMachinery\judgement-014`;
+  const RDIR = String.raw`C:\Users\Someone\Documents\Orchestration\ArbiterMachinery\run-014`;
+  const REPO = String.raw`C:\Users\Someone\Documents\ArbiterMachinery`;
+  const PROBLEM = String.raw`C:\Users\Someone\Documents\ArbiterMachinery\problems\orchestrator-slot.md`;
+  const PLAN = String.raw`C:\Users\Someone\Documents\ArbiterMachinery\plans\orchestrator-slot-plan.md`;
+  const VERDICT = JDIR + String.raw`\j014-verdict.md`;
+  const SEED = RDIR + String.raw`\escalation-001.md`;
+  const PLAN_COPY = RDIR + String.raw`\source-plan.md`;
+  const ASKED = RDIR + String.raw`\asked-questions.md`;
+
+  // runDriver's own argument vector, so the measurement is the one assertShellSafe makes at launch
+  // rather than a proxy for it. Measured through winQuote for the same reason the transport does:
+  // quoting can more than double a backslash-heavy Windows path.
+  const stageLine = (kind, cwd, prompt) => {
+    const args = [
+      "run", "--provider", "claude", "--model", "claude-opus-5", "--thinking", "high",
+      "--mode", "bypassPermissions", "-d", "--cwd", cwd,
+      "--title", kind === "arbiter" ? "Loop Arbiter J014" : "Loop Orchestrator R014",
+      "--label", "chain=ArbiterMachinery", "--label", `stage=${kind}`,
+      "--label", kind === "arbiter" ? "judgement=j014" : "run=r014",
+      "--json", prompt,
+    ];
+    return [TRANSPORT.winQuote(CLI), ...args.map(TRANSPORT.winQuote)].join(" ").length;
+  };
+
+  const orch = (extra) =>
+    orchestratorPrompt({ dir: RDIR, runNo: 14, repo: REPO, verdictFile: VERDICT, ...extra });
+  const cases = [
+    ["arbiter, first judgement", "arbiter", JDIR, arbiterPrompt({ dir: JDIR, n: 14, problemFile: PROBLEM, repo: REPO, seed: null })],
+    ["arbiter, reopened by an escalation", "arbiter", JDIR, arbiterPrompt({ dir: JDIR, n: 14, problemFile: PROBLEM, repo: REPO, seed: SEED })],
+    ["arbiter, a plan chain's first committee", "arbiter", JDIR, arbiterPrompt({ dir: JDIR, n: 14, problemFile: SEED, repo: REPO, seed: SEED, planFile: PLAN })],
+    ["orchestrator, verdict only", "orchestrator", RDIR, orch({ askedFile: null, askedCount: 0 })],
+    ["orchestrator, verdict and a long brake list", "orchestrator", RDIR, orch({ askedFile: ASKED, askedCount: 8 })],
+    ["orchestrator, a plan start", "orchestrator", RDIR, orch({ verdictFile: null, planCopy: PLAN_COPY, askedFile: null, askedCount: 0 })],
+    ["orchestrator, a plan chain after its committee", "orchestrator", RDIR, orch({ planCopy: PLAN_COPY, askedFile: ASKED, askedCount: 8 })],
+  ];
+  for (const [label, kind, cwd, prompt] of cases) {
+    const len = stageLine(kind, cwd, prompt);
+    check(len <= TRANSPORT.MAX_COMMAND_LINE, `${label}: launch fits (${len}/${TRANSPORT.MAX_COMMAND_LINE})`);
+    // A plan start passes verdictFile: null. Interpolated into the old single sentence it would
+    // have produced the literal text "undefined" and failed the stage at launch.
+    check(TRANSPORT.assertPromptSane(prompt, [cwd]).ok, `${label}: prompt survives the sanity gate`);
+  }
+
+  // The two inputs are a branch, never one shared sentence. Folded together as `verdictFile ??
+  // planCopy` they would read correctly here and still send a run that has no verdict off to copy
+  // one — or, with the key simply absent, interpolate the literal text "undefined" and fail the
+  // stage at launch. `assertPromptSane` above catches the second; this catches the first.
+  const planStart = orch({ verdictFile: null, planCopy: PLAN_COPY, askedFile: null, askedCount: 0 });
+  check(!planStart.includes("The verdict to implement is at"), "a plan start is never sent after a verdict that does not exist");
+  check(planStart.includes(PLAN_COPY), "a plan start is sent after the plan copy instead");
+
+  // The property that keeps the ceiling reachable: the brake costs the same whatever it holds.
+  const one = orch({ askedFile: ASKED, askedCount: 1 }).length;
+  const many = orch({ askedFile: ASKED, askedCount: 12 }).length;
+  check(Math.abs(many - one) <= 2, "the brake list does not grow the prompt with the chain", `${one} vs ${many}`);
+}
+
 // ---------------------------------------------------------------- loop/plugin: detached env and entry vectors
 
 section("loop ??detached environment, inherited transport environment, and entry guards");
@@ -941,10 +1024,18 @@ section("loop ??detached environment, inherited transport environment, and entry
     },
   );
   const callerKeys = ["PASEO_AGENT_ID", "PASEO_AGENT_CWD", "PASEO_WORKSPACE_ID"];
-  const previous = Object.fromEntries(callerKeys.map((key) => [key, process.env[key]]));
+  const previous = Object.fromEntries([...callerKeys, "ARBITER_LOOP_LOG"].map((key) => [key, process.env[key]]));
+  let problemLog = null;
+  let planLog = null;
   try {
     for (const key of callerKeys) process.env[key] = "caller-" + key;
-    relaunchDetached(["--problem", "C:\\problem.md", "--detach"]);
+    delete process.env.ARBITER_LOOP_LOG;
+    problemLog = relaunchDetached(["--problem", "C:\\problem.md", "--detach"]).log;
+    // A detached chain that fails at launch has nowhere else to say so, and the log path used to be
+    // read as argv[indexOf("--problem") + 1]. With --problem absent that indexOf returns -1 and the
+    // expression resolves to argv[0], so a plan chain would have written its only failure record to
+    // a file literally named "--detach.log" in whatever directory the caller happened to be in.
+    planLog = relaunchDetached(["--detach", "--from-plan", "C:\\plan.md"]).log;
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
@@ -952,6 +1043,8 @@ section("loop ??detached environment, inherited transport environment, and entry
     }
   }
   check(!!spawnOptions && callerKeys.every((key) => !(key in spawnOptions.env)), "detached stages scrub all caller PASEO binding keys");
+  eq(problemLog, "C:\\problem.md.log", "a detached chain logs beside its problem file");
+  eq(planLog, "C:\\plan.md.log", "a detached plan chain logs beside its plan, not beside argv[0]");
   const transportSource = readFileSync(TEST_ROOTS.transport, "utf8");
   check(/env:\s*process\.env/.test(transportSource), "runPaseo continues to inherit the caller environment");
 

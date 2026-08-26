@@ -214,6 +214,14 @@ Proceed anyway, on the orchestrator's own judgement, and record what it decided 
 `decisions.md`. A verdict that did not converge, that reads ambiguously, or that turns out not to
 fit the code is not a reason to stop the run. Stopping is for a machinery failure or a human.
 
+**A run seeded by `source-plan.md` and no verdict is this rule, not a new one.** A chain started from
+a plan reaches its first run with nothing judged, so every fork the plan leaves open is decided here
+and recorded in `decisions.md`. Escalate only where the work has genuinely stopped being
+implementation -- that escalation opens the chain's first committee, and the committee is handed the
+escalated question rather than the plan. If a later run carries both a verdict and a
+`source-plan.md`, the plan is still the standing work and the verdict settles one question inside
+it.
+
 ### Writing the escalation
 
 `escalation-NNN.md` names: what was being implemented, what stopped it, what the orchestrator
@@ -306,6 +314,8 @@ system checks.
 <Documents>/Orchestration/<repo-name>/run-001/
   run.md                    append-only: plan, status, what happened
   source-verdict.md         copy of the committee verdict that seeded this run
+  source-plan.md            driver-written: the plan that seeded a run with no committee verdict
+  asked-questions.md        driver-written: questions already escalated in this chain, if any
   findings/
     f001-<slug>.md          one finder query, one file
   tasks/

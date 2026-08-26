@@ -161,6 +161,44 @@ async function scenario(name, script, maxJudgements = 3) {
   return { out, seen };
 }
 
+const PLAN_TEXT = "# Plan\n\nMove the retry budget into the scheduler and delete the per-worker copy.\n";
+
+// A plan chain uses the same stage stubs as any other: the point of the entrance is that everything
+// after iteration 1 is the ordinary driver, so the stubs must not know which entrance was used.
+async function planScenario(name, script, maxJudgements = 3) {
+  reset();
+  const planFile = path.join(tmp, "plan.md");
+  writeFileSync(planFile, PLAN_TEXT);
+  const { runStage, seen } = makeStages(script);
+  const out = await runChain(
+    {
+      fromPlan: planFile,
+      repo: tmp,
+      project: PROJECT,
+      maxJudgements,
+      judgementTimeout: "1m",
+      runTimeout: "1m",
+    },
+    { runStage },
+  );
+  console.log(`\n--- ${name}: ${out.status} (${out.message})`);
+  return { out, seen, planFile };
+}
+
+// `reset()` empties the fixture directory, so anything the case needs on disk is written by
+// `prepare` afterwards rather than before the call.
+async function expectPlanRefusal(name, fromPlan, reason, extra = {}, prepare = null) {
+  reset();
+  if (prepare) prepare();
+  const { runStage, seen } = makeStages([{ outcome: "shipped" }]);
+  const out = await runChain(
+    { fromPlan, repo: tmp, project: PROJECT, maxJudgements: 1, judgementTimeout: "1m", runTimeout: "1m", ...extra },
+    { runStage },
+  );
+  check(out.reason === reason, name, JSON.stringify(out));
+  check(seen.length === 0, `${name}: the refusal spawns nothing`, JSON.stringify(seen.map((s) => s.kind)));
+}
+
 async function adoptionAttempt(fixtureOptions = {}, request = {}) {
   reset();
   const fixture = makeAdoptionFixture(fixtureOptions);
@@ -371,6 +409,143 @@ await expectAdoptionRefusal("missing nonce fails closed", { includeNonce: false 
   const text = logs.length ? readFileSync(path.join(judgeRoot, logs[0]), "utf8") : "";
   check(/escalated:/.test(text), "the log names the escalated question");
   check(/judgement j002 opened/.test(text), "and records the second judgement opening");
+}
+
+// ---------------------------------------------------------------- starting from a plan
+
+// 6. A plan start ships without ever opening a judgement.
+{
+  const { out, seen, planFile } = await planScenario("plan start ships", [{ outcome: "shipped" }], 1);
+  const judgements = readdirSync(judgeRoot).filter((name) => /^judgement-\d{3}$/.test(name));
+  const rdir = path.join(runRoot, "run-001");
+  const copy = path.join(rdir, "source-plan.md");
+  check(out.status === "shipped", "a plan start ships", JSON.stringify(out));
+  check(judgements.length === 0, "a plan start opens no judgement directory", JSON.stringify(judgements));
+  check(
+    seen.length === 1 && seen[0].kind === "orchestrator",
+    "a plan start spawns exactly one stage, and it is the orchestrator",
+    JSON.stringify(seen.map((s) => s.kind)),
+  );
+  check(existsSync(copy) && readFileSync(copy, "utf8") === PLAN_TEXT, "the driver copies the plan to source-plan.md itself");
+  check(
+    seen[0].prompt.includes(copy) && !seen[0].prompt.includes("source-verdict.md"),
+    "the orchestrator is pointed at source-plan.md and never at a verdict",
+  );
+  // The exact failure a null verdict would produce at launch, hours into an unattended chain.
+  check(!/\bundefined\b|\bNaN\b/.test(seen[0].prompt), "a missing verdict never reaches the prompt as text");
+  check(
+    out.links.map((l) => `${l.kind}:${l.outcome}`).join(" ") === "plan:no-verdict run:shipped",
+    "the outcome record says the chain had no verdict",
+    out.links.map((l) => `${l.kind}:${l.outcome}`).join(" "),
+  );
+  check(out.links[0].file === planFile && /^[a-f0-9]{64}$/.test(out.links[0].sha256 ?? ""), "and binds the plan by hash");
+}
+
+// 7. A plan start spends iteration 1, exactly as an adopted judgement does.
+{
+  const { out, seen } = await planScenario(
+    "plan start at the cap",
+    [{ outcome: "escalated", question: ESCALATION_A }],
+    1,
+  );
+  check(out.status === "stopped" && /cap/.test(out.message), "a plan start counts as the first capped iteration", out.message);
+  check(/0 judgement\(s\)/.test(out.message), "and the cap message does not claim a judgement was opened", out.message);
+  check(seen.filter((s) => s.kind === "arbiter").length === 0, "the capped plan chain opens no arbiter");
+}
+
+// 8. An escalation from a plan run opens the chain's first committee — and hands it the escalation,
+//    not the plan. This is the check that pins the escalation decision: with the plan in the problem
+//    position instead, a committee handed "here is what to build" can return a verdict against the
+//    plan the caller passed to declare that question settled, and run 2 merges it unattended.
+{
+  const { out, seen, planFile } = await planScenario(
+    "plan start escalates into a committee",
+    [{ outcome: "escalated", question: ESCALATION_A }, { outcome: "shipped" }],
+    2,
+  );
+  const arbiters = seen.filter((s) => s.kind === "arbiter");
+  const orchestrators = seen.filter((s) => s.kind === "orchestrator");
+  const escalation = path.join(runRoot, "run-001", "escalation-001.md");
+  check(arbiters.length === 1, "the escalation opened the chain's first committee", `${arbiters.length} arbiter stage(s)`);
+  check(
+    arbiters.length === 1 && arbiters[0].prompt.includes(`The problem to judge is in the file ${escalation}`),
+    "the escalation is the problem the committee judges",
+  );
+  check(arbiters.length === 1 && arbiters[0].prompt.includes(planFile), "the plan is named as standing context");
+  check(
+    arbiters.length === 1 && /Judge the question in the file above, not the plan\./.test(arbiters[0].prompt),
+    "and the arbiter is told which of the two to judge",
+  );
+  check(
+    arbiters.length === 1 && !arbiters[0].prompt.includes("This judgement was opened by an orchestration escalation recorded in"),
+    "the ordinary reopen framing, which puts the standing problem first, is not used",
+  );
+  check(
+    arbiters.length === 1 && /Write your own D1 from it/.test(arbiters[0].prompt),
+    "the new arbiter still writes its own D1",
+  );
+  check(
+    orchestrators.length === 2 && orchestrators[1].prompt.includes(path.join(runRoot, "run-002", "source-plan.md")),
+    "run 2 is reminded that the plan is still the standing work",
+  );
+  check(
+    orchestrators.length === 2 && orchestrators[1].prompt.includes("j001-verdict.md"),
+    "and still receives the verdict that answered the escalation",
+  );
+  check(out.status === "shipped", "the plan chain then shipped", out.status);
+  check(
+    out.links.map((l) => `${l.kind}:${l.outcome}`).join(" ") === "plan:no-verdict run:escalated judgement:verdict run:shipped",
+    "the record walks plan → run → judgement → run",
+    out.links.map((l) => `${l.kind}:${l.outcome}`).join(" "),
+  );
+}
+
+// 9. The plan refusal matrix. A plan is caller-supplied input, so it is checked for existence and
+//    carriage and nothing else — no marker, no nonce, and deliberately no already-used check.
+{
+  reset();
+  await expectPlanRefusal("a missing plan is refused", path.join(tmp, "nope.md"), "plan_missing");
+  await expectPlanRefusal("a relative plan is refused", "plan.md", "plan_not_absolute");
+  await expectPlanRefusal("a directory is refused", tmp, "plan_not_file");
+
+  const empty = path.join(tmp, "empty.md");
+  await expectPlanRefusal("an empty plan is refused", empty, "plan_empty", {}, () =>
+    writeFileSync(empty, "   \n\n"));
+
+  const planFile = path.join(tmp, "plan.md");
+  await expectPlanRefusal(
+    "a plan and an adopted judgement together are refused",
+    planFile,
+    "plan_and_judgement_conflict",
+    { fromJudgement: path.join(judgeRoot, "judgement-007") },
+    () => writeFileSync(planFile, PLAN_TEXT),
+  );
+}
+
+// 10. The repeat-question brake travels as a file, not inline.
+//
+//     It used to be interpolated at full length, which put the third run's launch over the
+//     transport's command-line ceiling — a chain refused at its last stage for a reason that has
+//     nothing to do with the work.
+{
+  const { seen } = await scenario("brake list travels as a file", [
+    { outcome: "escalated", question: ESCALATION_A },
+    { outcome: "shipped" },
+  ]);
+  const orchestrators = seen.filter((s) => s.kind === "orchestrator");
+  const askedFile = path.join(runRoot, "run-002", "asked-questions.md");
+  check(orchestrators.length === 2, "two runs ran", `${orchestrators.length}`);
+  check(!/asked-questions\.md/.test(orchestrators[0].prompt), "the first run has no asked-questions file to read");
+  check(orchestrators[1].prompt.includes(askedFile), "the second run's prompt names the asked-questions file");
+  check(/already sent 1 question/.test(orchestrators[1].prompt), "and says how many questions it holds");
+  check(
+    !/workers cannot observe each other/.test(orchestrators[1].prompt),
+    "the question text itself is no longer interpolated into the command line",
+  );
+  check(
+    existsSync(askedFile) && /workers cannot observe each other/.test(readFileSync(askedFile, "utf8")),
+    "the file holds the full question the driver matched on",
+  );
 }
 
 rmSync(tmp, { recursive: true, force: true });

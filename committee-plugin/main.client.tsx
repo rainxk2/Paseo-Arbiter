@@ -503,6 +503,38 @@ function StatusPill({ label, tone }: { label: string; tone: keyof typeof TONE })
   );
 }
 
+/**
+ * Says where a card's settings are obeyed, for the two cards that are not obeyed everywhere.
+ *
+ * `loop.json` is read by the chain driver and by nothing else. Invoking /committee or /orchestration
+ * by hand makes the invoking session the Arbiter or the Orchestrator, and neither one looks the file
+ * up — a user changed the Orchestrator's model and Fast setting here, saw "Applied", and nothing
+ * happened, because they were running /orchestration in their own chat. Every other card is read by
+ * whatever launches its role, so only the chain-only case needs a word.
+ *
+ * It sits beside "Applied" because "Applied" is what gets misread: the file really was written, and
+ * that reads as "in effect". Outlined rather than filled, because the badges next to it report a
+ * state that changes and this reports a property of the slot that does not — `TONE` is good/bad
+ * only, and scope is neither.
+ */
+const SCOPE_BADGE = "Chains only";
+
+function ScopePill({ theme }: { theme: PluginTheme }) {
+  return (
+    <View
+      style={{
+        paddingVertical: 3,
+        paddingHorizontal: 10,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: theme.colors.foregroundMuted,
+      }}
+    >
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>{SCOPE_BADGE}</Text>
+    </View>
+  );
+}
+
 type Draft = { provider: string; model: string; thinking: string; mode: string; fast: boolean };
 type ProviderInfo = {
   id: string;
@@ -565,7 +597,7 @@ function SlotCard({
   theme,
   onSaved,
 }: {
-  slot: { key: string; label: string; note: string; file: string } & Draft;
+  slot: { key: string; label: string; note: string; scope: string; file: string } & Draft;
   providers: ProviderInfo[];
   styles: Styles;
   theme: PluginTheme;
@@ -650,6 +682,7 @@ function SlotCard({
           label={provider?.status === "ready" ? "Ready" : "Not Ready"}
           tone={provider?.status === "ready" ? "good" : "bad"}
         />
+        {slot.scope ? <ScopePill theme={theme} /> : null}
         {note ? <Text style={styles.danger}>{note}</Text> : null}
       </View>
       {/* The badge says whether it is usable; this says why not, because "Not Ready" on its own
@@ -658,6 +691,9 @@ function SlotCard({
         <Text style={styles.danger}>{notReadyReason(provider.label, provider.status, provider.error)}</Text>
       ) : null}
       <Text style={styles.muted}>{slot.note}</Text>
+      {/* The badge is what carries the glance; this says what "Chains only" costs you, because
+          "Chains only" alone cannot be acted on. */}
+      {slot.scope ? <Text style={styles.muted}>{slot.scope}</Text> : null}
 
       <Picker
         label="Provider"

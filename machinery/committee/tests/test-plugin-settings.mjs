@@ -124,6 +124,40 @@ try {
     "independent Fast off deletes independentFast",
   );
 
+  // Two cards in this panel configure agents that only the chain driver ever launches: `loop.json`
+  // is read by loop-run.mjs and by nothing else, and invoking /committee or /orchestration by hand
+  // makes the invoking session the Arbiter or the Orchestrator. A user changed the Orchestrator's
+  // model here, saw "Applied", and nothing happened. The card has to say so where it is edited.
+  {
+    const settings = readSettingsImpl();
+    const scoped = settings.slots.filter((slot) => slot.scope).map((slot) => slot.key).sort();
+    eq(JSON.stringify(scoped), JSON.stringify(["arbiter", "orchestrator"]), "exactly the two loop slots are marked chain-only");
+    for (const slot of settings.slots) {
+      const fromLoop = slot.file === "loop";
+      check(
+        Boolean(slot.scope) === fromLoop,
+        `${slot.key}: the scope note follows the file that only the driver reads`,
+        `file=${slot.file} scope=${JSON.stringify(slot.scope)}`,
+      );
+      check(typeof slot.scope === "string", `${slot.key}: every slot carries a scope string`);
+    }
+    has(settings.slots.find((s) => s.key === "arbiter").scope, "/committee", "the Arbiter's note names the command that ignores it");
+    has(settings.slots.find((s) => s.key === "orchestrator").scope, "/orchestration", "the Orchestrator's note names the command that ignores it");
+
+    // The field must survive the wire. SlotSchema is a z.object, which strips unknown keys, so a
+    // server-only change would make the badge silently never render — the same class of bug as the
+    // dead card it exists to explain.
+    const rpcSource = readFileSync(path.resolve(HERE, "../../../committee-plugin/rpc.ts"), "utf8");
+    const slotSchema = rpcSource.slice(rpcSource.indexOf("const SlotSchema"), rpcSource.indexOf("});", rpcSource.indexOf("const SlotSchema")));
+    check(/\bscope:\s*z\.string\(\)/.test(slotSchema), "SlotSchema declares scope, so the server's value is not stripped in transit");
+
+    // A new SLOTS field must stay out of the config file: writeSettingsImpl walks a fixed list of
+    // names, and this is the check that says so rather than assuming it.
+    writeSettingsImpl(slotInput("orchestrator", false));
+    const written = readJson("loop").orchestrator;
+    check(!Object.prototype.hasOwnProperty.call(written, "scope"), "scope is never written into loop.json", JSON.stringify(written));
+  }
+
   const calls = [];
   const fakePaseo = {
     providers: {

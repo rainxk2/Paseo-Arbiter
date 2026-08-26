@@ -148,21 +148,23 @@ export function writeConfigImpl(name: ConfigName, text: string) {
  * listing groups it under Committee by role while keeping it visibly apart from the seats.
  */
 const SLOTS = [
-  { key: "c1", group: "committee", file: "seats", objectKey: "c1", prefix: "",
+  { key: "c1", group: "committee", file: "seats", objectKey: "c1", prefix: "", scope: "",
     label: "Seat C1", note: "A committee member. Analysis only — never edits the repository." },
-  { key: "c2", group: "committee", file: "seats", objectKey: "c2", prefix: "",
+  { key: "c2", group: "committee", file: "seats", objectKey: "c2", prefix: "", scope: "",
     label: "Seat C2", note: "The second member. A different provider decorrelates the two readings." },
   { key: "arbiter", group: "committee", file: "loop", objectKey: "arbiter", prefix: "",
+    scope: "Only a chain reads this. Run /committee yourself and your own session is the Arbiter — nothing here applies.",
     label: "Arbiter", note: "Not a seat. Frames the problem, reads the evidence, writes the verdict — and never reads the seat file." },
-  { key: "finder", group: "orchestration", file: "roles", objectKey: "finder", prefix: "",
+  { key: "finder", group: "orchestration", file: "roles", objectKey: "finder", prefix: "", scope: "",
     label: "Finder", note: "Locates code and describes structure. Read-only." },
-  { key: "implementer", group: "orchestration", file: "roles", objectKey: "implementer", prefix: "",
+  { key: "implementer", group: "orchestration", file: "roles", objectKey: "implementer", prefix: "", scope: "",
     label: "Implementer", note: "Writes the change in its own worktree and commits it there." },
-  { key: "reviewer", group: "orchestration", file: "roles", objectKey: "reviewer", prefix: "",
+  { key: "reviewer", group: "orchestration", file: "roles", objectKey: "reviewer", prefix: "", scope: "",
     label: "Reviewer", note: "Reads the diff against the brief." },
-  { key: "reviewer.independent", group: "orchestration", file: "roles", objectKey: "reviewer", prefix: "independent",
+  { key: "reviewer.independent", group: "orchestration", file: "roles", objectKey: "reviewer", prefix: "independent", scope: "",
     label: "Cross-review", note: "Checks the review. The runner refuses to reuse the reviewer's provider, so pick a different one." },
   { key: "orchestrator", group: "orchestration", file: "loop", objectKey: "orchestrator", prefix: "",
+    scope: "Only a chain reads this. Run /orchestration yourself and your own session is the Orchestrator — nothing here applies.",
     label: "Orchestrator", note: "Drives the run, cross-verifies the review, and merges. Never edits a file." },
 ] as const;
 
@@ -210,6 +212,7 @@ export function readSettingsImpl() {
       group: s.group,
       label: s.label,
       note: s.note,
+      scope: s.scope,
       file: s.file as ConfigName,
       provider: get("provider"),
       model: get("model"),

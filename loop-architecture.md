@@ -249,11 +249,15 @@ machinery failure or a human who chooses to step in — not for an imperfect inp
 There is deliberately **no third directory tree**. A chain is reconstructed from the artifacts:
 
 - an orchestration run's `source-verdict.md` names the judgement it came from
+- a run that came from no judgement carries `source-plan.md` instead, naming the plan it started from
 - a judgement's D1 names the escalation file it was seeded by
-- both are append-only and neither is edited after writing
+- all are append-only and none is edited after writing
 
 So `j001 → r001 → escalation-001 → j002 → r002` is walkable from either end, and the cap is a
-count over that walk. A separate chain database would be a fourth thing to keep consistent with the
+count over that walk. A chain started from a plan walks `plan → r001 → escalation-001 → j001 → r002`:
+the run numbering runs ahead of the judgement numbering, because the first run precedes the first
+judgement. Nothing in the code cares — runs and judgements are numbered independently — but a reader
+who assumes `jNNN` always precedes `rNNN` will read that tree backwards. A separate chain database would be a fourth thing to keep consistent with the
 three that already exist.
 
 ## Directory layout
@@ -267,6 +271,7 @@ three that already exist.
 <Documents>/Orchestration/<repo>/run-001/        ← facts and code
   run.md
   source-verdict.md            names judgement-001
+  source-plan.md               a plan-started run: names no judgement, because there is none
   findings/f001-<slug>.md
   tasks/t001/{brief,result,blocker,review-1,review-2}.md
   decisions.md

@@ -118,6 +118,21 @@ const ESCALATION_B =
   "## Question\n\nShould the cache be invalidated on write or expire on a timer, given that " +
   "readers tolerate a stale entry for one minute?\n";
 
+// What the brake list looked like AT THE MOMENT the stage was launched, which is the only moment
+// that matters to a real agent: it is handed a path and reads it on its first turn. Every other
+// assertion about that file in this suite runs after the chain has returned, by which time a write
+// deferred until after the launch has landed and looks identical. Moving the driver's writeFileSync
+// to after runStage kept all five suites green until this recorded the launch instead of the
+// aftermath, while every braked orchestrator was pointed at a file that did not exist yet.
+function brakeAtLaunch(prompt) {
+  const m = /Before escalating anything, read (.+?): the (\d+) question\(s\)/.exec(String(prompt || ""));
+  if (!m) return null;
+  const file = m[1];
+  const existed = existsSync(file);
+  const numbered = existed ? (readFileSync(file, "utf8").match(/^\d+\. /gm) || []).length : 0;
+  return { file, stated: Number(m[2]), existed, numbered };
+}
+
 // Records what the driver asked of each stage, so the test can assert on the seed rather than only
 // on the final status.
 function makeStages(script) {
@@ -125,7 +140,7 @@ function makeStages(script) {
   let judgement = 0;
   let run = 0;
   const runStage = async ({ kind, prompt, cwd }) => {
-    seen.push({ kind, cwd, prompt });
+    seen.push({ kind, cwd, prompt, brake: brakeAtLaunch(prompt) });
     if (kind === "arbiter") {
       judgement += 1;
       const jid = `j${String(judgement).padStart(3, "0")}`;
@@ -418,6 +433,17 @@ const HOSTILE_QUESTION =
   check(second.prompt.includes(askedFile), "the second orchestrator is told the absolute path of that list");
   check(/escalat/i.test(second.prompt), "  and told what the list is for");
 
+  // The list must be on disk when the agent starts, not merely by the time the chain returns, and
+  // the count the prompt asserts must be the count the file holds. Both are claims the prompt makes
+  // about a file; neither was cross-checked against the file until now.
+  check(second.brake !== null, "  and the brake sentence matches the one the driver documents");
+  check(second.brake?.existed === true, "  and that file exists at the moment the stage is launched");
+  check(
+    second.brake !== null && second.brake.stated === second.brake.numbered,
+    "  and the count the prompt states is the count the file holds",
+    second.brake ? `${second.brake.stated} stated, ${second.brake.numbered} in file` : "no brake",
+  );
+
   // ...and none of the question is in the prompt any more.
   check(!second.prompt.includes("cache hit rate"), "no part of the question text reaches the prompt");
   check(!second.prompt.includes("%"), "no percent sign from an agent's sentence reaches the command line");
@@ -450,6 +476,19 @@ const HOSTILE_QUESTION =
   check(/retry budget/.test(one) && !/cache be invalidated/.test(one), "the second run's list holds the first question only");
   check(/retry budget/.test(two) && /cache be invalidated/.test(two), "the third run's list holds both");
   check(two.length > one.length, "the list on disk grows with the chain", `${one.length} then ${two.length}`);
+
+  // Every braked run must find its list already on disk, and the count the prompt asserts must be
+  // the count the file holds. The one-question case cannot see a count that is merely hard-coded to
+  // one, so the claim is pinned here, where the third run carries two.
+  for (const o of orchestrators.slice(1)) {
+    check(o.brake?.existed === true, `run at ${path.basename(o.cwd)}: its list exists when it launches`);
+  }
+  const third = orchestrators[2];
+  check(
+    third.brake !== null && third.brake.stated === third.brake.numbered && third.brake.numbered === 2,
+    "the third run is told two questions, and two is what its file holds",
+    third.brake ? `${third.brake.stated} stated, ${third.brake.numbered} in file` : "no brake",
+  );
 
   // The property that keeps the ceiling reachable, asserted on the real prompts the driver built:
   // the file grew and the prompt did not.

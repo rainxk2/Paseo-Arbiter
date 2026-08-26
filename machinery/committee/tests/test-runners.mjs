@@ -1305,6 +1305,20 @@ section("loop — both stage launches fit the ceiling, and each base prompt fits
     percentQuestion,
   );
 
+  // Not one sentence. A rendering that only handled "<digit>%" would pass the case above and still
+  // put a percent on the command line for every shape below, which is the same class of anecdotal
+  // fixture as the padded "q0"s that hid this in the first place.
+  for (const raw of [
+    "Throughput improved by 40%.",
+    "Is 50%-60% acceptable, or (at 99%) too tight?",
+    "Should %TEMP% be honoured when the role runner resolves a brief path?",
+    "%",
+  ]) {
+    writeFileSync(path.join(capDir, "escalation-003.md"), `# Escalation\n\n## Question\n\n${raw}\n`);
+    const rendered = escalationQuestion(capDir);
+    check(!rendered.includes("%"), `  no percent survives ${JSON.stringify(raw)}`, rendered);
+  }
+
   const percentPrompt = orchestratorPrompt({
     dir: runDir(PROJECT),
     runNo: 14,

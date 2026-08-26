@@ -36,19 +36,20 @@ and the machinery must not perform the reload or restart the daemon.
 
 ## Rules
 
-- **Deploy the library before the skill mirrors.** Copy and md5-verify all four files under
-  `machinery/committee/lib/` (the transport and fast-launch bridge) before syncing any
-  `machinery/skills/**` mirror. Every runner destructures `assertFastMode` from the shared transport
-  at module load; if a runner lands before the updated transport, every runner (fast or ordinary)
-  fails with a module-load `TypeError`. The existing partial-sync rule applies: disagreeing live
-  files are worse than no deploy.
-- **Sync skills from t002 or newer.** `machinery/skills/**` deploys to all three mirrors and now
-  carries the daemon-safety rule added in t002. Deploying skills from a commit older than t002's
-  merge would erase that rule; verify by md5 after copying to catch a partial or stale sync.
-
 - **Deploy is a copy, verified by md5.** After copying, every live mirror of a file must hash
   identical to the repo copy. A partial sync is worse than none — the mirrors disagreeing is a
   bug class of its own.
+- **Deploy the library before the skill mirrors.** Copy and md5-verify all four files under
+  `machinery/committee/lib/` (the transport and fast-launch bridge) before syncing any
+  `machinery/skills/**` mirror. Every runner destructures `assertFastMode` from the shared transport
+  at module load, so a stale transport leaves it `undefined` rather than failing the import: the
+  runner then dies with `TypeError: assertFastMode is not a function` at its first config check, fast
+  or ordinary. When a seat pin already exists, the committee runner catches that TypeError and
+  reports it as `pin_unreadable`, so a mis-ordered deploy can masquerade as a corrupted pin. The
+  existing partial-sync rule applies: disagreeing live files are worse than no deploy.
+- **Sync skills from t002 or newer.** `machinery/skills/**` deploys to all three mirrors and now
+  carries the daemon-safety rule added in t002. Deploying skills from a commit older than t002's
+  merge would erase that rule; verify by md5 after copying to catch a partial or stale sync.
 - **Deploy last.** The machinery being deployed is usually the machinery currently running the
   chain that changed it. Replace live files only after every other task's review has passed, so
   no role is mid-flight on a runner that changes under it.

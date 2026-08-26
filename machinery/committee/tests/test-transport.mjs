@@ -639,7 +639,7 @@ section("assertShellSafe");
 
 // ---------------------------------------------------------------- the ceiling's upper bound
 
-// The section above pins the ceiling from BELOW: a vector exactly on it must be accepted, so the
+/// The section above pins the ceiling from BELOW: a vector exactly on it must be accepted, so the
 // constant cannot be a merely small number. Nothing pinned it from ABOVE, and that left this
 // branch's own thesis unguarded — MAX_COMMAND_LINE could be set to 7920, or to cmd.exe's documented
 // 8191, and every suite stayed green, exit 0. The next person reasoning from 8191 — the exact
@@ -648,7 +648,7 @@ section("assertShellSafe");
 // and die at exit 255 "The input line is too long", destroying the named command_line_too_long the
 // ceiling exists to buy. Until this section existed, the measured wall lived only in a comment.
 //
-// The wall is DERIVED here, from the shim that causes it, and the derivation is then checked against
+// The wall is DERIVED here, from the shims that cause it, and the derivation is then checked against
 // the one number that came from execution. Two expansions sit between the string assertShellSafe
 // counts and the line cmd.exe breaks on, so the wall is not 8191:
 //
@@ -662,14 +662,25 @@ section("assertShellSafe");
 // from — read below rather than asserted. MAX_PATH caps any Windows path at 260, so the deepest CLI
 // a resolver can ever return gives the worst-case wall: the number every ceiling must stand below on
 // every machine, not just on the one the measurement was taken on.
+//
+// BOTH RESOLVER CANDIDATES. resolvePaseo returns one of two paths on win32, and the previous version
+// of this section derived the worst case of only the first. The second — `~/.local/bin\paseo.cmd` —
+// is a forwarding shim whose last line is `call "<bundled>" %*`, so it adds a stage: what
+// assertShellSafe counts is the SHORT fallback path while the line that breaks still carries the
+// bundled install's long expansion. Both effects push the same way, and 7529 was therefore the worst
+// case of one shim rather than of the resolver. The transport already recorded that this shim puts
+// the wall at 7887 on the measured install; its MAX_PATH shape was never derived at all.
 section("MAX_COMMAND_LINE stands below the worst case of the wall it was measured against");
 {
   const CMD_LINE_LIMIT = 8191; // cmd.exe's documented limit, which applies to the EXPANDED line
   const MAX_PATH = 260;
-  // The install the wall was measured on, and the shim's last line as installed at
-  // resources/bin/paseo.cmd. Spelled out so the expansion is read, not described.
+  // The install the wall was measured on, and the shims' last lines as installed at
+  // resources/bin/paseo.cmd and ~/.local/bin/paseo.cmd. Spelled out so the expansion is read, not
+  // described.
   const MEASURED_CLI = String.raw`C:\Users\Lua\AppData\Local\Programs\Paseo\resources\bin\paseo.cmd`;
+  const MEASURED_FALLBACK = String.raw`C:\Users\Lua\.local\bin\paseo.cmd`;
   const MEASURED_WALL = 7919; // the one number here that came from execution, not from arithmetic
+  const FALLBACK_WALL = 7887; // the same wall reached through the forwarding shim
 
   const expandedPrefix = (cli) => {
     const resources = `${cli.slice(0, cli.lastIndexOf("\\"))}\\..`;
@@ -679,48 +690,115 @@ section("MAX_COMMAND_LINE stands below the worst case of the wall it was measure
       `"${resources}\\app.asar\\node_modules\\@getpaseo\\cli\\dist\\index.js" `
     );
   };
-  // assertShellSafe counts `"<cli>" ` where the batch line carries the prefix above.
+  // The forwarding shim's own last line. It does not reach the CLI itself: it re-expands `%*` into
+  // `call "<bundled>" …`, and the bundled shim then expands that into the prefix above.
+  const callPrefix = (bundled) => `call ${T.winQuote(bundled)} `;
+  // assertShellSafe counts `"<cli>" ` where the binding batch line carries expandedPrefix(bundled).
   const countedPrefix = (cli) => `${T.winQuote(cli)} `;
-  const wallFor = (cli) => CMD_LINE_LIMIT - expandedPrefix(cli).length + countedPrefix(cli).length;
+  const wallFor = (bundled, resolved = bundled) =>
+    CMD_LINE_LIMIT - expandedPrefix(bundled).length + countedPrefix(resolved).length;
+
+  // Both resolver candidates still exist and still have the shapes derived here. Without this the
+  // derivation could go on describing an installation layout the resolver stopped returning.
+  const transportSource = readFileSync(TEST_ROOTS.transport, "utf8");
+  check(
+    /"Programs", "Paseo", "resources", "bin", "paseo\.cmd"/.test(transportSource),
+    "resolvePaseo still returns the bundled resources/bin shim on win32",
+  );
+  check(
+    /homedir\(\), "\.local", "bin", "paseo\.cmd"/.test(transportSource),
+    "and still falls back to the ~/.local/bin forwarding shim",
+  );
 
   eq(
     wallFor(MEASURED_CLI),
     MEASURED_WALL,
-    "the shim expansion reproduces the wall that was measured by execution",
+    "the bundled shim's expansion reproduces the wall that was measured by execution",
   );
+  eq(
+    wallFor(MEASURED_CLI, MEASURED_FALLBACK),
+    FALLBACK_WALL,
+    "and the forwarding shim reproduces the lower wall the transport records for it",
+  );
+
+  // Which stage binds is derived, not assumed. Three lines exist at once — the one assertShellSafe
+  // counts, wrapped by cmd.exe; the forwarding shim's `call` line; and the bundled shim's expansion
+  // — and each is subject to the same 8191. The last is binding only while it is the longest, and
+  // that has to stay true at MAX_PATH as well as on this install, or every figure below is derived
+  // from the wrong line.
+  const SHELL_WRAPPER = `cmd.exe /d /s /c ""`.length + 20; // `shell: true`, a fixed +39
+  eq(SHELL_WRAPPER, 39, "the shell:true wrapper costs the fixed 39 characters the transport names");
 
   const TAIL = String.raw`\resources\bin\paseo.cmd`;
   const deepestCli = `C:\\${"d".repeat(MAX_PATH - TAIL.length - 3)}${TAIL}`;
   eq(deepestCli.length, MAX_PATH, "the worst case is a CLI path at the full MAX_PATH length");
-  const worstCaseWall = wallFor(deepestCli);
+  // The shortest path any resolver can return for the forwarding shim: a bare drive root plus the
+  // literal tail resolvePaseo appends to homedir(). This is a BOUND, not a prediction — a real home
+  // directory is longer, and every character of it raises the wall. The worst case has to be derived
+  // from the bound, because the ceiling has to hold on a machine nobody has measured.
+  const FALLBACK_TAIL = String.raw`\.local\bin\paseo.cmd`;
+  const shortestFallback = `C:${FALLBACK_TAIL}`;
+
+  for (const [label, bundled] of [["as measured", MEASURED_CLI], ["at MAX_PATH", deepestCli]]) {
+    check(
+      callPrefix(bundled).length < expandedPrefix(bundled).length,
+      `${label}: the forwarding shim's call line is shorter than the expansion it feeds ` +
+        `(${callPrefix(bundled).length} < ${expandedPrefix(bundled).length}), so the expansion is the binding line`,
+    );
+    check(
+      SHELL_WRAPPER + countedPrefix(shortestFallback).length < expandedPrefix(bundled).length,
+      `${label}: and so is the wrapped line assertShellSafe counts ` +
+        `(${SHELL_WRAPPER + countedPrefix(shortestFallback).length} < ${expandedPrefix(bundled).length})`,
+    );
+  }
+
+  const worstDirect = wallFor(deepestCli);
+  const worstFallback = wallFor(deepestCli, shortestFallback);
   check(
-    worstCaseWall < MEASURED_WALL,
-    `a deeper install lowers the wall (${worstCaseWall} at MAX_PATH vs ${MEASURED_WALL} as measured)`,
+    worstDirect < MEASURED_WALL,
+    `a deeper install lowers the wall (${worstDirect} at MAX_PATH vs ${MEASURED_WALL} as measured)`,
   );
+  check(
+    worstFallback < worstDirect,
+    `and reaching that install through the forwarding shim lowers it further (${worstFallback} vs ${worstDirect}), ` +
+      "because the short path is what gets counted and the long one is what runs",
+  );
+  const worstCaseWall = Math.min(worstDirect, worstFallback);
 
   check(
     T.MAX_COMMAND_LINE < worstCaseWall,
-    `the ceiling stands below the worst-case measured wall (${T.MAX_COMMAND_LINE} < ${worstCaseWall})`,
+    `the ceiling stands below the worst case of BOTH shims (${T.MAX_COMMAND_LINE} < ${worstCaseWall})`,
   );
   check(
-    T.MAX_COMMAND_LINE < MEASURED_WALL,
-    `and below the wall as it was measured (${T.MAX_COMMAND_LINE} < ${MEASURED_WALL})`,
+    T.MAX_COMMAND_LINE < FALLBACK_WALL && T.MAX_COMMAND_LINE < MEASURED_WALL,
+    `and below both walls as they were measured (${T.MAX_COMMAND_LINE} < ${FALLBACK_WALL} < ${MEASURED_WALL})`,
   );
 
-  // The transport carries the same three figures in prose. If the derivation here and the reasoning
-  // there ever disagree, one of them is wrong and neither will say so on its own.
-  const transportSource = readFileSync(TEST_ROOTS.transport, "utf8");
-  check(
-    new RegExp(`=\\s*${MEASURED_WALL}\\b`).test(transportSource),
-    `the transport still names ${MEASURED_WALL} as the wall its ceiling stands back from`,
+  // The transport carries these figures in prose. If the derivation here and the reasoning there
+  // ever disagree, one of them is wrong and neither will say so on its own.
+  //
+  // ANCHORED to the sentences that make the claims. The previous version asked whether the strings
+  // "340" and "68" appeared ANYWHERE in a 600-line file, which two digit strings will do for reasons
+  // having nothing to do with the derivation. Proven: rewriting the derivation to read
+  // "8191 − 512 + 96 = 7919" — arithmetic nonsense — while leaving the digits alive in an unrelated
+  // note above it printed both prose checks as OK.
+  const expandedLen = expandedPrefix(MEASURED_CLI).length;
+  const countedLen = countedPrefix(MEASURED_CLI).length;
+  const MINUS = "[-\u2212]";
+  const named = (pattern, label) => check(new RegExp(pattern).test(transportSource), label);
+  named(`=\\s*${MEASURED_WALL}\\b`, `the transport still names ${MEASURED_WALL} as the wall its ceiling stands back from`);
+  named(
+    `\\(${countedLen} chars\\)[^\\n]*${expandedLen}-character prefix`,
+    `  and still names the ${expandedLen}-character expansion of the ${countedLen}-character prefix, in the sentence that claims it`,
   );
-  check(
-    transportSource.includes(String(expandedPrefix(MEASURED_CLI).length)) &&
-      transportSource.includes(String(countedPrefix(MEASURED_CLI).length)),
-    `and still names the ${expandedPrefix(MEASURED_CLI).length}-character expansion of a ` +
-      `${countedPrefix(MEASURED_CLI).length}-character prefix that produces it`,
+  named(
+    `8191\\s*${MINUS}\\s*${expandedLen}\\s*\\+\\s*${countedLen}\\s*=\\s*${MEASURED_WALL}`,
+    "  and still shows the subtraction that produces it, with all three numbers in it",
   );
+  named(`\\b${FALLBACK_WALL}\\b`, `  and still names ${FALLBACK_WALL} for the forwarding shim`);
+  named(`\\b${worstCaseWall}\\b`, `  and still names ${worstCaseWall} as the worst case both shims have to clear`);
 }
+
 
 section("launchFastAgent ??the prompt travels only in the payload file");
 {

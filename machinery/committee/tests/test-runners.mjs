@@ -998,12 +998,13 @@ section("loop ??detached environment, inherited transport environment, and entry
 
 // ---------------------------------------------------------------- provenance
 
-// One claim, repeated in five places across four files, and false in all of them: the command-line
-// argument guard was credited to "Judgement 002, converged verdict". Re-verified here before this
-// check was written. The comment and the constant both arrive fully formed in baseline commit
-// 37229b1, authored 2026-08-25 12:58:54, while the j002 verdict file it cites was not written until
-// 20:30:32 that evening — seven and a half hours later. j002 judged worktree lifecycle and Arbiter
-// adoption; the word "cmd.exe" does not appear in it, nor "command line", nor any ceiling.
+/// One claim, repeated in five places across four files, and false in all of them: the command-line
+// argument guard was credited to "Judgement 002, converged verdict". Re-verified before this check
+// was written, and again when it was widened. The comment and the constant both arrive fully formed
+// in baseline commit 37229b1, authored 2026-08-25 12:58:54, while the j002 verdict file it cites was
+// not written until 20:30:32 that evening and its first round did not open until 19:57 — seven hours
+// later. j002 judged worktree lifecycle and Arbiter adoption; "cmd.exe" does not appear anywhere in
+// its directory, nor "command line", nor "winQuote", nor any ceiling.
 //
 // Four of the five were still standing after the credit was called false and one instance deleted,
 // including the sentence deleted from the transport, still present verbatim in the role runner. A
@@ -1012,23 +1013,74 @@ section("loop ??detached environment, inherited transport environment, and entry
 //
 // The REASONING those comments carry — guard the whole argument vector, not the prompt alone — is
 // correct on its own and stays. Only the attribution goes, and this keeps it gone.
-section("provenance — no runner credits judgement 002 for the command-line guard");
+//
+// TWO SPELLINGS AND FIVE FILES. The first version of this check searched /judgement\s+002/i over the
+// four .mjs sources. It matched neither `j002` — the form jidOf() actually produces, and the form
+// the prose uses — nor the architecture document, where the claim also lived. Restoring
+// `// j002's verdict applies here too` at the role runner's guard left all 354 runner checks and all
+// five suites green.
+//
+// A bare j002 search would be wrong in the other direction: j002 is a real judgement and this
+// repository legitimately names it — as the worked example of a walkable chain, and as the proof
+// that the committee protocol ran. What is false is j002 credited FOR THIS SUBJECT, so both halves
+// are required, and the subject is matched over a small window because a wrapped paragraph puts the
+// id and the claim on different lines. That window is how loop-architecture.md:432 was found on the
+// way: it credited j002 with finding the `winQuote`/percent defect in the transport, which the same
+// timestamps refute — and the excerpt-labelling defect it names alongside was already fixed in
+// j001's round-2 document at 13:45, hours before j002 opened.
+section("provenance — nothing credits judgement 002 for the command-line guard");
 {
-  const CREDIT = /judgement\s+002/i;
+  const CREDIT_ID = /\bj002\b|\bjudgement\s+002\b/i;
+  const SUBJECT =
+    /argument[ -]vector|command[ -]line|shell guard|assertShellSafe|winQuote|cmd\.exe|MAX_COMMAND_LINE|percent|ceiling/i;
+  const WINDOW = 2;
+  const flaggedLines = (text) => {
+    const lines = text.split("\n");
+    return lines
+      .map((line, i) => [i + 1, line])
+      .filter(([, line]) => CREDIT_ID.test(line))
+      .filter(([n]) => SUBJECT.test(lines.slice(Math.max(0, n - 1 - WINDOW), n + WINDOW).join(" ")));
+  };
+
+  const architecture = path.join(path.dirname(REPO_MARKER), "loop-architecture.md");
   const sources = [
     ["lib/paseo-transport.mjs", readFileSync(TEST_ROOTS.transport, "utf8")],
     ["committee/spawn-round.mjs", src("committee/spawn-round.mjs")],
     ["orchestration/run-role.mjs", src("orchestration/run-role.mjs")],
     ["arbiter-loop/loop-run.mjs", src("arbiter-loop/loop-run.mjs")],
   ];
-  for (const [name, text] of sources) {
-    const hits = text
-      .split("\n")
-      .map((line, i) => [i + 1, line])
-      .filter(([, line]) => CREDIT.test(line));
-    check(hits.length === 0, `${name} carries no judgement-002 credit`, hits.map(([n]) => `line ${n}`).join(", "));
+  // The document ships with the repository, beside DEPLOY.md, not with the deployed machinery.
+  // Missing where it should be present is a failure rather than a skip: a check that quietly covers
+  // one file fewer than it claims is the shape of the gap being closed here.
+  if (IS_REPOSITORY_LAYOUT) {
+    check(existsSync(architecture), "the architecture document is where the provenance check expects it", architecture);
+    if (existsSync(architecture)) sources.push(["loop-architecture.md", readFileSync(architecture, "utf8")]);
   }
+  for (const [name, text] of sources) {
+    const hits = flaggedLines(text);
+    check(
+      hits.length === 0,
+      `${name} credits judgement 002 with nothing about the command line`,
+      hits.map(([n, line]) => `line ${n}: ${line.trim().slice(0, 70)}`).join(" | "),
+    );
+  }
+
+  // Non-vacuity, both directions, against text written here rather than against whatever the sources
+  // happen to say today. The rule has to tell a credit from an ordinary mention or it is either
+  // useless or unusable.
+  const fires = (text) => flaggedLines(text).length > 0;
+  check(fires("// Guard the whole argument vector. j002's verdict applies here too."), "the rule catches the j002 spelling");
+  check(
+    fires("// Guard the whole argument vector, not the prompt alone.\n// Judgement 002, converged verdict, decided this."),
+    "and the prose spelling, wrapped onto a line of its own",
+  );
+  check(
+    !fires("So `j001 → r001 → escalation-001 → j002 → r002` is walkable from either end."),
+    "and leaves an ordinary mention of j002 alone",
+  );
+  check(!fires("// The ceiling stands below the wall that was measured."), "and does not fire on the subject with no credit beside it");
 }
+
 
 // ---------------------------------------------------------------- loop: escalation question
 

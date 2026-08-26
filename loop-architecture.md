@@ -417,7 +417,7 @@ foundation, and the rules below are the residue of live failures — they are no
 | Evidence manifest | **proven** — the gate fired correctly on a real mid-judgement change and stopped j001 |
 | Cross-critique (R2) | **proven** — one member moved and named what moved it |
 | Committee failure paths | **proven** — relaunch refusal, disclosure refusal, procedural error file |
-| Argument-vector guard | **implemented and shared** — j002's own verdict, now in the one transport both layers import |
+| Argument-vector guard | **implemented and shared** — one transport both layers import, after the committee runner grew a guard the role runner silently lacked |
 | R3 | not run |
 | Orchestration roles | **proven** — run 001: finder → implementer → reviewer → cross-review → merge |
 | Cross-verification | **proven** — two reviews, different providers, each ran the tests itself |
@@ -429,11 +429,14 @@ foundation, and the rules below are the residue of live failures — they are no
 | Label-scoped recovery and duplicate guards | **implemented** — `paseo ls --label` is AND, and nonce reservations keep the driver, committee, and role runner from crossing generations |
 | Permission handling | **implemented** — roles use non-interactive modes; a persistent permission request becomes `blocked_on_permission` after a short grace window |
 
-The committee found two real defects in its own transport during j002: `winQuote` does not
-neutralise `%`, so a judgement directory containing a `%VAR%` pair would have launched members in
-the wrong directory silently; and the round-2 document labelled excerpt blocks relative to the
-reader, which is false in a byte-identical document. Both are fixed. That is the loop's first
-useful output, and it was produced before the loop was finished.
+Two real defects in the committee's own machinery were found and fixed while it was being built:
+`winQuote` does not neutralise `%`, so a judgement directory containing a `%VAR%` pair would have
+launched members in the wrong directory silently; and the round-2 document labelled excerpt blocks
+relative to the reader, which is false in a byte-identical document. Both are fixed, and neither is
+credited to a judgement here. This paragraph used to credit one, and the timestamps refute it; the
+refutation is recorded in the provenance section of `test-runners.mjs`, which now also enforces it.
+A pedigree nobody can check is worse than none — it makes a decision look taken when nobody took
+it, which is how the 2000-character ceiling survived unexamined for as long as it did.
 
 ## Decisions taken
 

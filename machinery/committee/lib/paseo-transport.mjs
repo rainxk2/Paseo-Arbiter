@@ -141,14 +141,22 @@ export function winQuote(value) {
 //
 // The wall moves 2 characters per character of install-path depth (the resources directory appears
 // three times in the expanded prefix and the CLI path once here) and 1:1 with vendor growth in that
-// last line. It is 7887 via the `~/.local/bin\paseo.cmd` fallback shim, which adds a `call` stage.
-// MAX_PATH caps a Windows path at 260, so the deepest install a resolver can return puts the wall at
-// 7529 — the worst case any ceiling has to stand below, and the bound the tests hold this one to.
+// last line. MAX_PATH caps a Windows path at 260, so the deepest bundled install a resolver can
+// return puts this wall at 7529.
 //
-// 6000 leaves 1919 characters of allowance. Install-path depth cannot consume it — MAX_PATH caps
-// the whole path at 260 — and it absorbs nearly 6x growth in the shim's last line, and clears the
-// 7887 fallback. It admits ten of the driver's escalation rounds, so the next prompt that grows
-// does not land back here. Raising it is a decision, not a fix: the room it buys is not free.
+// resolvePaseo has a SECOND win32 candidate, and it is the lower one. `~/.local/bin\paseo.cmd` is a
+// forwarding shim whose last line is `call "<bundled>" %*`, so what is counted here is the short
+// fallback path while the line that breaks still carries the bundled install's long expansion. Both
+// effects push the same way: it is 7887 on the install measured above, and at the deepest bundled
+// install a resolver can return it is 7292 — the worst case any ceiling has to stand below, and the
+// bound the tests hold this one to. 7529 was the worst case of one shim, not of the resolver.
+//
+// 6000 is unchanged by that correction and still stands 1292 below it. Install-path depth cannot
+// consume the allowance — MAX_PATH caps the whole path at 260 — and it absorbs nearly 6x growth in
+// the shim's last line. The driver's escalation brake no longer scales with the chain at all (it
+// names a file rather than carrying the questions), so the launches that grow are the ones a person
+// grows by writing a longer prompt, which is where a budget tighter than this ceiling catches them.
+// Raising it is a decision, not a fix: the room it buys is not free.
 export const MAX_COMMAND_LINE = 6000;
 
 export function assertShellSafe(cli, args) {

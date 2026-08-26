@@ -37,7 +37,18 @@ const {
   resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
   lastJsonObject, readAgentState, inspectAgent, sleep, parseDuration,
   makeProgressWatcher, IDLE_GRACE_MS, PERMISSION_GRACE_MS, findAgentByLabels, staggerSameProvider,
+  assertFastMode,
 } = T;
+
+async function launchFastAgent(options, dependencies) {
+  try {
+    const fast = await import(pathToFileURL(path.join(path.dirname(LIB), "paseo-fast-launch.mjs")).href);
+    return await fast.launchFastAgent(options, dependencies);
+  } catch (error) {
+    if (error && typeof error === "object" && !error.reason) error.reason = "fast_bridge_unavailable";
+    throw error;
+  }
+}
 
 const DEFAULT_MAX_JUDGEMENTS = 3;
 const DEFAULT_JUDGEMENT_TIMEOUT = "60m";
@@ -48,8 +59,8 @@ const DEFAULT_RUN_TIMEOUT = "90m";
 function loopConfig() {
   const p = path.join(process.env.COMMITTEE_HOME || path.join(homedir(), ".committee"), "loop.json");
   const fallback = {
-    arbiter: { provider: "claude", model: "claude-opus-5", thinking: "high", mode: "bypassPermissions" },
-    orchestrator: { provider: "claude", model: "claude-opus-5", thinking: "high", mode: "bypassPermissions" },
+    arbiter: { provider: "claude", model: "claude-opus-5", thinking: "high", mode: "bypassPermissions", fast: false },
+    orchestrator: { provider: "claude", model: "claude-opus-5", thinking: "high", mode: "bypassPermissions", fast: false },
   };
   if (!existsSync(p)) return fallback;
   try {
@@ -58,6 +69,19 @@ function loopConfig() {
   } catch {
     return fallback;
   }
+}
+
+function loopConfigFastError(cfg) {
+  for (const role of ["arbiter", "orchestrator"]) {
+    const fast = assertFastMode(cfg?.[role]?.fast, `${role}.fast`);
+    if (!fast.ok) {
+      return {
+        reason: "loop_config_fast_invalid",
+        message: `${role}.fast is invalid: ${fast.reason}: ${fast.detail}`,
+      };
+    }
+  }
+  return null;
 }
 
 // The chain has no permission approver, so a mode that can prompt would leave a stage waiting
@@ -129,18 +153,59 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
 
   const sane = assertPromptSane(prompt, [cwd]);
   if (!sane.ok) return { ok: false, reason: sane.reason };
-  const safe = assertShellSafe(resolvePaseo(), args);
-  if (!safe.ok) return { ok: false, reason: safe.reason, detail: safe.detail };
+  if (cfg.fast === true && (!cfg.provider || !cfg.model)) {
+    return {
+      ok: false,
+      reason: "fast_mode_capability_unanswerable",
+      detail: "Fast mode requires an exact provider and model",
+    };
+  }
+  if (cfg.fast !== true) {
+    const safe = assertShellSafe(resolvePaseo(), args);
+    if (!safe.ok) return { ok: false, reason: safe.reason, detail: safe.detail };
+  }
 
   // Same provider, same CLI home, same state database: two of them booting together corrupts it.
   // The stage deadline starts after this courtesy wait, so the configured working time is not
   // silently consumed by a stagger intended only to protect the provider's state database.
   await staggerSameProvider(cfg.provider);
   const deadlineMs = Date.now() + parseDuration(timeout);
-  const res = await runPaseo(args, { timeoutMs: 60000 });
+  let res;
+  let fastError = null;
+  if (cfg.fast === true) {
+    try {
+      const launched = await launchFastAgent(
+        {
+          fast: true,
+          provider: cfg.provider,
+          model: cfg.model,
+          cwd,
+          initialPrompt: prompt,
+          title,
+          labels,
+          ...(cfg.thinking ? { thinking: cfg.thinking } : {}),
+          ...(cfg.mode ? { mode: cfg.mode } : {}),
+        },
+        { timeoutMs: 60000 },
+      );
+      res = { code: 0, out: JSON.stringify(launched), err: "" };
+    } catch (error) {
+      fastError = error;
+      const timedOut = error?.reason === "fast_bridge_timeout";
+      res = {
+        code: timedOut ? null : 1,
+        out: "",
+        err: String(error?.message || error),
+        reason: error?.reason || "fast_bridge_failed",
+        ...(timedOut ? { timedOut: true } : {}),
+      };
+    }
+  } else {
+    res = await runPaseo(args, { timeoutMs: 60000 });
+  }
   const parsed = lastJsonObject(res.out);
   let agentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
-  const launchTimedOut = res.timedOut === true || res.reason === "launch_timeout";
+  const launchTimedOut = res.timedOut === true || res.reason === "launch_timeout" || fastError?.reason === "fast_bridge_timeout";
   let recovery = null;
   if (launchTimedOut && !agentId) {
     try {
@@ -160,7 +225,10 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
     const detail = recovery
       ? `${recovery.status}${recovery.reason ? `:${recovery.reason}` : ""}`
       : "not_attempted";
-    return { ok: false, reason: "launch_timeout", detail, agentId: null };
+    return { ok: false, reason: fastError?.reason || "launch_timeout", detail: fastError?.message || detail, agentId: null };
+  }
+  if (fastError && !agentId) {
+    return { ok: false, reason: fastError.reason || "fast_bridge_failed", detail: fastError.message || String(fastError) };
   }
   if (!agentId && res.code !== 0) {
     return { ok: false, reason: "spawn_failed", detail: (res.err || res.out).trim().slice(0, 400) };
@@ -862,8 +930,11 @@ async function main() {
 
   // Validate first, detach second: a bad argument should be reported to the caller that can still
   // read it, not written to a log nobody knows to open.
-  const modeError = loopConfigModeError(loopConfig());
+  const cfg = loopConfig();
+  const modeError = loopConfigModeError(cfg);
   if (modeError) fail(modeError.reason, modeError.message);
+  const fastError = loopConfigFastError(cfg);
+  if (fastError) fail(fastError.reason, fastError.message);
   if (o.detach) return relaunchDetached(argv);
 
   return runChain(o);
@@ -925,6 +996,10 @@ export async function runChain(o, { runStage = runDriver } = {}) {
     const modeError = loopConfigModeError(cfg);
     if (modeError) {
       return await finish(chainLog, "failed", `${modeError.reason}: ${modeError.message}`, links);
+    }
+    const fastError = loopConfigFastError(cfg);
+    if (fastError) {
+      return await finish(chainLog, "failed", `${fastError.reason}: ${fastError.message}`, links, fastError.reason);
     }
   }
 

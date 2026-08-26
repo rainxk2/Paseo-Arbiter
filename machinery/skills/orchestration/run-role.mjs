@@ -39,8 +39,18 @@ const T = await import(pathToFileURL(LIB).href);
 const {
   resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
   lastJsonObject, inspectAgent, readAgentState, findAgentByLabels, outputState, awaitCompletion,
-  parseDuration, staggerSameProvider,
+  parseDuration, staggerSameProvider, assertFastMode,
 } = T;
+
+async function launchFastAgent(options, dependencies) {
+  try {
+    const fast = await import(pathToFileURL(path.join(path.dirname(LIB), "paseo-fast-launch.mjs")).href);
+    return await fast.launchFastAgent(options, dependencies);
+  } catch (error) {
+    if (error && typeof error === "object" && !error.reason) error.reason = "fast_bridge_unavailable";
+    throw error;
+  }
+}
 
 const ROLES = ["finder", "implementer", "reviewer"];
 const STUB_MARKER = "<!-- orchestration role stub";
@@ -68,6 +78,15 @@ function readRolesConfig() {
     if (!cfg[role] || typeof cfg[role].provider !== "string" || !cfg[role].provider.trim()) {
       fail("roles_config_invalid", `Role ${role} needs a provider in ${p}.`);
     }
+  }
+  for (const [role, field] of [
+    ["finder", "fast"],
+    ["implementer", "fast"],
+    ["reviewer", "fast"],
+    ["reviewer", "independentFast"],
+  ]) {
+    const fast = assertFastMode(cfg[role][field], `${role}.${field}`);
+    if (!fast.ok) fail("roles_config_invalid", `${p}: ${fast.reason}: ${fast.detail}`);
   }
   return cfg;
 }
@@ -333,6 +352,11 @@ const stateOf = (file) => outputState(file, STUB_MARKER);
 function rolePrompt({ role, dir, brief, out, task, worktree, repo }) {
   const parts = ["Use the orchestration-role skill and follow it exactly."];
   parts.push(`Your role: ${role}. Run directory: ${dir}. Task id: ${task}.`);
+
+  // Roles run inside the daemon; a restart killed two runs before they could report.
+  parts.push(
+    "Never run `paseo daemon stop` or `paseo daemon restart`: you run inside that daemon, so stopping it kills you and this whole run. Every other paseo command is fine. If your brief wants a daemon setting or log level changed, do not restart it — write what you need in your result file and stop.",
+  );
 
   // The finder's working directory is the run directory, which holds this run's own files and no
   // source at all. Told nothing else, it reports every file as absent — on a verification run it
@@ -679,6 +703,7 @@ async function modeRun(o) {
   let model = roleCfg.model || null;
   let mode = roleCfg.mode || null;
   let thinking = roleCfg.thinking || null;
+  let fast = roleCfg.fast === true;
   if (o.independent) {
     const first = readFirstReviewProvider(o.dir, o.task, o.attempt);
     const alt = cfg.reviewer.independentProvider || cfg.finder.provider;
@@ -693,6 +718,7 @@ async function modeRun(o) {
       // fall back to the mode that provider already uses elsewhere, or let it default.
       mode = cfg.reviewer.independentMode || (cfg[roleForProvider(cfg, alt)] || {}).mode || null;
       thinking = cfg.reviewer.independentThinking || roleCfg.thinking || null;
+      fast = cfg.reviewer.independentFast === true;
     }
   }
 
@@ -751,12 +777,24 @@ async function modeRun(o) {
   if (!sane.ok) return withReworkWarning({ result: "failure", reason: sane.reason, role: o.role, task: o.task, prompt });
   args[args.length - 1] = prompt;
 
+  if (fast === true && (!provider || !model)) {
+    return withReworkWarning({
+      result: "failure",
+      reason: "fast_mode_capability_unanswerable",
+      role: o.role,
+      task: o.task,
+      detail: "Fast mode requires an exact provider and model",
+    });
+  }
+
   // Judgement 002's verdict applies here too: guard the whole argument vector, not the prompt
   // alone. This runner had no guard at all until the transport was shared — the exact drift that
   // made sharing it worth doing.
-  const safe = assertShellSafe(resolvePaseo(), args);
-  if (!safe.ok) {
-    return withReworkWarning({ result: "failure", reason: safe.reason, role: o.role, task: o.task, detail: safe.detail });
+  if (fast !== true) {
+    const safe = assertShellSafe(resolvePaseo(), args);
+    if (!safe.ok) {
+      return withReworkWarning({ result: "failure", reason: safe.reason, role: o.role, task: o.task, detail: safe.detail });
+    }
   }
 
   const reservationResult = await reserveLaunch({
@@ -778,11 +816,53 @@ async function modeRun(o) {
   let agentId = null;
   let completionState = null;
   let launchTimedOut = false;
+  let fastError = null;
   // The stagger is outside the role deadline: the role gets its full configured working time.
   await staggerSameProvider(provider);
   const deadlineMs = Date.now() + parseDuration(o.timeout);
 
-  res = await runPaseo(args, { timeoutMs: 60000 });
+  if (fast === true) {
+    try {
+      const launched = await launchFastAgent(
+        {
+          fast: true,
+          provider,
+          model,
+          cwd,
+          initialPrompt: prompt,
+          title: `Orchestration ${runLabel.toUpperCase()} ${roleTitle} ${String(o.task).toUpperCase()}${titleAttempt}`,
+          labels: launchLabels,
+          ...(thinking ? { thinking } : {}),
+          ...(mode ? { mode } : {}),
+          ...(o.role === "implementer" && o.worktree
+            ? {
+                worktreeSlug: `${runLabel}-${o.task}`,
+                newBranch: `${runLabel}-${o.task}`,
+                newWorkspace: "worktree",
+              }
+            : o.role === "implementer" && o.attempt > 1 && recordedWorkspace
+              ? { workspace: recordedWorkspace.workspaceId }
+              : o.worktree
+                ? { newWorkspace: "worktree" }
+                : {}),
+        },
+        { timeoutMs: 60000 },
+      );
+      res = { code: 0, out: JSON.stringify(launched), err: "" };
+    } catch (error) {
+      fastError = error;
+      const timedOut = error?.reason === "fast_bridge_timeout";
+      res = {
+        code: timedOut ? null : 1,
+        out: "",
+        err: String(error?.message || error),
+        reason: error?.reason || "fast_bridge_failed",
+        ...(timedOut ? { timedOut: true } : {}),
+      };
+    }
+  } else {
+    res = await runPaseo(args, { timeoutMs: 60000 });
+  }
   const parsed = lastJsonObject(res.out);
   const parsedAgentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
   if (res.timedOut === true || res.reason === "launch_timeout") {
@@ -799,16 +879,28 @@ async function modeRun(o) {
       releaseReservation(agentFile, reservationNonce);
       return withReworkWarning({
         result: "failure",
-        reason: "launch_timeout",
+        reason: fastError?.reason || "launch_timeout",
         role: o.role,
         task: o.task,
         output: out,
         provider,
-        detail: recovered && recovered.reason ? recovered.reason : "agent_not_found",
+        detail: fastError?.message || (recovered && recovered.reason ? recovered.reason : "agent_not_found"),
       });
     }
   } else {
     agentId = parsedAgentId;
+  }
+  if (fastError && !agentId) {
+    releaseReservation(agentFile, reservationNonce);
+    return withReworkWarning({
+      result: "failure",
+      reason: fastError.reason || "fast_bridge_failed",
+      role: o.role,
+      task: o.task,
+      output: out,
+      provider,
+      detail: fastError.message || String(fastError),
+    });
   }
   if (res.code !== 0 && !agentId) {
     releaseReservation(agentFile, reservationNonce);

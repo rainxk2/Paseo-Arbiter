@@ -53,6 +53,26 @@ function lift(text, name) {
   throw new Error(`unbalanced: ${name}`);
 }
 
+// Lifts one BLOCK out of a source file: the text matched by `head` through the brace it opens.
+//
+// `lift` needs a named function, and some of what has to be tested is not one — a guard inside a
+// 400-line CLI body cannot be lifted by name and cannot be driven by driving its enclosing function.
+// Executing the block itself is weaker than driving the runner (the block runs outside its own
+// scope, on stubs) but it is the shipped text, and it answers the question a structural regex
+// cannot: does the code DO anything with the answer it just asked for.
+function liftBlock(text, head) {
+  const m = head.exec(text);
+  if (!m) throw new Error(`block not found: ${head}`);
+  const open = text.indexOf("{", m.index);
+  if (open < 0 || open >= m.index + m[0].length) throw new Error(`block head opens no brace: ${head}`);
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === "{") depth++;
+    else if (text[i] === "}" && --depth === 0) return text.slice(m.index, i + 1);
+  }
+  throw new Error(`unbalanced block: ${head}`);
+}
+
 // ---------------------------------------------------------------- committee: member prompt
 
 section("committee — the member prompt is the contract with a seat");
@@ -1134,24 +1154,50 @@ section("loop — both stage launches fit the ceiling, and each prompt fits its 
   const runDir = (project) => `${DOCS}\\Orchestration\\${project}\\run-014`;
   const lineLength = (args) => [TRANSPORT.winQuote(CLI), ...args.map(TRANSPORT.winQuote)].join(" ").length;
 
-  // Mirrors runDriver's argument vector flag for flag (loop-run.mjs:177-184), with each stage's own
-  // labels and title from its call site (:1089-1098 arbiter, :1142-1157 orchestrator).
+  // The vector is BUILT BY THE DRIVER, not mirrored here. The previous fixture spelled the flags
+  // out under a comment reading "Mirrors runDriver's argument vector flag for flag", and nothing
+  // enforced it: inserting `args.push("--tag", "v".repeat(99))` into runDriver left all 329 runner
+  // checks green while the real arbiter launch measured 2004 against a 2000-character budget. A
+  // comment is not a check. driverLaunchArgs is lifted out of the shipped source and called.
+  //
+  // Two things remain fixtures, and deliberately. The stage cfg is one: loopConfig() reads
+  // COMMITTEE_HOME/loop.json, and a measurement that changes with the operator's own settings
+  // measures nothing — so the slot is written out here and checked against the driver's fallback by
+  // key, so a new configurable flag that reaches the vector fails here rather than growing the real
+  // launch unmeasured. The labels and title are the other: they are literals at the two call sites
+  // inside runChain, which cannot be lifted without lifting the chain loop itself.
+  const driverLaunchArgs = new Function(`${lift(s, "driverLaunchArgs")}; return driverLaunchArgs;`)();
+  const CFG = { provider: "claude", model: "claude-opus-5", thinking: "high", mode: "bypassPermissions", fast: false };
+  const fallbackSlotKeys = (() => {
+    const m = /arbiter:\s*\{([^}]*)\}/.exec(lift(s, "loopConfig"));
+    return m ? m[1].split(",").map((kv) => kv.split(":")[0].trim()).filter(Boolean).sort().join(" ") : "";
+  })();
+  eq(
+    fallbackSlotKeys,
+    Object.keys(CFG).sort().join(" "),
+    "the measured stage config carries exactly the keys the driver's own fallback slot does",
+  );
+
   const orchestratorLaunch = (project, prompt) =>
-    lineLength([
-      "run", "--provider", "claude", "--model", "claude-opus-5",
-      "--thinking", "high", "--mode", "bypassPermissions",
-      "-d", "--cwd", runDir(project), "--title", "Loop Orchestrator R014",
-      "--label", `chain=${project}`, "--label", "stage=orchestrator", "--label", "run=r014",
-      "--json", prompt,
-    ]);
+    lineLength(
+      driverLaunchArgs({
+        cwd: runDir(project),
+        labels: [`chain=${project}`, "stage=orchestrator", "run=r014"],
+        title: "Loop Orchestrator R014",
+        prompt,
+        cfg: CFG,
+      }),
+    );
   const arbiterLaunch = (project, prompt) =>
-    lineLength([
-      "run", "--provider", "claude", "--model", "claude-opus-5",
-      "--thinking", "high", "--mode", "bypassPermissions",
-      "-d", "--cwd", judgementDir(project), "--title", "Loop Arbiter J003",
-      "--label", `chain=${project}`, "--label", "stage=arbiter", "--label", "judgement=j003",
-      "--json", prompt,
-    ]);
+    lineLength(
+      driverLaunchArgs({
+        cwd: judgementDir(project),
+        labels: [`chain=${project}`, "stage=arbiter", "judgement=j003"],
+        title: "Loop Arbiter J003",
+        prompt,
+        cfg: CFG,
+      }),
+    );
 
   // The per-question cap is READ from the driver, never chosen here. The previous fixture
   // hard-coded 400 under a comment asserting that escalationQuestion() slices to 400 — true then,
@@ -1402,8 +1448,12 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
   let fastSeatCalls = 0;
   let ordinarySeatCalls = 0;
   let seatShellGuards = 0;
+  let seatReservationsReleased = 0;
   let fastSeatLaunch = null;
-  const spawnSeat = new Function(
+  // Built through a factory so the refusal case below differs from the ordinary one in exactly one
+  // stub: the guard's answer. Everything else — the same lifted spawnSeat, the same counters — is
+  // shared, so a difference in what happens can only come from the guard.
+  const makeSpawnSeat = (overrides = {}) => new Function(
     "memberSkillInstalled",
     "releaseReservation",
     "seatLabels",
@@ -1426,10 +1476,10 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
     `${lift(committee, "spawnSeat")}; return spawnSeat;`,
   )(
     () => true,
-    () => {},
+    async () => { seatReservationsReleased++; },
     () => ["seat=c1"],
     () => "member prompt",
-    () => { seatShellGuards++; return { ok: true }; },
+    overrides.assertShellSafe ?? (() => { seatShellGuards++; return { ok: true }; }),
     () => "paseo",
     async () => {},
     () => 60000,
@@ -1452,6 +1502,7 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
     async () => { throw new Error("submitted evidence must not wait"); },
     60000,
   );
+  const spawnSeat = makeSpawnSeat();
   const fastPin = {
     seats: { c1: { provider: "codex", model: "gpt-fast", thinking: "high", mode: "full-access", fast: true } },
     agents: {},
@@ -1502,12 +1553,18 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
   let ordinaryDriverCalls = 0;
   let driverShellGuards = 0;
   let fastDriverLaunch = null;
-  // Built twice, from one parameter list, so the fast and fast-off stages differ only in the stubs
-  // that matter and in nothing else.
-  const makeRunDriver = ({ launchFastAgent, runPaseo }) =>
+  let ordinaryDriverArgs = null;
+  // The shipped vector builder, injected rather than stubbed: the guard is handed the argument
+  // vector runDriver really constructs, and the equality check below compares what reached the CLI
+  // against what that builder returns for the same stage.
+  const loopLaunchArgs = new Function(`${lift(loop, "driverLaunchArgs")}; return driverLaunchArgs;`)();
+  // Built three times, from one parameter list, so the fast, fast-off and refused stages differ only
+  // in the stubs that matter and in nothing else.
+  const makeRunDriver = ({ launchFastAgent, runPaseo, assertShellSafe }) =>
     new Function(
       "assertPromptSane",
       "assertShellSafe",
+      "driverLaunchArgs",
       "resolvePaseo",
       "staggerSameProvider",
       "parseDuration",
@@ -1524,7 +1581,8 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
       `${lift(loop, "runDriver")}; return runDriver;`,
     )(
       () => ({ ok: true }),
-      () => { driverShellGuards++; return { ok: true }; },
+      assertShellSafe ?? (() => { driverShellGuards++; return { ok: true }; }),
+      loopLaunchArgs,
       () => "paseo",
       async () => {},
       () => 60000,
@@ -1575,9 +1633,20 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
   // every non-fast stage launch with all five suites green. That is the most direct route back to
   // the overflow this branch exists to prevent: the guard would be gone and nothing would say so.
   const ordinaryRunDriver = makeRunDriver({
-    launchFastAgent: async () => { throw new Error("a fast-off driver stage must not use the bridge"); },
-    runPaseo: async () => {
+    // Counts BEFORE it throws. It used to throw without counting, which made
+    // `eq(fastDriverCalls, 1, "fast-off loop stage never touches the bridge")` unable to move: no
+    // driver mutation could change that number, so it reported OK for a driver that had just been
+    // changed to send every stage through the bridge. Proven — mutating `if (cfg.fast === true)` to
+    // `if (true)` printed that check as OK while two others failed. The seat runner's
+    // identically-worded check was never vacuous because both paths share one counter; this one now
+    // does too.
+    launchFastAgent: async () => {
+      fastDriverCalls++;
+      throw new Error("a fast-off driver stage must not use the bridge");
+    },
+    runPaseo: async (args) => {
       ordinaryDriverCalls++;
+      ordinaryDriverArgs = args;
       return { code: 0, out: JSON.stringify({ agentId: "ordinary-driver-agent" }), err: "" };
     },
   });
@@ -1598,13 +1667,123 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
   eq(ordinaryDriverCalls, 1, "fast-off loop stage uses paseo run");
   eq(fastDriverCalls, 1, "fast-off loop stage never touches the bridge");
   eq(driverShellGuards, 1, "fast-off loop stage uses the ordinary CLI shell guard");
+  // The vector that reached the CLI is the one the lifted builder produces for the same stage. This
+  // is what keeps the length section honest from the other end: a second copy of the flags built
+  // inside runDriver, or a push after the call, shows up here as an inequality.
+  eq(
+    JSON.stringify(ordinaryDriverArgs),
+    JSON.stringify(loopLaunchArgs({
+      cwd: "D:\\stage",
+      labels: ["stage=arbiter"],
+      title: "Loop Arbiter",
+      prompt: "driver prompt",
+      cfg: { provider: "codex", model: "gpt", mode: "full-access", thinking: "high", fast: false },
+    })),
+    "the vector that reached the CLI is exactly what the measured builder returns",
+  );
+
+  // ---- the guard's CONSEQUENCE, on all three runners.
+  //
+  // Every check above this point proves the guard is CALLED. None proved that its answer is obeyed,
+  // and the difference is the whole value of the guard: changing the line after the call to
+  // `if (false && !safe.ok) return {...}` leaves the call present, leaves SHELL_GUARD_SHAPE matching,
+  // and admits every overlong and percent-carrying launch — verified green on all three runners and
+  // on all five suites. So each runner is now driven with a guard that REFUSES, and what is asserted
+  // is that nothing launched.
+  let refusedDriverBridge = 0;
+  let refusedDriverPaseo = 0;
+  const refusedRunDriver = makeRunDriver({
+    assertShellSafe: () => ({ ok: false, reason: "command_line_too_long", detail: "9001 > 6000" }),
+    launchFastAgent: async () => { refusedDriverBridge++; return { agentId: "must-not-launch" }; },
+    runPaseo: async () => { refusedDriverPaseo++; return { code: 0, out: JSON.stringify({ agentId: "must-not-launch" }), err: "" }; },
+  });
+  const refusedDriverResult = await refusedRunDriver({
+    kind: "arbiter",
+    prompt: "driver prompt",
+    cwd: "D:\\stage",
+    labels: ["stage=arbiter"],
+    title: "Loop Arbiter",
+    timeout: "1m",
+    cfg: { provider: "codex", model: "gpt", mode: "full-access", thinking: "high", fast: false },
+    isDone: () => true,
+  });
+  eq(refusedDriverResult.ok, false, "a refused vector fails the loop stage");
+  eq(refusedDriverResult.reason, "command_line_too_long", "  under the guard's own reason");
+  eq(refusedDriverResult.detail, "9001 > 6000", "  carrying the guard's own detail");
+  eq(refusedDriverPaseo, 0, "  and the loop stage never reaches paseo run");
+  eq(refusedDriverBridge, 0, "  nor the fast bridge");
+
+  const seatReleasesBefore = seatReservationsReleased;
+  const refusedSpawnSeat = makeSpawnSeat({
+    assertShellSafe: () => ({ ok: false, reason: "argument_contains_percent", detail: "%TEMP%" }),
+  });
+  const refusedSeatResult = await refusedSpawnSeat({
+    dir: "D:\\judgement-001",
+    judgement: 1,
+    round: 1,
+    seat: "c1",
+    pin: { seats: { c1: { provider: "codex", model: "gpt", fast: false } }, agents: {}, reservations: {} },
+    timeout: "1m",
+    nonce: "nonce",
+    labels: ["seat=c1"],
+  });
+  eq(refusedSeatResult.status, "argument_contains_percent", "a refused vector fails the seat under the guard's reason");
+  eq(refusedSeatResult.detail, "%TEMP%", "  carrying the guard's own detail");
+  eq(ordinarySeatCalls, 1, "  and the seat never reaches paseo run");
+  eq(fastSeatCalls, 1, "  nor the fast bridge");
+  eq(
+    seatReservationsReleased - seatReleasesBefore,
+    1,
+    "  and the reservation it took is released rather than left held until it expires",
+  );
 
   // The role runner's half of the same asymmetry, which was never asserted at all — neither
   // direction. modeRun is a 400-line CLI body that cannot be lifted and driven the way spawnSeat and
-  // runDriver can, so its guard is pinned structurally instead: the exact `if (fast !== true)` head
-  // followed by the shared guard call. This is weaker than driving it — it proves the text, not the
-  // behaviour — but it does refuse the mutation that matters, since `if (false && fast !== true)`
-  // does not match. All three runners are checked with the one shape so none can drift alone again.
+  // runDriver can, so its guard is lifted as a BLOCK instead — the shipped `if (fast !== true) {…}`
+  // text, walked by braces — and executed with stubs. That is weaker than driving the whole runner,
+  // since the block runs outside its own function, but it asks the question the structural regex
+  // below cannot: does the runner DO anything with the answer. A body changed to
+  // `if (false && !safe.ok) return {...}` stops returning, and these checks fail.
+  const roleGuard = new Function(
+    "fast",
+    "args",
+    "o",
+    "assertShellSafe",
+    "resolvePaseo",
+    "withReworkWarning",
+    `${liftBlock(orchestration, /if \(fast !== true\) \{/)}\nreturn null;`,
+  );
+  const roleArgs = ["run", "--provider", "codex", "--json", "role prompt"];
+  const roleOptions = { role: "implementer", task: "t001" };
+  let roleGuardCalls = 0;
+  const roleRefusal = roleGuard(
+    false,
+    roleArgs,
+    roleOptions,
+    () => { roleGuardCalls++; return { ok: false, reason: "command_line_too_long", detail: "9001 > 6000" }; },
+    () => "paseo",
+    (value) => value,
+  );
+  eq(roleGuardCalls, 1, "the role runner asks the guard on a fast-off launch");
+  check(roleRefusal !== null, "a refused vector stops the role launch instead of falling through to it");
+  eq(roleRefusal && roleRefusal.reason, "command_line_too_long", "  under the guard's own reason");
+  eq(roleRefusal && roleRefusal.result, "failure", "  as a named failure result");
+  eq(roleRefusal && roleRefusal.task, "t001", "  naming the task it refused");
+  eq(
+    roleGuard(false, roleArgs, roleOptions, () => ({ ok: true }), () => "paseo", (value) => value),
+    null,
+    "an accepted vector falls through to the launch",
+  );
+  eq(
+    roleGuard(true, roleArgs, roleOptions, () => { throw new Error("a fast role must not use the CLI shell guard"); }, () => "paseo", (value) => value),
+    null,
+    "and a fast role never asks the CLI guard at all",
+  );
+
+  // The shape check stays, alongside the three consequence checks above rather than instead of them.
+  // It catches a different mutation: `if (false && fast !== true)` moves the guard's HEAD, which the
+  // consequence checks would not see because they call the block with `fast` already false. All
+  // three runners are checked with the one shape so none can drift alone again.
   const SHELL_GUARD_SHAPE =
     /if \((?:cfg\.)?fast !== true\) \{\s*(?:\/\/[^\n]*\n\s*)*const safe = assertShellSafe\(resolvePaseo\(\), args\);/;
   check(SHELL_GUARD_SHAPE.test(committee), "the seat runner guards every non-fast seat launch with the shared shell guard");

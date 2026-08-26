@@ -173,7 +173,16 @@ export async function anyInnerAgentAlive(labels, { run = runPaseo } = {}) {
   });
 }
 
-async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDone, innerLabels }) {
+/**
+ * Build the CLI argument vector for one stage launch.
+ *
+ * Separated from runDriver so the length test can measure the vector this driver actually sends
+ * rather than a replica of it. The replica was not hypothetical: a `--tag` flag added here left all
+ * 329 runner checks green while the real arbiter launch measured 2004 against a 2000-character
+ * budget, because the test was measuring its own copy of a comment that said "mirrors runDriver flag
+ * for flag" and nothing enforced it.
+ */
+function driverLaunchArgs({ cwd, labels, title, prompt, cfg }) {
   const args = ["run", "--provider", cfg.provider];
   if (cfg.model) args.push("--model", cfg.model);
   if (cfg.thinking) args.push("--thinking", cfg.thinking);
@@ -181,6 +190,11 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
   args.push("-d", "--cwd", cwd, "--title", title);
   for (const l of labels) args.push("--label", l);
   args.push("--json", prompt);
+  return args;
+}
+
+async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDone, innerLabels }) {
+  const args = driverLaunchArgs({ cwd, labels, title, prompt, cfg });
 
   const sane = assertPromptSane(prompt, [cwd]);
   if (!sane.ok) return { ok: false, reason: sane.reason };

@@ -5,7 +5,7 @@
 // source by name and evaluated. That is deliberate: it tests the shipped text rather than a copy,
 // so a change to the runner is a change to what is tested here.
 
-import { copyFileSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync, existsSync, appendFileSync } from "node:fs";
+import { copyFileSync, readFileSync, readdirSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, appendFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import os from "node:os";
@@ -988,10 +988,18 @@ section("loop ??detached environment, inherited transport environment, and entry
     },
   );
   const callerKeys = ["PASEO_AGENT_ID", "PASEO_AGENT_CWD", "PASEO_WORKSPACE_ID"];
-  const previous = Object.fromEntries(callerKeys.map((key) => [key, process.env[key]]));
+  const previous = Object.fromEntries([...callerKeys, "ARBITER_LOOP_LOG"].map((key) => [key, process.env[key]]));
+  let problemLog = null;
+  let planLog = null;
   try {
     for (const key of callerKeys) process.env[key] = "caller-" + key;
-    relaunchDetached(["--problem", "C:\\problem.md", "--detach"]);
+    delete process.env.ARBITER_LOOP_LOG;
+    problemLog = relaunchDetached(["--problem", "C:\\problem.md", "--detach"]).log;
+    // A detached chain that fails at launch has nowhere else to say so, and the log path used to be
+    // read as argv[indexOf("--problem") + 1]. With --problem absent that indexOf returns -1 and the
+    // expression resolves to argv[0], so a plan chain would have written its only failure record to
+    // a file literally named "--detach.log" in whatever directory the caller happened to be in.
+    planLog = relaunchDetached(["--detach", "--from-plan", "C:\\plan.md"]).log;
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
@@ -999,6 +1007,8 @@ section("loop ??detached environment, inherited transport environment, and entry
     }
   }
   check(!!spawnOptions && callerKeys.every((key) => !(key in spawnOptions.env)), "detached stages scrub all caller PASEO binding keys");
+  eq(problemLog, "C:\\problem.md.log", "a detached chain logs beside its problem file");
+  eq(planLog, "C:\\plan.md.log", "a detached plan chain logs beside its plan, not beside argv[0]");
   const transportSource = readFileSync(TEST_ROOTS.transport, "utf8");
   check(/env:\s*process\.env/.test(transportSource), "runPaseo continues to inherit the caller environment");
 
@@ -1014,11 +1024,95 @@ section("loop ??detached environment, inherited transport environment, and entry
     const same = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
     same(flags, ["--problem", "--repo", "--project", "--max-judgements"], "plugin start vector has exactly four chain flags");
     check(!startVector.includes("--from-judgement"), "plugin start vector has no adoption flag");
+    // Deliberate, not an omission: Route C is CLI/skill-invoked only. The old branch shipped a
+    // Start-tab button that passed a flag older deployed drivers do not have — a button whose only
+    // effect on that driver is `bad_argument` — and the operator does not use that surface.
+    check(!startVector.includes("--from-plan"), "plugin start vector has no plan flag: Route C is CLI/skill-invoked only");
   }
 
   const worktreeRepo = path.join(os.homedir(), ".paseo", "worktrees", "generated-project");
   const guarded = await DRIVER.runChain({ problem: "unused", repo: worktreeRepo, maxJudgements: 1 }, { runStage: async () => ({ ok: true }) });
   eq(guarded.reason, "repo_inside_paseo_worktrees", "entry guard refuses a worktree as the repository");
+}
+
+// ---------------------------------------------------------------- loop: the CLI's own argument refusals
+
+// `plan_and_problem_conflict` and `plan_unsafe` live in `main()`, which no test imported: the whole
+// conflict block could be deleted and every suite still passed, exit 0. SKILL.md calls that refusal
+// the point of the flag — a flag that accepts a value and changes nothing is the bug the entrance
+// was added to fix — so it is exercised through the real entry point, the way a caller meets it:
+// argv in, a JSON reason and an exit code out. (runChain refuses the same two conflicts by name,
+// and test-reopen.mjs drives those; this is the other half of "through BOTH runChain and main()".)
+//
+// The child is pointed at a throwaway COMMITTEE_HOME whose loop.json fails the noninteractive-mode
+// gate, and at a throwaway repository under the OS temp directory. That is deliberate, not
+// decoration: `--from-plan` with a guard deleted would otherwise reach `runChain` and launch a real
+// orchestrator. The mode gate runs after every check below and before the chain, so nothing this
+// child can do spawns an agent, and the assertion at the end proves no chain tree was created.
+section("loop — the CLI refuses conflicting and uncarriable plan arguments");
+{
+  const home = mkdtempSync(path.join(os.tmpdir(), "loop-cli-guard-"));
+  const docs = path.join(home, "docs");
+  mkdirSync(path.join(home, "lib"), { recursive: true });
+  for (const file of ["paseo-transport.mjs", "paseo-fast-launch.mjs", "fast-launch-protocol.mjs"]) {
+    copyFileSync(path.join(TEST_ROOTS.committeeHome, "lib", file), path.join(home, "lib", file));
+  }
+  writeFileSync(
+    path.join(home, "loop.json"),
+    JSON.stringify({
+      arbiter: { provider: "claude", model: "claude-opus-5", mode: "acceptEdits" },
+      orchestrator: { provider: "claude", model: "claude-opus-5", mode: "acceptEdits" },
+    }),
+  );
+  const repo = path.join(home, "repo");
+  mkdirSync(repo, { recursive: true });
+  const plan = path.join(home, "plan.md");
+  writeFileSync(plan, "# Plan\n\nSplit the scheduler.\n");
+  const problem = path.join(home, "problem.md");
+  writeFileSync(problem, "# Problem\n\nThe scheduler is one function.\n");
+
+  const cli = (args) => {
+    const res = spawnSync(process.execPath, [TEST_ROOTS.driver, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, COMMITTEE_HOME: home, COMMITTEE_DOCS: docs },
+    });
+    const json = /\{[\s\S]*\}\s*$/.exec(res.stdout || "");
+    let parsed = null;
+    try {
+      parsed = json ? JSON.parse(json[0]) : null;
+    } catch {
+      /* the raw output is reported by the failing check */
+    }
+    return { code: res.status, parsed, out: `${res.stdout}${res.stderr}`.trim().slice(0, 400) };
+  };
+
+  const refusal = (args, reason, label) => {
+    const { code, parsed, out } = cli(args);
+    check(parsed && parsed.reason === reason, label, parsed ? JSON.stringify(parsed) : out);
+    check(code === 1, `${label}: exits non-zero`, `exit ${code}`);
+  };
+
+  refusal(
+    ["--from-plan", plan, "--problem", problem, "--repo", repo],
+    "plan_and_problem_conflict",
+    "a plan and a problem together are refused",
+  );
+  refusal(
+    ["--from-plan", plan, "--from-judgement", path.join(home, "judgement-001"), "--repo", repo],
+    "plan_and_judgement_conflict",
+    "a plan and an adopted judgement together are refused",
+  );
+  refusal(
+    ["--from-plan", path.join(home, "plan\nunsafe.md"), "--repo", repo],
+    "plan_unsafe",
+    "a plan path the command line cannot carry is refused",
+  );
+  // The control: the harness really does reach past the conflict checks into validation, so a green
+  // result above is a refusal and not a broken invocation.
+  refusal(["--from-plan", path.join(home, "absent.md"), "--repo", repo], "plan_missing", "a missing plan is refused");
+
+  check(!existsSync(docs), "no refused invocation reached the chain", docs);
+  rmSync(home, { recursive: true, force: true });
 }
 
 // ---------------------------------------------------------------- provenance
@@ -1245,13 +1339,39 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
       seed: seeded ? `${runDir(project)}\\escalation-001.md` : null,
     });
 
-  // One budget per stage, each roughly 100-200 characters above its measured prompt — tight enough
-  // that any material sentence added to either prompt fails here, where it is cheap, rather than
-  // bloating a live dispatch unnoticed. The orchestrator has two: its brake-carrying launch is a
-  // fixed shape — a path and a count — with a worst case of its own, and budgeting only the base
-  // would budget the easy path.
+  // The plan-chain shapes, built exactly as the driver builds them: the escalation in the problem
+  // position, the FROZEN copy in the run directory as standing context, and — for a later
+  // committee — the prior-judgement sentence.
+  const PLAN_COPY = `${runDir(PROJECT)}\\source-plan.md`;
+  const orchestratorPlanWith = (opts) =>
+    orchestratorPrompt({ dir: runDir(PROJECT), runNo: 14, repo: REPO_PATH, ...opts });
+  const arbiterPlanWith = (priorJudgements = []) =>
+    arbiterPrompt({
+      dir: judgementDir(PROJECT),
+      n: 3,
+      problemFile: `${runDir(PROJECT)}\\escalation-001.md`,
+      repo: REPO_PATH,
+      seed: `${runDir(PROJECT)}\\escalation-001.md`,
+      planCopy: PLAN_COPY,
+      priorJudgements,
+    });
+
+  // One budget per stage shape, each roughly 100-200 characters above its measured prompt — tight
+  // enough that any material sentence added to either prompt fails here, where it is cheap, rather
+  // than bloating a live dispatch unnoticed. The orchestrator has four: its brake-carrying launch
+  // is a fixed shape — a path and a count — with a worst case of its own, and budgeting only the
+  // base would budget the easy path; the two plan-carrying shapes got budgets of their own rather
+  // than a raise of the two that existed, because raising ORCHESTRATOR_BRAKE_BUDGET to cover the
+  // verdict+plan+brake worst case (measured 1616) would hand the plain braked launch (measured
+  // 1423) three hundred characters of unnoticed room, and the plan-start shape (measured 1177) sat
+  // 23 under the base budget — no room for even a wording fix before a false failure.
   const ORCHESTRATOR_PROMPT_BUDGET = 1200;
   const ORCHESTRATOR_BRAKE_BUDGET = 1600;
+  const ORCHESTRATOR_PLAN_BUDGET = 1300;
+  const ORCHESTRATOR_PLAN_BRAKE_BUDGET = 1750;
+  // The arbiter keeps one budget: the plan-chain later-committee shape is now the stage's worst
+  // case (measured 1578, against 1505 for the ordinary seeded shape) and it still lands inside the
+  // existing 1700 with the calibrated margin, so a new constant would only relabel the same number.
   const ARBITER_PROMPT_BUDGET = 1700;
   const orchestratorBase = orchestratorWith(0).length;
   const orchestratorBraked = orchestratorWith(1).length;
@@ -1275,6 +1395,63 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
     seedCost > 0 && seedCost < QUESTION_MAX,
     `the escalation seed costs the arbiter one sentence and a path (${seedCost})`,
   );
+
+  // The plan-chain shapes against their budgets. The later committee carries the prior-judgement
+  // sentence, which the first does not, so the first alone would budget the easy path.
+  const arbiterPlanFirst = arbiterPlanWith([]).length;
+  const arbiterPlanLater = arbiterPlanWith(["judgement-001", "judgement-002"]).length;
+  const orchestratorPlanStart = orchestratorPlanWith({ verdictFile: null, planCopy: PLAN_COPY }).length;
+  const orchestratorPlanBraked = orchestratorPlanWith({
+    verdictFile: `${DOCS}\\Committee\\${PROJECT}\\judgement-003\\j003-verdict.md`,
+    planCopy: PLAN_COPY,
+    askedFile: ASKED_FILE,
+    askedCount: 8,
+  }).length;
+  check(
+    arbiterPlanFirst <= ARBITER_PROMPT_BUDGET,
+    `a plan chain's first-committee arbiter prompt fits the arbiter budget (${arbiterPlanFirst}/${ARBITER_PROMPT_BUDGET})`,
+  );
+  check(
+    arbiterPlanLater <= ARBITER_PROMPT_BUDGET,
+    `a plan chain's later-committee arbiter prompt fits it too (${arbiterPlanLater}/${ARBITER_PROMPT_BUDGET})`,
+  );
+  check(
+    orchestratorPlanStart <= ORCHESTRATOR_PLAN_BUDGET,
+    `a plan-start orchestrator prompt fits its own budget (${orchestratorPlanStart}/${ORCHESTRATOR_PLAN_BUDGET})`,
+  );
+  check(
+    orchestratorPlanBraked <= ORCHESTRATOR_PLAN_BRAKE_BUDGET,
+    `a braked plan-chain orchestrator prompt carrying a verdict fits its own budget (${orchestratorPlanBraked}/${ORCHESTRATOR_PLAN_BRAKE_BUDGET})`,
+  );
+  // The prior-judgement sentence names the LATEST earlier judgement, never all of them, so a chain
+  // that opens more committees does not grow the launch that opens them — the same fixed-cost
+  // property the brake list has.
+  const manyPrior = arbiterPlanWith(["judgement-001", "judgement-002", "judgement-003", "judgement-004", "judgement-005"]).length;
+  check(
+    Math.abs(manyPrior - arbiterPlanWith(["judgement-005"]).length) <= 2,
+    `the prior-judgement sentence costs the same at 1 judgement and at 5 (${arbiterPlanWith(["judgement-005"]).length} then ${manyPrior})`,
+  );
+
+  // The truth each committee of a plan chain is told, at the prompt level. "No committee has judged
+  // this chain" is true of the first and of no other; the old branch said it to every one of them,
+  // and never told a later committee what the earlier ones had decided.
+  const firstCommittee = arbiterPlanWith([]);
+  const laterCommittee = arbiterPlanWith(["judgement-001"]);
+  check(firstCommittee.includes("No committee has judged this chain"), "the first committee of a plan chain is told it is the first");
+  check(!laterCommittee.includes("No committee has judged this chain"), "a later one is not told the chain is unjudged");
+  check(laterCommittee.includes("judgement-001"), "and is told where the latest earlier judgement is");
+  for (const prompt of [firstCommittee, laterCommittee]) {
+    check(/Judge the question in the file above, not the plan\./.test(prompt), "both forms still judge the escalation rather than the plan");
+    check(prompt.includes(PLAN_COPY), "and both name the frozen plan copy as standing context");
+  }
+
+  // The two inputs are a branch, never one shared sentence. Folded together as `verdictFile ??
+  // planCopy` they would read correctly here and still send a run that has no verdict off to copy
+  // one — or, with the key simply absent, interpolate the literal text "undefined" and fail the
+  // stage at launch. The sanity gate below catches the second; this catches the first.
+  const planStartPrompt = orchestratorPlanWith({ verdictFile: null, planCopy: PLAN_COPY });
+  check(!planStartPrompt.includes("The verdict to implement is at"), "a plan start is never sent after a verdict that does not exist");
+  check(planStartPrompt.includes(PLAN_COPY), "a plan start is sent after the plan copy instead");
 
   // The property that made the old ceiling reachable is gone, and this is where that is recorded
   // as a measurement rather than as a claim: each further asked question used to add a whole
@@ -1321,6 +1498,19 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
     ["orchestrator, brake with a large count", orchestratorWith(50), runDir(PROJECT)],
     ["arbiter, unseeded", arbiterWith(false), judgementDir(PROJECT)],
     ["arbiter, seeded", arbiterWith(true), judgementDir(PROJECT)],
+    ["arbiter, plan chain's first committee", firstCommittee, judgementDir(PROJECT)],
+    ["arbiter, plan chain's later committee", laterCommittee, judgementDir(PROJECT)],
+    ["orchestrator, plan start", planStartPrompt, runDir(PROJECT)],
+    [
+      "orchestrator, plan chain after its committee",
+      orchestratorPlanWith({
+        verdictFile: `${DOCS}\\Committee\\${PROJECT}\\judgement-003\\j003-verdict.md`,
+        planCopy: PLAN_COPY,
+        askedFile: ASKED_FILE,
+        askedCount: 8,
+      }),
+      runDir(PROJECT),
+    ],
   ];
   for (const [label, prompt, cwd] of sane) {
     const verdict = TRANSPORT.assertPromptSane(prompt, [cwd]);
@@ -1334,6 +1524,59 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
   check(!unbraked.includes("asked-questions.md"), "a first run is never sent after a list that does not exist");
 
   rmSync(capDir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- loop: what a run is given before it starts
+
+// The two documents the driver writes into a run directory, and the question of whether the
+// caller's plan file still says what the chain was started with. The failure modes are the old
+// branch's: a plan copy re-read from the caller's path at every iteration shipped unrecorded work
+// when the file was edited mid-chain, and a plan moved or locked between two runs threw ENOENT
+// straight out of the chain — no chain-end line, no links, no outcome record, and a run number
+// already spent on an empty directory.
+section("loop — the plan copy and the brake list a run is given");
+{
+  const s = src("arbiter-loop/loop-run.mjs");
+  const body = [lift(s, "sha256File"), lift(s, "planFileDrift"), lift(s, "writeRunInputs"),
+    "return { planFileDrift, writeRunInputs };"].join("\n");
+  const { planFileDrift, writeRunInputs } = new Function("createHash", "readFileSync", "writeFileSync", "path", body)(
+    (await import("node:crypto")).createHash,
+    readFileSync,
+    writeFileSync,
+    path,
+  );
+
+  const dir = path.join(os.tmpdir(), "runner-test-run-inputs");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+
+  const planBytes = Buffer.from("# Plan\n\nSplit the scheduler.\n");
+  const ok = writeRunInputs(dir, { planBytes, asked: ["Where should the budget live?"] });
+  check(ok.ok, "writing a run's inputs succeeds", JSON.stringify(ok));
+  check(readFileSync(path.join(dir, "source-plan.md")).equals(planBytes), "the plan copy is the bytes it was handed, byte for byte");
+  const askedText = readFileSync(path.join(dir, "asked-questions.md"), "utf8");
+  check(/1\. Where should the budget live\?/.test(askedText), "the brake list is numbered");
+  check(/decisions\.md as a repeat/.test(askedText), "and carries the same standing instructions the inline writer carried");
+  eq(writeRunInputs(dir, { planBytes: null, asked: [] }).planCopy, null, "a chain with no plan writes no plan copy");
+  eq(writeRunInputs(dir, { planBytes, asked: [] }).askedFile, null, "and a chain with nothing asked yet writes no brake list");
+
+  // The failure that has to reach `finish()` rather than the stack: a run directory that cannot be
+  // written into. Every other failure in this driver is a returned reason, and this one was not.
+  const gone = writeRunInputs(path.join(dir, "no-such-run-directory"), { planBytes, asked: [] });
+  check(gone.ok === false && gone.reason === "run_inputs_unwritable", "an unwritable run directory is a returned reason, not a throw", JSON.stringify(gone));
+  check(String(gone.detail).includes("source-plan.md"), "and the reason names the file it could not write", String(gone.detail));
+
+  // Drift never throws and never decides: it only answers whether the caller's file still holds
+  // what the chain was hashed from.
+  const planFile = path.join(dir, "plan.md");
+  writeFileSync(planFile, planBytes);
+  const plan = { file: planFile, sha256: (await import("node:crypto")).createHash("sha256").update(planBytes).digest("hex") };
+  eq(planFileDrift(plan), null, "an untouched plan file has not drifted");
+  writeFileSync(planFile, "# Plan\n\nActually, do not.\n");
+  check(/^has changed since the chain started/.test(planFileDrift(plan)), "an edited one says so", String(planFileDrift(plan)));
+  rmSync(planFile, { force: true });
+  eq(planFileDrift(plan), "is no longer readable", "and one that is gone is reported rather than thrown");
+  rmSync(dir, { recursive: true, force: true });
 }
 
 // ---------------------------------------------------------------- the bridge carries every launch

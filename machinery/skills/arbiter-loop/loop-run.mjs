@@ -4,6 +4,7 @@
 //   node loop-run.mjs --problem <file> --repo <path> [--project <name>]
 //                     [--max-judgements 3] [--judgement-timeout 60m] [--run-timeout 90m]
 //                     [--from-judgement <absolute-dir>]
+//   node loop-run.mjs --from-plan <absolute-file> --repo <path> [--project <name>] ...
 //
 // It spawns two kinds of agent and reads files between them:
 //
@@ -600,6 +601,110 @@ function validateAdoption(fromJudgement, explicitProject) {
   };
 }
 
+/**
+ * Validates `--from-plan`: the file a chain starts from when there is nothing to judge.
+ *
+ * A plan is prose, exactly like the problem file, so the driver checks that it exists and can be
+ * carried and judges nothing about its contents. It deliberately has no marker, no nonce, and no
+ * already-used check. Adoption needs all three because a finalized judgement is numbered state
+ * *inside* a chain, and two chains claiming iteration 1 of the same judgement is a duplicate
+ * orchestrator on decided work. A plan is caller-supplied input, like `--problem`, which has never
+ * had a reuse check: re-running a plan after a chain failed is the normal way to retry it.
+ *
+ * Absolute is required for the same reason `--from-judgement` requires it: the path is handed to an
+ * agent whose cwd is the run directory, not the caller's.
+ */
+function validatePlan(planFile) {
+  if (typeof planFile !== "string" || !path.isAbsolute(planFile)) {
+    return adoptionFailure("plan_not_absolute", `--from-plan must be an absolute file path: ${planFile || "<missing>"}`);
+  }
+  const file = path.resolve(planFile);
+  if (!existsSync(file)) return adoptionFailure("plan_missing", file);
+  try {
+    if (!statSync(file).isFile()) return adoptionFailure("plan_not_file", `${file} is not a file`);
+  } catch {
+    return adoptionFailure("plan_unreadable", file);
+  }
+  // One read, deliberately. The emptiness check and the hash used to be two separate reads of the
+  // same path, so a file edited between them produced a hash of bytes nothing had checked. Reading
+  // once and keeping the buffer is also what lets every run of the chain be given the same bytes:
+  // see `writeRunInputs`.
+  let bytes;
+  try {
+    bytes = readFileSync(file);
+  } catch {
+    return adoptionFailure("plan_unreadable", file);
+  }
+  if (!bytes.toString("utf8").trim()) return adoptionFailure("plan_empty", file);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  return { ok: true, file, sha256, bytes };
+}
+
+/**
+ * Reports whether the caller's plan file still holds the bytes the chain was hashed from.
+ *
+ * Never throws, and never decides anything: a chain runs on the bytes it started with, and this only
+ * says whether the file on disk has since diverged so the chain log can record it. The read is the
+ * one that used to kill chains — a plan moved, renamed, or locked mid-chain threw ENOENT straight
+ * out of runChain — so it is contained here, where the answer is a string and not a stack trace.
+ */
+function planFileDrift(plan) {
+  let now;
+  try {
+    now = sha256File(plan.file);
+  } catch {
+    return "is no longer readable";
+  }
+  return now === plan.sha256 ? null : `has changed since the chain started (sha256 ${now})`;
+}
+
+/**
+ * Writes the documents a run is given before its orchestrator starts: the plan copy and the brake
+ * list. They are the same kind of file — driver-copied run inputs, text the driver did not author,
+ * written before the launch and excluded from the adoption scan — so they share one writer and one
+ * failure path.
+ *
+ * The plan copy is written from the buffer `validatePlan` hashed, not re-read from the caller's
+ * path. Re-reading shipped work that was never recorded: a plan edited between run 1 and run 2 left
+ * two files named source-plan.md holding different text, while the outcome record's sha256 — and
+ * the chain log's — described only the first. The chain is reconstructed from those artifacts, so
+ * the bytes that were hashed are the bytes every run gets; a caller editing the file mid-chain is
+ * recorded as a warning rather than silently adopted or, worse, half-adopted.
+ *
+ * Returns rather than throws for the same reason every other failure in this driver does: the chain
+ * has a log and an outcome record, and a stage that cannot be given its inputs has to appear in
+ * both.
+ */
+function writeRunInputs(dir, { planBytes = null, asked = [] } = {}) {
+  let planCopy = null;
+  let askedFile = null;
+  let writing = null;
+  try {
+    if (planBytes !== null) {
+      writing = planCopy = path.join(dir, "source-plan.md");
+      writeFileSync(planCopy, planBytes);
+    }
+    if (asked.length > 0) {
+      writing = askedFile = path.join(dir, "asked-questions.md");
+      writeFileSync(
+        askedFile,
+        "# Questions already sent to the committee in this chain\n\n" +
+          "Do not escalate any of these again. If you reach one, decide it yourself and record it in\n" +
+          "decisions.md as a repeat. Escalating one anyway stops the chain.\n\n" +
+          asked.map((q, i) => `${i + 1}. ${q}`).join("\n\n") +
+          "\n",
+      );
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "run_inputs_unwritable",
+      detail: `${writing}: ${String(error && error.message ? error.message : error)}`,
+    };
+  }
+  return { ok: true, planCopy, askedFile };
+}
+
 function resolvedPath(p) {
   try {
     return realpathSync(p);
@@ -641,6 +746,20 @@ function runTextFiles(dir, depth = 0) {
   return files;
 }
 
+// Files the driver writes into a run directory from text it did not author: the caller's plan,
+// verbatim, and the questions an orchestrator escalated, verbatim. Neither is a record of what the
+// run implemented, and the scan below is a substring search for a bare filename like
+// `j007-verdict.md` — so a plan containing the ordinary sentence "Implement the split described in
+// j007-verdict.md." made a later, legitimate `--from-judgement judgement-007` fail with
+// adopted_judgement_already_used, naming a run that implemented nothing of the sort. There was no
+// remedy inside the tool: the scan is permanent, and the only ways out were deleting a run record or
+// hand-editing a file the architecture doc calls append-only. Naming the verdict a plan came from is
+// the single most likely sentence in a plan.
+//
+// Excluding them costs the check nothing. A run that really did implement a judgement records that
+// in source-verdict.md and in its own prose, both of which are still scanned.
+const DRIVER_COPIED_INPUTS = new Set(["source-plan.md", "asked-questions.md"]);
+
 function existingRunReferencesJudgement(runRoot, adoption) {
   if (!existsSync(runRoot)) return null;
   let names;
@@ -675,6 +794,7 @@ function existingRunReferencesJudgement(runRoot, adoption) {
       path.relative(runDir, adoption.terminal.path),
     ].map(normalizeReference);
     for (const file of runTextFiles(runDir)) {
+      if (DRIVER_COPIED_INPUTS.has(path.basename(file))) continue;
       let text;
       try {
         if (path.basename(file) === "source-verdict.md" && sha256File(file) === adoption.marker.terminalSha256.toLowerCase()) {
@@ -699,7 +819,7 @@ function adoptionRunRoot(adoption) {
   return path.join(docsRoot, "Orchestration", adoption.project);
 }
 
-function arbiterPrompt({ dir, n, problemFile, repo, seed }) {
+function arbiterPrompt({ dir, n, problemFile, repo, seed, planCopy = null, priorJudgements = [] }) {
   const marker = readyMarkerPath(dir, n);
   const parts = [
     "Use the committee skill and follow it exactly. You are the Arbiter.",
@@ -709,7 +829,38 @@ function arbiterPrompt({ dir, n, problemFile, repo, seed }) {
     "Write D1 yourself, run the rounds with the spawn script, and finish with exactly one terminal file.",
     `Only after the terminal file and its seat disclosure are finalized, write ${marker} atomically by writing a temporary file in ${dir} and renaming it. Its JSON fields must be exactly judgementNumber (number ${n}), terminalFilename (the exact terminal filename), terminalSha256 (the SHA-256 of the finalized terminal bytes), and intentNonce (the nonce from adoption-intent.md when present, otherwise a fresh non-empty nonce). Do not write the ready marker before disclosure succeeds.`,
   ];
-  if (seed) {
+  if (planCopy) {
+    // A plan chain hands the committee the escalation, not the plan, and the plan is named only as
+    // standing context. The plan is a document written for an implementer — "here is what to
+    // build" — and a committee handed it as *the* problem judges whether to build it at all. That
+    // would let a chain started with `--from-plan` return a verdict contradicting the plan the
+    // caller passed precisely to declare the question settled, and then merge it unattended.
+    //
+    // `planCopy` is the driver's own frozen copy in a run directory, NEVER the caller's live path.
+    // The runs implement the bytes validatePlan hashed; the old branch seeded the committee with
+    // `plan.file`, so after a mid-chain edit the committee read the drifted text while the
+    // implementation implemented the frozen one — the driver had decided which bytes were
+    // authoritative and then sent the committee to the ones it rejected.
+    //
+    // "No committee has judged this chain" is true of the first committee a plan chain opens and of
+    // no other. The old branch said it to all of them, because it gated on the plan alone: at
+    // judgement 2 the arbiter was told the chain was unjudged while judgement-001 sat beside it,
+    // and was never told what that judgement had decided. Two committees in one chain could then
+    // rule against each other on overlapping ground and the next run would merge the second
+    // unattended.
+    //
+    // The later form names the latest earlier judgement by directory rather than by absolute path:
+    // its parent is the arbiter's own directory's parent, which the prompt has already named. This
+    // is the longest arbiter prompt the driver builds, and its own per-stage budget in
+    // test-runners.mjs measures exactly this shape.
+    parts.push(
+      priorJudgements.length > 0
+        ? `This chain started from the plan frozen at ${planCopy}. It has already been judged ${priorJudgements.length} time(s); read ${priorJudgements[priorJudgements.length - 1]}, beside yours, before you judge.`
+        : `No committee has judged this chain: it started from the plan frozen at ${planCopy}, the work already under way.`,
+      "Judge the question in the file above, not the plan. Write your own D1 from it — do",
+      "not copy it.",
+    );
+  } else if (seed) {
     parts.push(
       `This judgement was opened by an orchestration escalation recorded in ${seed}. Read it as`,
       "evidence of what was tried and what stopped it. Write your own D1 from it — do not copy it.",
@@ -766,12 +917,26 @@ function parseLeftovers(outcome) {
 
 // `askedFile` is named for the file the prompt actually interpolates, and `askedCount` is a number
 // rather than the list itself, so there is no parameter here that can carry agent-authored text onto
-// a command line by accident.
-function orchestratorPrompt({ dir, runNo, repo, verdictFile, askedFile = null, askedCount = 0 }) {
+// a command line by accident. `planCopy` follows the same discipline: it names the driver's own copy
+// in the run directory, so there is no parameter that is truthy but never reaches the text.
+function orchestratorPrompt({ dir, runNo, repo, verdictFile, planCopy = null, askedFile = null, askedCount = 0 }) {
   const parts = [
     "Use the orchestration skill and follow it exactly. You are the Orchestrator.",
     `Run directory: ${dir}. Run number: ${runNo}. Repository: ${repo}.`,
-    `The verdict to implement is at ${verdictFile}; copy it to source-verdict.md and never edit it.`,
+    // The orchestration skill already has the rule the plan branch points at — when the verdict is
+    // missing, unclear, or wrong, proceed on the orchestrator's own judgement and record it in
+    // decisions.md. Nothing new is invented for a plan start; the prompt only says which existing
+    // branch applies. On a plan start `verdictFile` is null and never reaches the string, which is
+    // what keeps `assertPromptSane` from refusing the launch over a literal "undefined".
+    verdictFile === null
+      ? `No committee judged this work and there is no verdict. The plan to implement is already copied to ${planCopy}; read it and never edit it. Where it is silent, ambiguous, or contradicted by the code, decide it yourself and record that in decisions.md.`
+      : `The verdict to implement is at ${verdictFile}; copy it to source-verdict.md and never edit it.`,
+    ...(verdictFile !== null && planCopy
+      // Without this, a plan chain forgets its plan the moment a committee answers one question:
+      // the escalation-opened verdict arrives with "divide the work into tasks", and the run
+      // implements the answer and drops everything else the caller asked for.
+      ? [`${planCopy} is the standing work this chain started from; the verdict settles one question inside it, not the whole of it.`]
+      : []),
     "Divide the work into tasks, one worktree and branch per task, and drive the roles with the run-role script.",
     "You merge when review and cross-verification pass. You never edit a file yourself: diagnose a failed merge and send it back to an implementer.",
     // The status line is a machine contract, and it has been broken once: an outcome written as a
@@ -892,6 +1057,15 @@ function log(chainLog, line) {
   process.stdout.write(`${line}\n`);
 }
 
+// One check, one warning, wherever a stage is about to launch in a plan chain. The context names
+// what carries the frozen bytes, because the warning's whole job is telling a human which of the
+// two divergent texts the chain is actually acting on.
+function logPlanDriftIfAny(chainLog, plan, context) {
+  const drift = planFileDrift(plan);
+  if (!drift) return;
+  log(chainLog, `warning: the plan file at ${plan.file} ${drift}; ${context} (sha256 ${plan.sha256})`);
+}
+
 // ---------------------------------------------------------------- main
 
 function fail(reason, message) {
@@ -908,7 +1082,12 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const take = () => argv[++i];
-    if (a === "--problem") o.problem = take();
+    // `--problem` fails here rather than leaving `o.problem` set to undefined, so that "was
+    // --problem given" is a question the conflict check in main() can answer.
+    if (a === "--problem") {
+      o.problem = take();
+      if (!o.problem) fail("bad_argument", "--problem <file> is required.");
+    }
     else if (a === "--repo") o.repo = take();
     else if (a === "--project") o.project = take();
     else if (a === "--max-judgements") o.maxJudgements = Number(take());
@@ -918,6 +1097,10 @@ function parseArgs(argv) {
     else if (a === "--from-judgement") {
       o.fromJudgement = take();
       if (!o.fromJudgement) fail("bad_argument", "--from-judgement <absolute-dir> is required.");
+    }
+    else if (a === "--from-plan") {
+      o.fromPlan = take();
+      if (!o.fromPlan) fail("bad_argument", "--from-plan <absolute-file> is required.");
     }
     else fail("bad_argument", `Unknown argument: ${a}`);
   }
@@ -938,7 +1121,17 @@ function parseArgs(argv) {
  * the problem file, because a detached process that fails has nowhere else to say so.
  */
 function relaunchDetached(argv) {
-  const log = process.env.ARBITER_LOOP_LOG || `${argv[argv.indexOf("--problem") + 1]}.log`;
+  // The log is named after whichever input document the chain was given. Reading it as
+  // `argv[argv.indexOf("--problem") + 1]` was already latent: with `--problem` absent, indexOf
+  // returns -1 and the expression silently resolves to argv[0], so `--detach --from-plan X` would
+  // have opened a file literally named `--detach.log` in whatever directory the caller was in.
+  // main() guarantees exactly one of these two carried a value before control reaches here.
+  const argAfter = (name) => {
+    const i = argv.indexOf(name);
+    return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
+  };
+  const anchor = argAfter("--problem") || argAfter("--from-plan");
+  const log = process.env.ARBITER_LOOP_LOG || `${anchor}.log`;
   const fd = openSync(log, "a");
   const env = { ...process.env };
   delete env.PASEO_AGENT_ID;
@@ -958,9 +1151,32 @@ function relaunchDetached(argv) {
 async function main() {
   const argv = process.argv.slice(2);
   const o = parseArgs(argv);
-  if (!o.problem) fail("bad_argument", "--problem <file> is required.");
+  // A plan chain has exactly one input document, and it is the plan. Refusing the other two rather
+  // than quietly preferring one of them is the whole point: `--problem` alongside `--from-plan`
+  // would be a setting that saves cleanly and changes nothing, because a plan chain's judgements
+  // are opened by escalations and judge those, never the standing problem file.
+  if (o.fromPlan !== undefined) {
+    if (o.fromJudgement !== undefined) {
+      fail("plan_and_judgement_conflict", "--from-plan and --from-judgement both name iteration 1's input; pass one.");
+    }
+    if (o.problem !== undefined) {
+      fail("plan_and_problem_conflict", "--from-plan is the chain's problem statement; do not also pass --problem.");
+    }
+    if (!isPathShellSafe(o.fromPlan)) {
+      fail("plan_unsafe", `${o.fromPlan} contains a character the command line cannot carry safely.`);
+    }
+    // Validated once, and the carried result — bytes and hash — rides into runChain, the same way
+    // a validated adoption does. runChain would re-read the file otherwise, and a caller editing
+    // it between the two reads would slip different bytes past the hash already taken here.
+    const plan = validatePlan(o.fromPlan);
+    if (!plan.ok) fail(plan.reason, plan.message);
+    o.fromPlan = plan.file;
+    o.plan = plan;
+  } else if (!o.problem) {
+    fail("bad_argument", "--problem <file> is required.");
+  }
   if (!o.repo) fail("bad_argument", "--repo <path> is required.");
-  o.problem = path.resolve(o.problem);
+  if (o.problem) o.problem = path.resolve(o.problem);
   o.repo = path.resolve(o.repo);
   if (o.fromJudgement !== undefined) {
     if (!path.isAbsolute(o.fromJudgement)) {
@@ -968,10 +1184,10 @@ async function main() {
     }
     o.fromJudgement = path.resolve(o.fromJudgement);
   }
-  if (!existsSync(o.problem)) fail("problem_missing", o.problem);
+  if (o.problem && !existsSync(o.problem)) fail("problem_missing", o.problem);
   if (!existsSync(o.repo)) fail("repo_missing", o.repo);
   for (const [name, p] of [["problem", o.problem], ["repo", o.repo]]) {
-    if (!isPathShellSafe(p)) fail(`${name}_unsafe`, `${p} contains a character the command line cannot carry safely.`);
+    if (p && !isPathShellSafe(p)) fail(`${name}_unsafe`, `${p} contains a character the command line cannot carry safely.`);
   }
   if (repoInsidePaseoWorktrees(o.repo)) {
     fail(
@@ -1027,6 +1243,33 @@ export async function runChain(o, { runStage = runDriver } = {}) {
     };
   }
 
+  // The same two conflicts main() refuses, refused here by name as well: runChain is a public seam
+  // (tests and wrappers drive it directly), and a caller passing two of iteration 1's inputs
+  // through it must meet the refusal rather than whichever one this code happened to prefer.
+  let plan = null;
+  if (o.fromPlan !== undefined) {
+    if (o.fromJudgement !== undefined) {
+      return {
+        result: "failure",
+        status: "failed",
+        reason: "plan_and_judgement_conflict",
+        message: "--from-plan and --from-judgement both name iteration 1's input; pass one.",
+      };
+    }
+    if (o.problem !== undefined) {
+      return {
+        result: "failure",
+        status: "failed",
+        reason: "plan_and_problem_conflict",
+        message: "--from-plan is the chain's problem statement; do not also pass --problem.",
+      };
+    }
+    plan = o.plan && o.plan.ok ? o.plan : validatePlan(o.fromPlan);
+    if (!plan.ok) {
+      return { result: "failure", status: "failed", reason: plan.reason, message: plan.message };
+    }
+  }
+
   let adoption = null;
   if (o.fromJudgement !== undefined) {
     adoption = o.adoption && o.adoption.ok
@@ -1054,7 +1297,14 @@ export async function runChain(o, { runStage = runDriver } = {}) {
 
   const chainLog = path.join(judgeRoot, `chain-${new Date().toISOString().slice(0, 10)}.md`);
   if (!existsSync(chainLog)) writeFileSync(chainLog, `# Chain log — ${project}\n\n`);
-  log(chainLog, `chain start: problem=${path.basename(o.problem)} repo=${repo}`);
+  // A plan is hashed into the log because, unlike an adopted judgement, nothing else on disk binds
+  // it: there is no ready marker and no terminal file to compare it against afterwards.
+  log(
+    chainLog,
+    plan
+      ? `chain start from a plan: plan=${plan.file} sha256=${plan.sha256} repo=${repo} — no committee has judged it`
+      : `chain start: problem=${path.basename(o.problem)} repo=${repo}`,
+  );
 
   const asked = [];
   const links = [];
@@ -1085,101 +1335,168 @@ export async function runChain(o, { runStage = runDriver } = {}) {
     }
   }
 
+  // The frozen copy in the most recent run directory. In a plan chain a judgement is only ever
+  // reached after at least one run — the first escalation opens the first committee — so this is
+  // set before any arbiter prompt needs it, and every copy holds the same bytes anyway.
+  let latestPlanCopy = null;
+
   for (let j = 1; j <= o.maxJudgements; j++) {
     // ---- committee
-    let jdir;
-    let jn;
-    let adoptedThisIteration = false;
-    if (j === 1 && adoption) {
-      jdir = adoption.dir;
-      jn = adoption.n;
-      adoptedThisIteration = true;
-      log(chainLog, `judgement ${jidOf(jn)} adopted from ${jdir}`);
+    //
+    // A plan start has no verdict to wait for: iteration 1 goes straight to orchestration with the
+    // caller's plan. Every later iteration opens a driver-run judgement like any other, because the
+    // only way to reach one is an escalation or a needs-evidence handoff — which is exactly the
+    // question a committee should get. The committee is not skipped by `--from-plan`; it is
+    // deferred until there is something to judge.
+    const planStart = j === 1 && plan !== null;
+    let verdictPath = null;
+    if (planStart) {
+      links.push({ kind: "plan", id: "plan", file: plan.file, sha256: plan.sha256, outcome: "no-verdict" });
+      log(chainLog, `iteration 1 starts from the plan at ${plan.file}; no judgement opened`);
     } else {
-      const allocated = nextNumberedDir(judgeRoot, "judgement");
-      jdir = allocated.dir;
-      jn = allocated.n;
-      log(chainLog, `judgement ${jidOf(jn)} opened at ${jdir}`);
-    }
+      let jdir;
+      let jn;
+      let adoptedThisIteration = false;
+      if (j === 1 && adoption) {
+        jdir = adoption.dir;
+        jn = adoption.n;
+        adoptedThisIteration = true;
+        log(chainLog, `judgement ${jidOf(jn)} adopted from ${jdir}`);
+      } else {
+        const allocated = nextNumberedDir(judgeRoot, "judgement");
+        jdir = allocated.dir;
+        jn = allocated.n;
+        log(chainLog, `judgement ${jidOf(jn)} opened at ${jdir}`);
+        if (plan) {
+          // Not "this chain's first committee": a plan chain can open several, and every one of
+          // them judges the escalation that opened it rather than the plan.
+          log(
+            chainLog,
+            `judgement ${jidOf(jn)} judges ${seed}; in a plan chain the plan is standing context, not the problem`,
+          );
+          // Drift is logged the moment it is detectable, BEFORE the stage that follows. On the old
+          // branch this check lived only in the orchestration block, so the warning landed in the
+          // log after the committee — the stage most exposed to the divergence — had already run.
+          logPlanDriftIfAny(chainLog, plan, `judgement ${jidOf(jn)} reads the frozen copy`);
+        }
+      }
 
-    let jres = { ok: true };
-    if (!adoptedThisIteration) {
-      const jprompt = arbiterPrompt({ dir: jdir, n: jn, problemFile: o.problem, repo, seed });
-      jres = await runStage({
-        kind: "arbiter",
-        prompt: jprompt,
-        cwd: jdir,
-        labels: [`chain=${project}`, `stage=arbiter`, `judgement=${jidOf(jn)}`],
-        title: `Loop Arbiter J${String(jn).padStart(3, "0")}`,
-        timeout: o.judgementTimeout,
-        cfg: cfg.arbiter,
-        // The seat labels spawn-round.mjs puts on members; the stage agent itself carries
-        // chain/stage and can never match its own probe.
-        innerLabels: [`repo=${project}`, `judgement=${jidOf(jn)}`],
-        isDone: () => committeeTerminal(jdir, jn) !== null && committeeReady(jdir, jn).ok,
+      let jres = { ok: true };
+      if (!adoptedThisIteration) {
+        // In a plan chain the escalation is the problem statement and the frozen plan copy is
+        // context. Every j >= 2 reaches here with a seed set — by an escalation or by a
+        // needs-evidence handoff — so the plan branch never interpolates a null.
+        const jprompt = arbiterPrompt({
+          dir: jdir,
+          n: jn,
+          problemFile: plan && seed ? seed : o.problem,
+          repo,
+          seed,
+          planCopy: plan && seed ? latestPlanCopy : null,
+          // What this chain has already had judged, in the order it was judged. The links are the
+          // driver's own record, so this counts a needs-evidence handoff exactly as it counts a
+          // verdict: both are judgements this arbiter's committee is not the first to make.
+          priorJudgements: links.filter((l) => l.kind === "judgement").map((l) => path.basename(l.dir)),
+        });
+        jres = await runStage({
+          kind: "arbiter",
+          prompt: jprompt,
+          cwd: jdir,
+          labels: [`chain=${project}`, `stage=arbiter`, `judgement=${jidOf(jn)}`],
+          title: `Loop Arbiter J${String(jn).padStart(3, "0")}`,
+          timeout: o.judgementTimeout,
+          cfg: cfg.arbiter,
+          // The seat labels spawn-round.mjs puts on members; the stage agent itself carries
+          // chain/stage and can never match its own probe.
+          innerLabels: [`repo=${project}`, `judgement=${jidOf(jn)}`],
+          isDone: () => committeeTerminal(jdir, jn) !== null && committeeReady(jdir, jn).ok,
+        });
+      }
+
+      const terminal = committeeTerminal(jdir, jn);
+      if (!jres.ok && !terminal) {
+        log(chainLog, `judgement ${jidOf(jn)} produced no terminal file (${jres.reason})`);
+        return await finish(chainLog, "failed", `arbiter produced no terminal file: ${jres.reason}`, links);
+      }
+      if (!terminal) return await finish(chainLog, "failed", "terminal_file_missing: arbiter stage ended without a terminal file", links);
+      const ready = !jres.ok ? await waitForCommitteeReady(jdir, jn) : committeeReady(jdir, jn);
+      if (!ready.ok) {
+        log(
+          chainLog,
+          `judgement ${jidOf(jn)} found terminal ${terminal.file} (${terminal.kind}) but discarded it: readiness gate ${ready.reason}`,
+        );
+        return await finish(
+          chainLog,
+          "failed",
+          `judgement ${jidOf(jn)} is not ready: ${ready.reason}`,
+          links,
+          ready.reason,
+        );
+      }
+      // `adopted` marks a judgement the driver did not run: it was finalized by an invoking session
+      // and handed over. A reader of the outcome record can then tell which judgements this chain
+      // produced, and the cap message below counts only those.
+      links.push({
+        kind: "judgement",
+        id: jidOf(jn),
+        dir: jdir,
+        outcome: terminal.kind,
+        ...(adoptedThisIteration ? { adopted: true } : {}),
       });
-    }
+      log(chainLog, `judgement ${jidOf(jn)} → ${terminal.file}`);
 
-    const terminal = committeeTerminal(jdir, jn);
-    if (!jres.ok && !terminal) {
-      log(chainLog, `judgement ${jidOf(jn)} produced no terminal file (${jres.reason})`);
-      return await finish(chainLog, "failed", `arbiter produced no terminal file: ${jres.reason}`, links);
-    }
-    if (!terminal) return await finish(chainLog, "failed", "terminal_file_missing: arbiter stage ended without a terminal file", links);
-    const ready = !jres.ok ? await waitForCommitteeReady(jdir, jn) : committeeReady(jdir, jn);
-    if (!ready.ok) {
-      log(
-        chainLog,
-        `judgement ${jidOf(jn)} found terminal ${terminal.file} (${terminal.kind}) but discarded it: readiness gate ${ready.reason}`,
-      );
-      return await finish(
-        chainLog,
-        "failed",
-        `judgement ${jidOf(jn)} is not ready: ${ready.reason}`,
-        links,
-        ready.reason,
-      );
-    }
-    links.push({ kind: "judgement", id: jidOf(jn), dir: jdir, outcome: terminal.kind });
-    log(chainLog, `judgement ${jidOf(jn)} → ${terminal.file}`);
-
-    if (terminal.kind === "error") {
-      return await finish(chainLog, "stopped", `committee ended with ${terminal.file}`, links);
-    }
-    if (terminal.kind === "handoff") {
-      // needs-evidence stays inside the committee: the check is one observation, and its result
-      // seeds the next judgement. The driver does not run it; it hands the file forward.
-      seed = terminal.path;
-      log(chainLog, `judgement ${jidOf(jn)} needs evidence; seeding the next judgement from it`);
-      continue;
+      if (terminal.kind === "error") {
+        return await finish(chainLog, "stopped", `committee ended with ${terminal.file}`, links);
+      }
+      if (terminal.kind === "handoff") {
+        // needs-evidence stays inside the committee: the check is one observation, and its result
+        // seeds the next judgement. The driver does not run it; it hands the file forward.
+        seed = terminal.path;
+        log(chainLog, `judgement ${jidOf(jn)} needs evidence; seeding the next judgement from it`);
+        continue;
+      }
+      verdictPath = terminal.path;
     }
 
     // ---- orchestration
     const { dir: rdir, n: rn } = nextNumberedDir(runRoot, "run");
-    log(chainLog, `run ${rn} opened at ${rdir}`);
-    // The brake list is written to disk before the stage launches, by the driver rather than by the
-    // agent — the same discipline as every other decision here: trust files, not what an agent
+    // Logged before the inputs are written, not after. The run number is spent the moment the
+    // directory exists, so a failure between here and the launch has to leave the log saying which
+    // number was spent and on what.
+    log(
+      chainLog,
+      plan && verdictPath === null
+        ? `run ${rn} opened at ${rdir} from the plan; no committee preceded it`
+        : `run ${rn} opened at ${rdir}`,
+    );
+    // Both run inputs are written to disk before the stage launches, by the driver rather than by
+    // the agent — the same discipline as every other decision here: trust files, not what an agent
     // reports about itself. Each run gets its own copy, so a human reading run-NNN afterwards sees
     // exactly what that orchestrator was told, and no run has to reach into an earlier run's
-    // directory to find out.
-    let askedFile = null;
-    if (asked.length > 0) {
-      askedFile = path.join(rdir, "asked-questions.md");
-      writeFileSync(
-        askedFile,
-        "# Questions already sent to the committee in this chain\n\n" +
-          "Do not escalate any of these again. If you reach one, decide it yourself and record it in\n" +
-          "decisions.md as a repeat. Escalating one anyway stops the chain.\n\n" +
-          asked.map((q, i) => `${i + 1}. ${q}`).join("\n\n") +
-          "\n",
-      );
+    // directory to find out. The plan copy in particular is what makes a run reconstructable: a
+    // chain that never had a verdict has nothing else on disk saying what it was about, so a run
+    // directory left empty by a stage that died early would be unreconstructable.
+    const inputs = writeRunInputs(rdir, { planBytes: plan ? plan.bytes : null, asked });
+    if (!inputs.ok) {
+      log(chainLog, `run ${rn} could not be given its inputs: ${inputs.reason}: ${inputs.detail}`);
+      return await finish(chainLog, "failed", `${inputs.reason}: ${inputs.detail}`, links, inputs.reason);
+    }
+    const { planCopy, askedFile } = inputs;
+    if (planCopy) latestPlanCopy = planCopy;
+    if (askedFile) {
       log(chainLog, `run ${rn} carries the ${asked.length}-question brake list at ${askedFile}`);
+    }
+    if (plan) {
+      // The copy is authoritative and the caller's file is not, so a divergence is news rather
+      // than an instruction: the chain continues on what it was started with, and says that it did.
+      logPlanDriftIfAny(chainLog, plan, `run ${rn} carries the bytes the chain was hashed from`);
     }
     const rprompt = orchestratorPrompt({
       dir: rdir,
       runNo: rn,
       repo: o.repo,
-      verdictFile: terminal.path,
+      verdictFile: verdictPath,
+      planCopy,
       askedFile,
       askedCount: asked.length,
     });
@@ -1234,7 +1551,24 @@ export async function runChain(o, { runStage = runDriver } = {}) {
     log(chainLog, `run ${rn} escalated: ${question.slice(0, 120)}`);
   }
 
-  return await finish(chainLog, "stopped", `reached the ${o.maxJudgements}-judgement cap`, links);
+  // The cap has always bounded iterations rather than judgements — adoption spends one without the
+  // driver running a committee, and a plan start does too. Saying "judgement cap" was harmless
+  // while every iteration opened a judgement; on a plan start with `--max-judgements 1` it would
+  // claim a judgement cap was reached when no judgement ever existed.
+  //
+  // An adopted judgement is not one the driver opened, and counting it makes the message repeat the
+  // flag's claim on exactly the route that records a continuation command: `--from-judgement
+  // judgement-007 --max-judgements 3` reported "after 3 judgement(s)" while two arbiter stages had
+  // run. The adoption is named separately instead, so the message under-reports nothing either.
+  const opened = links.filter((l) => l.kind === "judgement" && !l.adopted).length;
+  const adopted = links.find((l) => l.kind === "judgement" && l.adopted);
+  return await finish(
+    chainLog,
+    "stopped",
+    `reached the ${o.maxJudgements}-iteration cap after ${opened} judgement(s)` +
+      (adopted ? `; ${path.basename(adopted.dir)} was adopted, not opened by this chain` : ""),
+    links,
+  );
 }
 
 // Returns rather than exits: the process boundary belongs to main(), so runChain stays callable

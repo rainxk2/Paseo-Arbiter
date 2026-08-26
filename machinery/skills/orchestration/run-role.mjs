@@ -1317,6 +1317,11 @@ async function modeCleanup(o) {
   if (!cleanupPhaseComplete(current, "archive")) {
     try {
       current = writeCleanupPhase(o.dir, o.task, current, "archive", { status: "running" });
+      // Deliberately the one guarded vector with no test behind its refusal branch. Every element
+      // here is machine-generated — a literal verb pair and a `wks_`-prefixed hex id the daemon
+      // minted — so nothing a person or an agent authored can reach it and the guard cannot fire.
+      // It stays as defence in depth against a future caller-supplied argument; if one ever lands
+      // in this vector, the refusal needs a consequence test like the four launch sites have.
       const archiveArgs = ["workspace", "archive", current.workspaceId];
       const safe = assertShellSafe(resolvePaseo(), archiveArgs);
       if (!safe.ok) {

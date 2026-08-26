@@ -14,9 +14,10 @@ identical (md5) across all mirrors at that moment, apart from the gap noted belo
 | `machinery/committee/config/{seats,roles,loop}.json` (+ `.example`, `.expensive` variants) | `~/.committee/{seats,roles,loop}.json` etc. — **reference only, never copied by a deploy** (see the config rule below) |
 | `machinery/skills/<name>/**` | `~/.claude/skills/<name>/**`, `~/.codex/skills/<name>/**`, `~/.agents/skills/<name>/**` — **all three mirrors** |
 
-Deployment must install every skill to **all three** mirrors. If
-`~/.agents/skills/committee-member/` is absent, deployment must create it (it was absent at
-assembly).
+Deployment must install every skill to **all three** mirrors, creating any missing skill
+directory. (`~/.agents/skills/committee-member/` was absent at assembly on 2026-08-25; it has
+existed and stayed in sync since, so its absence is no longer the expected state — a missing
+mirror directory today means something deleted it.)
 
 Not in this repo, on purpose: `~/.committee/pins/`, `~/.committee/spawn-marks/`,
 `~/.committee/problems/` (runtime state), and `committee-plugin/node_modules/`.

@@ -11,6 +11,7 @@
 
 import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import path from "node:path";
 import os from "node:os";
 import { pathToFileURL, TEST_ROOTS } from "./test-roots.mjs";
@@ -23,8 +24,10 @@ process.env.COMMITTEE_DOCS = docs;
 
 const { runChain } = await import(pathToFileURL(TEST_ROOTS.driver).href);
 // The real guards, not a description of them. The brake-delivery block below runs the prompt the
-// driver actually built through the two gates that stand in front of every stage launch.
+// driver actually built through the sanity gate that stands in front of every stage launch, and
+// the hostile question through the real launch bridge.
 const TRANSPORT = await import(pathToFileURL(TEST_ROOTS.transport).href);
+const FAST_LAUNCH = await import(pathToFileURL(path.join(TEST_ROOTS.committeeHome, "lib", "paseo-fast-launch.mjs")).href);
 
 const PROJECT = "ReopenTest";
 const judgeRoot = path.join(docs, "Committee", PROJECT);
@@ -446,17 +449,46 @@ const HOSTILE_QUESTION =
 
   // ...and none of the question is in the prompt any more.
   check(!second.prompt.includes("cache hit rate"), "no part of the question text reaches the prompt");
-  check(!second.prompt.includes("%"), "no percent sign from an agent's sentence reaches the command line");
+  check(!second.prompt.includes("%"), "no percent sign from an agent's sentence reaches the stage prompt");
   check(
     TRANSPORT.assertPromptSane(second.prompt, [second.cwd]).ok,
     "the prompt passes the sanity gate that runs before every launch",
     TRANSPORT.assertPromptSane(second.prompt, [second.cwd]).reason || "",
   );
-  check(
-    TRANSPORT.assertShellSafe("C:\\p\\paseo.cmd", ["--cwd", second.cwd, "--json", second.prompt]).ok,
-    "and the argument vector carrying it passes the shell guard",
-    TRANSPORT.assertShellSafe("C:\\p\\paseo.cmd", ["--cwd", second.cwd, "--json", second.prompt]).reason || "",
-  );
+  // The old check here — that the argument vector carrying the prompt passed the shell guard — is
+  // vacuous now: no argument vector carries a prompt, because every launch rides the payload-file
+  // bridge. The stronger property replaces it: even the hostile question ITSELF, percent signs and
+  // `undefined` and all, can ride a launch payload byte for byte through the REAL launcher.
+  {
+    const bridgeDir = path.join(tmp, "hostile-bridge");
+    mkdirSync(bridgeDir, { recursive: true });
+    let payload = null;
+    const spawnStub = (_exe, args) => {
+      payload = JSON.parse(readFileSync(args[3], "utf8"));
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      queueMicrotask(() => {
+        child.stdout.emit(
+          "data",
+          JSON.stringify({ agentId: "hostile-stub", status: "running", provider: "claude", cwd: second.cwd, title: "Hostile" }),
+        );
+        child.emit("close", 0);
+      });
+      return child;
+    };
+    const launched = await FAST_LAUNCH.launchFastAgent(
+      { fast: false, provider: "claude", cwd: second.cwd, prompt: HOSTILE_QUESTION },
+      {
+        resolveRuntime: () => ({ exe: "C:\\Paseo\\Paseo.exe", runner: "C:\\Paseo\\runner.js", asar: "C:\\Paseo\\app.asar" }),
+        entryPath: "C:\\committee\\fast-launch-entry.mjs",
+        payloadDirectory: bridgeDir,
+        spawn: spawnStub,
+      },
+    );
+    check(launched.agentId === "hostile-stub", "the hostile question itself can ride a launch payload and launch anyway");
+    check(payload !== null && payload.initialPrompt === HOSTILE_QUESTION, "byte for byte, shell metacharacters and all");
+  }
   check(out.status === "shipped", "and the chain still shipped", out.status);
 }
 

@@ -174,14 +174,13 @@ section("orchestration — each role is told where its work is");
   // unmoved. Neither the skill nor the prompt had ever asked for a commit.
   check(/commit your change/i.test(impl), "the implementer is told to commit before finishing");
 
-  // The whole prompt travels as one command-line argument, and the runner has no other way to send
-  // it: `paseo run` takes the prompt positionally, with no file or stdin option. A real dispatch
-  // refused at 2056 characters after one rule was added, and the orchestrator had to invent a
-  // short-path directory alias mid-run to get back under. (That refusal was against the old
-  // 2000-character transport ceiling; the ceiling is 6000 now, but this budget is deliberately
-  // independent of it and does not move when it does.) Budget the prompt against realistic
-  // paths so the next addition fails here, where it is cheap, instead of at launch, where it is
-  // not. Raising this number is a decision, not a fix — the room it buys is not free.
+  // The prompt used to travel as one command-line argument, and a real dispatch was refused at
+  // 2056 characters against the old 2000-character transport ceiling. Every launch now rides the
+  // payload-file bridge, where no transport limit bounds a prompt at all — which is exactly why
+  // this budget stays: it is now the only thing that notices a prompt growing without bound.
+  // Budget the prompt against realistic paths so the next addition fails here, where it is cheap,
+  // instead of surfacing as an unreadably bloated dispatch in a live run. Raising this number is a
+  // decision, not a fix — the room it buys is not free.
   const PROMPT_BUDGET = 1200;
   const LONG_RUN = String.raw`C:\Users\Someone\Documents\Orchestration\Arbiter\run-014`;
   const longBase = {
@@ -730,15 +729,45 @@ section("orchestration ??workspace identity, partial records, cleanup outcomes, 
   const resolveWorkspaceIdentity = new Function(
     "path",
     "runPaseo",
+    "lastJsonObject",
     `${identitySource}; return resolveWorkspaceIdentity;`,
-  )(path, fakePaseo);
+  )(path, fakePaseo, TRANSPORT.lastJsonObject);
   const fakeLaunch = await fakePaseo(["run", "--json"]);
   check(!fakeLaunch.out.includes("Created workspace") && fakeLaunch.err.includes("Created workspace"), "the fake launch puts JSON on stdout and the preamble on stderr");
   const resolvedFromStderr = await resolveWorkspaceIdentity(fakeLaunch, workspaceCwd);
   sameJson(
     resolvedFromStderr,
     { ok: true, workspaceId: "wks-live", branch: "probe-pre-1", cwd: workspaceCwd },
-    "stderr-only launch preamble resolves workspace identity",
+    "stderr-only launch preamble still resolves workspace identity as a fallback",
+  );
+
+  // The bridge emits no preamble at all: the workspace id rides the run result JSON, and the
+  // branch is the slug the runner itself chose. The id must still be verified against
+  // `workspace ls --json` exactly as the preamble id always was — the structured id is trusted no
+  // further than the textual one.
+  const bridgeLaunch = {
+    code: 0,
+    out: JSON.stringify({ agentId: "agent-live", status: "running", provider: "codex", cwd: workspaceCwd, title: "T", workspaceId: "wks-live", created: true }),
+    err: "",
+  };
+  sameJson(
+    await resolveWorkspaceIdentity(bridgeLaunch, workspaceCwd, { branch: "probe-pre-1" }),
+    { ok: true, workspaceId: "wks-live", branch: "probe-pre-1", cwd: workspaceCwd },
+    "a bridge result's workspaceId resolves identity with no preamble anywhere",
+  );
+  const mismatchedBridgeLaunch = {
+    ...bridgeLaunch,
+    out: JSON.stringify({ agentId: "agent-live", status: "running", provider: "codex", cwd: workspaceCwd, title: "T", workspaceId: "wks-other", created: true }),
+  };
+  sameJson(
+    await resolveWorkspaceIdentity(mismatchedBridgeLaunch, workspaceCwd, { branch: "probe-pre-1" }),
+    { ok: false, reason: "workspace_unresolved", detail: "preamble_id_mismatch" },
+    "a bridge workspaceId that workspace ls does not confirm is refused, not trusted",
+  );
+  sameJson(
+    await resolveWorkspaceIdentity({ code: 0, out: JSON.stringify({ agentId: "agent-live", cwd: workspaceCwd }), err: "" }, workspaceCwd, { branch: "probe-pre-1" }),
+    { ok: false, reason: "workspace_unresolved", detail: "preamble_unparseable" },
+    "a result with neither workspaceId nor preamble stays unresolved by name",
   );
 
   const workspaceRecordError = new Function(`${lift(s, "workspaceRecordError")}; return workspaceRecordError;`)();
@@ -821,9 +850,9 @@ section("orchestration ??workspace identity, partial records, cleanup outcomes, 
   );
 }
 
-// ---------------------------------------------------------------- orchestration: shell guards, vectors, and cleanup warning surface
+// ---------------------------------------------------------------- orchestration: shell guards, payloads, and cleanup warning surface
 
-section("orchestration ??liveness shell guard, workspace warnings, and launch vectors");
+section("orchestration ??liveness shell guard, workspace warnings, and launch payloads");
 {
   const s = src("orchestration/run-role.mjs");
   let inspectCalls = 0;
@@ -858,17 +887,13 @@ section("orchestration ??liveness shell guard, workspace warnings, and launch ve
   const warned = cleanupOutput({ workspaceId: "wks", cwd: "C:\\wt", branch: "b", agentIds: ["a"], unresolved: "preamble_id_mismatch" }, "t001", "cleaned");
   eq(warned.warning, "preamble_id_mismatch", "cleanup output warns when identity was unresolved");
 
-  check(/args\.push\("--workspace", recordedWorkspace\.workspaceId\)/.test(s), "rework vector carries the recorded workspace id");
-  check(/--worktree-slug/.test(s) && /--new-branch/.test(s) && /--new-workspace/.test(s), "first implementer vector carries slug, branch, and worktree flags");
-  const implementerVector = [
-    "run", "-d", "--provider", "codex",
-    "--worktree-slug", "r002-t005", "--new-branch", "r002-t005", "--new-workspace", "worktree",
-    "--cwd", "C:\\repo", "--title", "Orchestration R002 Implementer T005", "--json", "prompt",
-  ];
-  check(TRANSPORT.assertShellSafe("paseo.cmd", implementerVector).ok, "the implementer vector passes the shell guard");
+  // Launches build a bridge payload, never a CLI vector: the workspace keys ride the payload
+  // object and no argument ever crosses a shell on the way to a launch.
+  check(/workspace: recordedWorkspace\.workspaceId/.test(s), "rework payload carries the recorded workspace id");
+  check(/worktreeSlug: worktreeBranch/.test(s) && /newBranch: worktreeBranch/.test(s) && /newWorkspace: "worktree"/.test(s), "first implementer payload carries slug, branch, and worktree keys");
   check(
-    /if \(o\.role === "implementer" && o\.worktree\)[\s\S]*?else if \(o\.role === "implementer" && o\.attempt > 1 && recordedWorkspace\)/.test(s),
-    "rework and worktree vectors are mutually exclusive branches",
+    /o\.role === "implementer" && o\.worktree\s*\?[\s\S]*?: o\.role === "implementer" && o\.attempt > 1 && recordedWorkspace\s*\?/.test(s),
+    "rework and worktree payloads are mutually exclusive branches",
   );
   check(/workspaceRecordError\(recordedWorkspace\)/.test(s) && /recordedWorkspace\.unresolved/.test(s), "rework consumes unresolved records with a warning");
 }
@@ -1136,47 +1161,26 @@ section("loop — the escalated question and the repeat brake");
   rmSync(dir, { recursive: true, force: true });
 }
 
-// ---------------------------------------------------------------- loop: stage launch length
+// ---------------------------------------------------------------- loop: stage prompt budgets and the brake
 
-// The driver's stage prompts are the longest thing this system puts on a command line. One of them
-// used to grow with the chain: each escalation appended a whole capped question to the next
-// orchestrator prompt, and with the old 2000-character ceiling a single escalation was already
-// enough to refuse the next launch as command_line_too_long — a chain dying at its last stage, hours
-// in, over the length of a sentence. Nothing measured them before this section existed.
+// The driver's stage prompts used to be the longest thing this system put on a command line, and
+// this section measured the full quoted launch vector against MAX_COMMAND_LINE. No launch crosses
+// a command line any more — every stage rides the payload-file bridge, where nothing the transport
+// owns bounds a prompt — so the ceiling checks are gone and every budget below is measured on the
+// prompt text itself.
 //
-// That growth is gone. The brake list travels as a file in the run directory and the prompt names
-// its path, so the launch carries one absolute filename and a count whether the chain has asked one
-// question or fifty. What is measured here therefore changed shape: the orchestrator now HAS a worst
-// case, and it is budgeted rather than only bounded by the ceiling.
-//
-// BOTH non-fast driver stage launches are measured here. The first version of this section budgeted
-// only the orchestrator, and the arbiter — the longer of the two — was never measured at all: it
-// exceeded that budget by 294 characters on the day the budget was written, unnoticed, because
-// nothing looked. Adding 200 characters to arbiterPrompt left all five suites green.
-//
-// Five separate things are asserted and they must not be collapsed:
-//
-//   * each launch fits under the transport ceiling — the guard that decides whether the stage can
-//     start at all;
-//   * each stage's launch fits its OWN budget, a tighter number owned by this test, with the
-//     orchestrator budgeted twice: once bare and once carrying the brake;
-//   * the question cap is read out of the driver, never chosen here;
-//   * the brake costs the same at one question and at fifty;
-//   * every prompt shape the driver can build survives assertPromptSane, including the shapes where
-//     an absent value would otherwise be interpolated.
-//
-// The budgets are PER STAGE rather than one shared number, and that is a decision, not an accident
-// of measurement. The arbiter prompt is legitimately the longer of the two: it carries the ready
-// marker contract, a field-by-field JSON specification that has to be exact, and the escalation seed
-// sentence on every reopened chain. A single shared budget would have to be set at the arbiter's
-// figure, which would hand the orchestrator roughly 480 characters of room to grow into unnoticed —
-// the exact failure a budget tighter than the ceiling exists to catch. Raising any of them is a
-// decision too, the same rule as PROMPT_BUDGET above and for the same reason.
-//
-// No slack figure is written into this comment. The previous one said a 1433-character launch had
-// 4567 characters of slack while the fixture it annotated measured 1453, in the branch whose whole
-// thesis is measured-not-assumed. Every number below is printed by the check that measured it.
-section("loop — both stage launches fit the ceiling, and each prompt fits its own budget");
+// The budgets stay, per stage, because the regression they catch is untouched by the transport
+// change: a prompt that grows with the chain. Each escalation used to append a whole capped
+// question to the next orchestrator prompt, and a chain died at its last stage, hours in, over the
+// length of a sentence. The brake list now travels as a file in the run directory, so the prompt
+// carries one absolute path and a count whether the chain has asked one question or fifty; these
+// budgets are what notice if that growth ever comes back. They are per stage rather than one
+// shared number for the same reason as before: the arbiter prompt is legitimately longer — it
+// carries the ready-marker contract and the escalation seed — and a shared budget set at the
+// arbiter's figure would hand the orchestrator hundreds of characters of unnoticed room. Raising
+// any of them is a decision, not a fix, and no number below is written into a comment: every
+// figure is printed by the check that measured it.
+section("loop — each stage prompt fits its own budget, and the brake costs a path, not the questions");
 {
   const s = src("arbiter-loop/loop-run.mjs");
   const orchestratorPrompt = new Function(`${lift(s, "orchestratorPrompt")}; return orchestratorPrompt;`)();
@@ -1191,74 +1195,19 @@ section("loop — both stage launches fit the ceiling, and each prompt fits its 
   )(path, readyMarkerPath);
 
   // Fixed, realistic, machine-independent paths in the layout the driver actually creates:
-  // loop-run.mjs:1032-1033 puts judgements under <Documents>\Committee\<project> and runs under
-  // <Documents>\Orchestration\<project>. The previous fixture used a
-  // ...\Arbiter\.committee\chains\<project>\run-014 path and called it "a chain directory inside a
-  // real repository"; the driver has never created that layout. The measurement must not depend on
-  // whose machine runs the suite, so resolvePaseo() and homedir() are deliberately not used.
-  const CLI = String.raw`C:\Users\Someone\AppData\Local\Programs\Paseo\resources\bin\paseo.cmd`;
+  // judgements under <Documents>\Committee\<project> and runs under <Documents>\Orchestration\<project>.
   const DOCS = String.raw`C:\Users\Someone\Documents`;
   const PROBLEM = String.raw`C:\Users\Someone\.committee\problems\chain-ux-fixes-2026-08-25.md`;
   const REPO_PATH = String.raw`C:\Users\Someone\Documents\Arbiter`;
   const PROJECT = "generated-project";
-
   const judgementDir = (project) => `${DOCS}\\Committee\\${project}\\judgement-003`;
   const runDir = (project) => `${DOCS}\\Orchestration\\${project}\\run-014`;
-  const lineLength = (args) => [TRANSPORT.winQuote(CLI), ...args.map(TRANSPORT.winQuote)].join(" ").length;
 
-  // The vector is BUILT BY THE DRIVER, not mirrored here. The previous fixture spelled the flags
-  // out under a comment reading "Mirrors runDriver's argument vector flag for flag", and nothing
-  // enforced it: inserting `args.push("--tag", "v".repeat(99))` into runDriver left all 329 runner
-  // checks green while the real arbiter launch measured 2004 against a 2000-character budget. A
-  // comment is not a check. driverLaunchArgs is lifted out of the shipped source and called.
-  //
-  // Two things remain fixtures, and deliberately. The stage cfg is one: loopConfig() reads
-  // COMMITTEE_HOME/loop.json, and a measurement that changes with the operator's own settings
-  // measures nothing — so the slot is written out here and checked against the driver's fallback by
-  // key, so a new configurable flag that reaches the vector fails here rather than growing the real
-  // launch unmeasured. The labels and title are the other: they are literals at the two call sites
-  // inside runChain, which cannot be lifted without lifting the chain loop itself.
-  const driverLaunchArgs = new Function(`${lift(s, "driverLaunchArgs")}; return driverLaunchArgs;`)();
-  const CFG = { provider: "claude", model: "claude-opus-5", thinking: "high", mode: "bypassPermissions", fast: false };
-  const fallbackSlotKeys = (() => {
-    const m = /arbiter:\s*\{([^}]*)\}/.exec(lift(s, "loopConfig"));
-    return m ? m[1].split(",").map((kv) => kv.split(":")[0].trim()).filter(Boolean).sort().join(" ") : "";
-  })();
-  eq(
-    fallbackSlotKeys,
-    Object.keys(CFG).sort().join(" "),
-    "the measured stage config carries exactly the keys the driver's own fallback slot does",
-  );
-
-  const orchestratorLaunch = (project, prompt) =>
-    lineLength(
-      driverLaunchArgs({
-        cwd: runDir(project),
-        labels: [`chain=${project}`, "stage=orchestrator", "run=r014"],
-        title: "Loop Orchestrator R014",
-        prompt,
-        cfg: CFG,
-      }),
-    );
-  const arbiterLaunch = (project, prompt) =>
-    lineLength(
-      driverLaunchArgs({
-        cwd: judgementDir(project),
-        labels: [`chain=${project}`, "stage=arbiter", "judgement=j003"],
-        title: "Loop Arbiter J003",
-        prompt,
-        cfg: CFG,
-      }),
-    );
-
-  // The per-question cap is READ from the driver, never chosen here. The previous fixture
-  // hard-coded 400 under a comment asserting that escalationQuestion() slices to 400 — true then,
-  // but nothing checked it. Changing that slice to 800 left all 303 runner checks green while the
-  // real cost per round doubled and real headroom fell from ten rounds to five.
-  //
-  // What the cap bounds changed with the brake. It used to bound a command line; it now bounds the
-  // file the driver writes and the line it appends to the chain log. It is still read rather than
-  // assumed, because a cap that quietly stops capping is the same defect wherever the text lands.
+  // The per-question cap is READ from the driver, never chosen here. It used to bound a command
+  // line; it now bounds the file the driver writes and the line it appends to the chain log. It is
+  // still read rather than assumed, because a cap that quietly stops capping is the same defect
+  // wherever the text lands: changing the slice to 800 once left every runner check green while
+  // the real cost per round doubled.
   const escalationQuestion = new Function(
     "existsSync",
     "readdirSync",
@@ -1277,92 +1226,62 @@ section("loop — both stage launches fit the ceiling, and each prompt fits its 
     `and the cap has not grown past the 400 characters this section's headroom is derived from (${QUESTION_MAX})`,
   );
 
-  // The brake list travels as a path in the run directory the orchestrator is already launched into,
-  // so the launch carries one absolute filename and a count — never the questions.
   const ASKED_FILE = `${runDir(PROJECT)}\\asked-questions.md`;
-  const askedFileFor = (project) => `${runDir(project)}\\asked-questions.md`;
   const orchestratorWith = (n, project = PROJECT) =>
-    orchestratorLaunch(
-      project,
-      orchestratorPrompt({
-        dir: runDir(project),
-        runNo: 14,
-        repo: REPO_PATH,
-        verdictFile: `${DOCS}\\Committee\\${project}\\judgement-003\\j003-verdict.md`,
-        askedFile: n > 0 ? askedFileFor(project) : null,
-        askedCount: n,
-      }),
-    );
+    orchestratorPrompt({
+      dir: runDir(project),
+      runNo: 14,
+      repo: REPO_PATH,
+      verdictFile: `${DOCS}\\Committee\\${project}\\judgement-003\\j003-verdict.md`,
+      askedFile: n > 0 ? `${runDir(project)}\\asked-questions.md` : null,
+      askedCount: n,
+    });
   const arbiterWith = (seeded, project = PROJECT) =>
-    arbiterLaunch(
-      project,
-      arbiterPrompt({
-        dir: judgementDir(project),
-        n: 3,
-        problemFile: PROBLEM,
-        repo: REPO_PATH,
-        seed: seeded ? `${runDir(project)}\\escalation-001.md` : null,
-      }),
-    );
+    arbiterPrompt({
+      dir: judgementDir(project),
+      n: 3,
+      problemFile: PROBLEM,
+      repo: REPO_PATH,
+      seed: seeded ? `${runDir(project)}\\escalation-001.md` : null,
+    });
 
-  // One budget per stage. Held against the shared 1600 the branch wrote, the arbiter fails at
-  // 1894/1600 — it was over budget the day the budget was written and nothing looked. The two
-  // honest ways out are one shared budget raised to 2000, or a budget each. A shared 2000 would
-  // give the orchestrator 587 characters of unnoticed room, which is more than a whole escalated
-  // question and more than the entire ready-marker contract; the tighter number would have stopped
-  // meaning anything for the stage it was originally written for. So: a budget each, each roughly
-  // 100-200 characters above its measured launch — tight enough that any material sentence added to
-  // either prompt fails here rather than at a launch hours into a chain.
-  //
-  // The orchestrator has TWO, and that is the same argument applied to itself. Its brake-carrying
-  // launch is now a fixed shape — a path and a count — so for the first time it HAS a worst case
-  // that can be budgeted at all; while the questions were inlined it grew without bound and only the
-  // base could be pinned. Budgeting only the base would now budget the easy path, which is exactly
-  // the objection this section already makes to the unseeded arbiter. Budgeting only the worst case
-  // would hand the base 400-odd characters of unnoticed room. Both, then.
-  const ORCHESTRATOR_LAUNCH_BUDGET = 1600;
-  const ORCHESTRATOR_BRAKE_BUDGET = 2000;
-  const ARBITER_LAUNCH_BUDGET = 2000;
-  const orchestratorBase = orchestratorWith(0);
-  const orchestratorBraked = orchestratorWith(1);
+  // One budget per stage, each roughly 100-200 characters above its measured prompt — tight enough
+  // that any material sentence added to either prompt fails here, where it is cheap, rather than
+  // bloating a live dispatch unnoticed. The orchestrator has two: its brake-carrying launch is a
+  // fixed shape — a path and a count — with a worst case of its own, and budgeting only the base
+  // would budget the easy path.
+  const ORCHESTRATOR_PROMPT_BUDGET = 1200;
+  const ORCHESTRATOR_BRAKE_BUDGET = 1600;
+  const ARBITER_PROMPT_BUDGET = 1700;
+  const orchestratorBase = orchestratorWith(0).length;
+  const orchestratorBraked = orchestratorWith(1).length;
   // Seeded is the arbiter's real worst case: every chain that reopens after an escalation launches
   // its arbiter with the seed sentence, so budgeting the unseeded one would budget the easy path.
-  const arbiterBase = arbiterWith(true);
+  const arbiterBase = arbiterWith(true).length;
   check(
-    orchestratorBase <= ORCHESTRATOR_LAUNCH_BUDGET,
-    `base orchestrator launch fits its own budget (${orchestratorBase}/${ORCHESTRATOR_LAUNCH_BUDGET})`,
+    orchestratorBase <= ORCHESTRATOR_PROMPT_BUDGET,
+    `base orchestrator prompt fits its own budget (${orchestratorBase}/${ORCHESTRATOR_PROMPT_BUDGET})`,
   );
   check(
     orchestratorBraked <= ORCHESTRATOR_BRAKE_BUDGET,
-    `orchestrator launch carrying the brake fits its own budget (${orchestratorBraked}/${ORCHESTRATOR_BRAKE_BUDGET})`,
+    `orchestrator prompt carrying the brake fits its own budget (${orchestratorBraked}/${ORCHESTRATOR_BRAKE_BUDGET})`,
   );
   check(
-    arbiterBase <= ARBITER_LAUNCH_BUDGET,
-    `seeded arbiter launch fits its own budget (${arbiterBase}/${ARBITER_LAUNCH_BUDGET})`,
+    arbiterBase <= ARBITER_PROMPT_BUDGET,
+    `seeded arbiter prompt fits its own budget (${arbiterBase}/${ARBITER_PROMPT_BUDGET})`,
   );
-  const seedCost = arbiterBase - arbiterWith(false);
+  const seedCost = arbiterBase - arbiterWith(false).length;
   check(
     seedCost > 0 && seedCost < QUESTION_MAX,
     `the escalation seed costs the arbiter one sentence and a path (${seedCost})`,
   );
 
-  // The regression this ceiling was raised for. A chain that escalates several times must still be
-  // able to launch its next stage. Asserted against the real constant, so the guard stays live: if
-  // the prompt grows past what the ceiling allows, this fails here rather than at launch.
-  for (const n of [1, 2, 3]) {
-    const len = orchestratorWith(n);
-    check(
-      len <= TRANSPORT.MAX_COMMAND_LINE,
-      `orchestrator launch with ${n} asked question(s) fits the ceiling (${len}/${TRANSPORT.MAX_COMMAND_LINE})`,
-    );
-  }
-
-  // The property that made the ceiling reachable in the first place is gone, and this is where that
-  // is recorded as a measurement rather than as a claim. Each further asked question used to add a
-  // whole capped question to the launch; it now adds nothing. Two questions and fifty produce the
-  // same prompt but for the digits of the count.
-  const brakeOne = orchestratorWith(1);
-  const brakeMany = orchestratorWith(50);
+  // The property that made the old ceiling reachable is gone, and this is where that is recorded
+  // as a measurement rather than as a claim: each further asked question used to add a whole
+  // capped question to the launch; it now adds nothing. Two questions and fifty produce the same
+  // prompt but for the digits of the count.
+  const brakeOne = orchestratorWith(1).length;
+  const brakeMany = orchestratorWith(50).length;
   check(
     brakeMany - brakeOne <= 2,
     `the brake list costs the same at 1 question and at 50 (${brakeOne} then ${brakeMany})`,
@@ -1376,47 +1295,10 @@ section("loop — both stage launches fit the ceiling, and each prompt fits its 
     `and the brake's own words cost less than one capped question (${brakeProse} vs ${QUESTION_MAX})`,
   );
 
-  // Non-vacuity for the raised ceiling now rests HERE rather than on the orchestrator. That is a
-  // real change and it is stated plainly: the orchestrator's overflow was cured at its source — the
-  // questions are not on the command line at all — so a fixture claiming "one asked question did not
-  // fit 2000" would no longer be measuring anything the driver does. This second overflow is
-  // untouched by that fix and still real. It involves no escalated question: every chain that
-  // reopens after an escalation launches its next arbiter with a seed sentence naming the escalation
-  // file, and that alone crossed the old ceiling at a project name no longer than a descriptive one.
-  // The crossing point is SEARCHED FOR rather than chosen, so this records a measurement instead of
-  // a fixture flattering itself.
-  const OLD_CEILING = 2000;
-  const seededCrossover = (() => {
-    for (let n = 1; n <= 200; n++) if (arbiterWith(true, "p".repeat(n)) > OLD_CEILING) return n;
-    return null;
-  })();
-  check(
-    seededCrossover !== null && seededCrossover <= 40,
-    `a seeded arbiter launch broke the old ${OLD_CEILING} ceiling at a project name of only ` +
-      `${seededCrossover} characters, with no escalated question in it`,
-  );
-  if (seededCrossover !== null) {
-    const len = arbiterWith(true, "p".repeat(seededCrossover));
-    check(
-      len <= TRANSPORT.MAX_COMMAND_LINE,
-      `  and that same seeded arbiter launch fits the ceiling this branch set (${len}/${TRANSPORT.MAX_COMMAND_LINE})`,
-    );
-  }
-
-  // A question written the way agents write. The headline claim above was established only for
-  // percent-free, prose-free text, because the fixture feeds a count and a path that can never
-  // contain one. Both guards standing in front of a stage launch were written for machine-generated
-  // strings, and ordinary prose trips both:
-  //
-  //   * assertShellSafe refuses ANY '%' in ANY argument on win32, before the length check;
-  //   * assertPromptSane refuses /\bNaN\b|\bundefined\b|\[object Object\]/ anywhere in the prompt —
-  //     not win32-only — under `prompt_interpolation_broken`, a reason that names a driver
-  //     interpolation bug that does not exist.
-  //
-  // So the question below carries every shape that was fatal, is driven through the REAL driver
-  // function that reads it, and the prompt built for the next stage is driven through the REAL
-  // guards. The assertion is that the question is untouched and the launch is unaffected, which is
-  // only true because the two never meet.
+  // A question written the way agents write, driven through the REAL driver function that reads
+  // it. What used to be asserted next — that the braked launch vector passed the shell guard — is
+  // vacuous now that no launch vector exists; the bridge section below asserts the stronger
+  // property with the real launcher instead: this text can ride a launch payload byte for byte.
   const HOSTILE =
     "The cache hit rate sits near 40% after the change and `i % 2` still picks the shard; " +
     "should %TEMP% be honoured when the finder returns undefined for a missing brief, " +
@@ -1425,34 +1307,20 @@ section("loop — both stage launches fit the ceiling, and each prompt fits its 
   const hostileQuestion = escalationQuestion(capDir);
   eq(hostileQuestion, HOSTILE, "the driver hands the escalated question on byte for byte");
 
-  const braked = orchestratorPrompt({
-    dir: runDir(PROJECT),
-    runNo: 14,
-    repo: REPO_PATH,
-    verdictFile: `${DOCS}\\Committee\\${PROJECT}\\judgement-003\\j003-verdict.md`,
-    askedFile: ASKED_FILE,
-    askedCount: 1,
-  });
+  const braked = orchestratorWith(1);
   check(braked.includes(ASKED_FILE), "the braked prompt names the list's absolute path");
   check(!braked.includes("cache hit rate"), "and carries none of the question it stands for");
-  const brakedArgs = [
-    "run", "--provider", "claude", "--model", "claude-opus-5",
-    "--thinking", "high", "--mode", "bypassPermissions",
-    "-d", "--cwd", runDir(PROJECT), "--title", "Loop Orchestrator R014",
-    "--label", `chain=${PROJECT}`, "--label", "stage=orchestrator", "--label", "run=r014",
-    "--json", braked,
-  ];
-  eq(TRANSPORT.assertShellSafe(CLI, brakedArgs).ok, true, "a braked stage launch passes the real transport shell guard");
 
-  // Guard (b) applies to the WHOLE prompt, so every shape the driver can build is driven through it
-  // — including the two that interpolate an absent value. `askedFile: null` with a count of 0 must
-  // not leave a literal "null" or "undefined" anywhere, and the same for a seedless arbiter.
+  // assertPromptSane applies to the WHOLE prompt, so every shape the driver can build is driven
+  // through it — including the two that interpolate an absent value. `askedFile: null` with a
+  // count of 0 must not leave a literal "null" or "undefined" anywhere, and the same for a
+  // seedless arbiter.
   const sane = [
-    ["orchestrator, no brake", orchestratorPrompt({ dir: runDir(PROJECT), runNo: 14, repo: REPO_PATH, verdictFile: `${DOCS}\\v.md`, askedFile: null, askedCount: 0 }), runDir(PROJECT)],
+    ["orchestrator, no brake", orchestratorWith(0), runDir(PROJECT)],
     ["orchestrator, brake", braked, runDir(PROJECT)],
-    ["orchestrator, brake with a large count", orchestratorPrompt({ dir: runDir(PROJECT), runNo: 14, repo: REPO_PATH, verdictFile: `${DOCS}\\v.md`, askedFile: ASKED_FILE, askedCount: 50 }), runDir(PROJECT)],
-    ["arbiter, unseeded", arbiterPrompt({ dir: judgementDir(PROJECT), n: 3, problemFile: PROBLEM, repo: REPO_PATH, seed: null }), judgementDir(PROJECT)],
-    ["arbiter, seeded", arbiterPrompt({ dir: judgementDir(PROJECT), n: 3, problemFile: PROBLEM, repo: REPO_PATH, seed: `${runDir(PROJECT)}\\escalation-001.md` }), judgementDir(PROJECT)],
+    ["orchestrator, brake with a large count", orchestratorWith(50), runDir(PROJECT)],
+    ["arbiter, unseeded", arbiterWith(false), judgementDir(PROJECT)],
+    ["arbiter, seeded", arbiterWith(true), judgementDir(PROJECT)],
   ];
   for (const [label, prompt, cwd] of sane) {
     const verdict = TRANSPORT.assertPromptSane(prompt, [cwd]);
@@ -1468,14 +1336,24 @@ section("loop — both stage launches fit the ceiling, and each prompt fits its 
   rmSync(capDir, { recursive: true, force: true });
 }
 
-// ---------------------------------------------------------------- fast mode: config boundaries, launch vectors, and blinding
+// ---------------------------------------------------------------- the bridge carries every launch
 
-section("fast mode: strict config boundaries, bridge threading, and disclosure");
+// This section used to encode the fast/non-fast split: fast seats and stages through the bridge,
+// everything else through `paseo run` behind the CLI shell guard. The split is gone — the CLI
+// launch path was the root cause of a long line of failures (a dispatch refused at 2056 chars,
+// escalations refused over a '%', quote-truncated messages) — so both halves are asserted for
+// EVERY runner: a launch goes through the bridge (the bridge counter moves), and never through
+// `paseo run` (the CLI counter stays put). The CLI counters are kept injectable on purpose: a
+// silent CLI fallback reintroduced on bridge failure would move them, and that regression is the
+// symmetric twin of the one the old counters caught.
+section("every launch rides the bridge: config boundaries, payload threading, and no CLI fallback");
 {
   const committee = src("committee/spawn-round.mjs");
   const orchestration = src("orchestration/run-role.mjs");
   const loop = src("arbiter-loop/loop-run.mjs");
   const badValues = [null, 0, 1, "false", {}, []];
+  const { EventEmitter } = await import("node:events");
+  const FAST_LAUNCH = await import(pathToFileURL(path.join(TEST_ROOTS.committeeHome, "lib", "paseo-fast-launch.mjs")).href);
 
   for (const value of [undefined, false, true, ...badValues]) {
     const valid = TRANSPORT.assertFastMode(value, "probe.fast").ok;
@@ -1485,26 +1363,48 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
   check(committee.includes("fast: s.fast === true"), "seat pins freeze fast with a strict true check");
   check(committee.includes("assertFastMode(pin.seats?.[seat]?.fast"), "loaded seat pins validate fast before use");
   check(committee.includes('fail("pin_fast_invalid"'), "corrupt seat pins have a named refusal");
-  check(committee.includes("cfg.fast === true") && committee.includes("launchFastAgent"), "committee fast seats use the bridge only when enabled");
   check(committee.includes("{ timeoutMs: LAUNCH_TIMEOUT_MS }"), "committee passes its launch timeout to the bridge");
   check(/bits\.push\(`fast \$\{s\.fast === true/.test(committee), "seat disclosure appends strict fast on/off state");
   check(!/\bfast\b/.test(lift(committee, "seatLabels")), "fast is not added to committee labels");
   check(!/\bfast\b/.test(lift(committee, "memberPrompt")), "fast is not added to member prompts");
-
   check(orchestration.includes("let fast = roleCfg.fast === true"), "ordinary role runs read fast strictly");
   check(orchestration.includes("fast = cfg.reviewer.independentFast === true"), "swapped cross-reviews read independentFast strictly");
-  check(orchestration.includes("launchFastAgent"), "role fast runs use the bridge");
-  check(orchestration.includes("newWorkspace: \"worktree\""), "fast implementer launches preserve new-worktree semantics");
-  check(orchestration.includes("worktreeSlug:") && orchestration.includes("newBranch:"), "fast implementer launches preserve slug and branch");
 
-  let fastSeatCalls = 0;
-  let ordinarySeatCalls = 0;
+  // The split is gone in both directions. The shape this suite used to DEMAND of all three
+  // runners — `if (fast !== true) { const safe = assertShellSafe(resolvePaseo(), args); … }` — is
+  // now the shape it FORBIDS, so the ceiling cannot silently reacquire a launch dependency; and
+  // each runner must hand the bridge the configured flag at its one launch site.
+  const SHELL_GUARD_SHAPE =
+    /if \((?:cfg\.)?fast !== true\) \{\s*(?:\/\/[^\n]*\n\s*)*const safe = assertShellSafe\(resolvePaseo\(\), args\);/;
+  check(!SHELL_GUARD_SHAPE.test(committee), "the seat runner no longer stands the CLI shell guard in front of a launch");
+  check(!SHELL_GUARD_SHAPE.test(orchestration), "the role runner no longer stands the CLI shell guard in front of a launch");
+  check(!SHELL_GUARD_SHAPE.test(loop), "the loop driver no longer stands the CLI shell guard in front of a launch");
+  for (const [name, source] of [["seat runner", committee], ["role runner", orchestration], ["loop driver", loop]]) {
+    check(!/fast !== true/.test(source), `the ${name} no longer branches any launch on fast !== true`);
+    check(!/runPaseo\(\s*\[\s*"run"/.test(source), `the ${name} never sends paseo run to the CLI`);
+    check(!/"run",\s*"--provider"|"run",\s*"-d"/.test(source), `the ${name} builds no run argument vector`);
+    check(source.includes("launchFastAgent("), `the ${name} launches through the bridge`);
+    check(
+      source.includes("fast: cfg.fast === true") || source.includes("fast: fast === true"),
+      `the ${name} threads the configured fast flag into the payload`,
+    );
+  }
+  check(!/assertShellSafe|winQuote/.test(committee), "the seat runner no longer touches the CLI argument guard at all");
+  check(!/assertShellSafe|winQuote/.test(loop), "the loop driver no longer touches the CLI argument guard at all");
+  // The role runner keeps the guard exactly where a vector still crosses cmd.exe: agent inspect
+  // and workspace archive. Those two call sites, and only those.
+  eq(orchestration.split("assertShellSafe(").length - 1, 2, "the role runner's shell guard survives at exactly two CLI sites");
+  check(/const safe = assertShellSafe\(cli, args\);/.test(lift(orchestration, "inspectLiveness")), "one is inspect");
+  check(/assertShellSafe\(resolvePaseo\(\), archiveArgs\)/.test(orchestration), "the other is workspace archive");
+  check(/if \(fast === true && \(!provider \|\| !model\)\)/.test(orchestration), "the role runner's provider/model guard stays gated on fast");
+
+  // ---- the seat runner, driven. Both halves per case: the bridge counter moves, the CLI counter
+  // does not — and a bridge failure is a named failure with no CLI fallback.
+  let bridgeSeatCalls = 0;
+  let cliSeatCalls = 0;
   let seatShellGuards = 0;
   let seatReservationsReleased = 0;
-  let fastSeatLaunch = null;
-  // Built through a factory so the refusal case below differs from the ordinary one in exactly one
-  // stub: the guard's answer. Everything else — the same lifted spawnSeat, the same counters — is
-  // shared, so a difference in what happens can only come from the guard.
+  const seatLaunches = [];
   const makeSpawnSeat = (overrides = {}) => new Function(
     "memberSkillInstalled",
     "releaseReservation",
@@ -1531,23 +1431,23 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
     async () => { seatReservationsReleased++; },
     () => ["seat=c1"],
     () => "member prompt",
-    overrides.assertShellSafe ?? (() => { seatShellGuards++; return { ok: true }; }),
+    () => { seatShellGuards++; return { ok: true }; },
     () => "paseo",
     async () => {},
     () => 60000,
     async () => {},
     async () => {
-      ordinarySeatCalls++;
-      return { code: 0, out: JSON.stringify({ agentId: "ordinary-agent" }), err: "" };
+      cliSeatCalls++;
+      return { code: 0, out: JSON.stringify({ agentId: "cli-agent" }), err: "" };
     },
     TRANSPORT.lastJsonObject,
-    async (options, dependencies) => {
-      fastSeatCalls++;
-      fastSeatLaunch = { options, dependencies };
-      return { agentId: "fast-agent", status: "running", provider: options.provider, cwd: options.cwd, title: options.title };
-    },
+    overrides.launchFastAgent ?? (async (options, dependencies) => {
+      bridgeSeatCalls++;
+      seatLaunches.push({ options, dependencies });
+      return { agentId: "bridge-agent", status: "running", provider: options.provider, cwd: options.cwd, title: options.title };
+    }),
     () => false,
-    async () => { throw new Error("fast success must not recover by labels"); },
+    async () => { throw new Error("a successful launch must not recover by labels"); },
     (value) => value && value.agentId,
     () => {},
     () => "submitted",
@@ -1555,74 +1455,103 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
     60000,
   );
   const spawnSeat = makeSpawnSeat();
-  const fastPin = {
-    seats: { c1: { provider: "codex", model: "gpt-fast", thinking: "high", mode: "full-access", fast: true } },
-    agents: {},
-    reservations: {},
-  };
-  const fastSeatResult = await spawnSeat({
+  const seatArgs = (pin) => ({
     dir: "D:\\judgement-001",
     judgement: 1,
     round: 1,
     seat: "c1",
-    pin: fastPin,
+    pin,
     workspace: "wks-seat",
     timeout: "1m",
     nonce: "nonce",
     labels: ["seat=c1"],
   });
-  eq(fastSeatResult.status, "submitted", "fast seat keeps the existing completion result shape");
-  eq(fastSeatCalls, 1, "fast seat calls the bridge once");
-  eq(ordinarySeatCalls, 0, "fast seat never calls paseo run");
-  eq(seatShellGuards, 0, "fast seat does not use the ordinary CLI shell guard");
+
+  const fastSeatResult = await spawnSeat(seatArgs({
+    seats: { c1: { provider: "codex", model: "gpt-fast", thinking: "high", mode: "full-access", fast: true } },
+    agents: {},
+    reservations: {},
+  }));
+  eq(fastSeatResult.status, "submitted", "a fast seat keeps the existing completion result shape");
+  eq(bridgeSeatCalls, 1, "a fast seat calls the bridge once");
+  eq(cliSeatCalls, 0, "and never paseo run");
+  const fastSeatLaunch = seatLaunches[seatLaunches.length - 1];
   check(
     fastSeatLaunch && fastSeatLaunch.options.fast === true && fastSeatLaunch.options.workspace === "wks-seat",
-    "fast seat payload carries fast and its existing workspace",
+    "the fast seat payload carries fast and its existing workspace",
   );
   check(
     fastSeatLaunch && fastSeatLaunch.options.initialPrompt === "member prompt" && fastSeatLaunch.options.labels[0] === "seat=c1",
-    "fast seat payload carries the existing prompt and labels",
+    "the fast seat payload carries the existing prompt and labels",
   );
-  eq(fastSeatLaunch && fastSeatLaunch.dependencies.timeoutMs, 60000, "fast seat passes its launch timeout dependency");
+  eq(fastSeatLaunch && fastSeatLaunch.dependencies.timeoutMs, 60000, "the fast seat passes its launch timeout dependency");
 
-  const ordinaryPin = { seats: { c1: { provider: "codex", model: "gpt", fast: false } }, agents: {}, reservations: {} };
-  const ordinarySeatResult = await spawnSeat({
-    dir: "D:\\judgement-001",
-    judgement: 1,
-    round: 1,
-    seat: "c1",
-    pin: ordinaryPin,
-    timeout: "1m",
-    nonce: "nonce",
-    labels: ["seat=c1"],
+  const ordinarySeatResult = await spawnSeat(seatArgs({
+    seats: { c1: { provider: "codex", fast: false } },
+    agents: {},
+    reservations: {},
+  }));
+  eq(ordinarySeatResult.status, "submitted", "a fast-off seat keeps the same completion result shape");
+  eq(bridgeSeatCalls, 2, "a fast-off seat launches through the bridge");
+  eq(cliSeatCalls, 0, "a fast-off seat never touches paseo run");
+  eq(seatShellGuards, 0, "no seat launch consults the CLI shell guard");
+  const offSeatLaunch = seatLaunches[seatLaunches.length - 1];
+  check(offSeatLaunch && offSeatLaunch.options.fast === false, "the fast-off seat payload records fast as explicitly off");
+  check(offSeatLaunch && !("model" in offSeatLaunch.options), "a modelless fast-off seat omits the model key for the daemon default");
+
+  // NO FALLBACK: a bridge failure is a named seat failure, the reservation is released, and the
+  // CLI is never consulted. A silent `paseo run` retry here would reintroduce every command-line
+  // constraint unpredictably, which is exactly what this conversion removed.
+  const seatReleasesBefore = seatReservationsReleased;
+  const refusedSpawnSeat = makeSpawnSeat({
+    launchFastAgent: async () => {
+      bridgeSeatCalls++;
+      const error = new Error("Fast mode launches are rejected: the account has no usage credits");
+      error.reason = "fast_creation_rejected";
+      throw error;
+    },
   });
-  eq(ordinarySeatResult.status, "submitted", "fast-off seat keeps the ordinary completion result shape");
-  eq(ordinarySeatCalls, 1, "fast-off seat uses paseo run");
-  eq(fastSeatCalls, 1, "fast-off seat never touches the bridge");
-  eq(seatShellGuards, 1, "fast-off seat uses the ordinary CLI shell guard");
+  const refusedSeatResult = await refusedSpawnSeat(seatArgs({
+    seats: { c1: { provider: "codex", model: "gpt", fast: false } },
+    agents: {},
+    reservations: {},
+  }));
+  eq(refusedSeatResult.status, "fast_creation_rejected", "a bridge refusal fails the seat under the bridge's own reason");
+  check(String(refusedSeatResult.detail || "").includes("no usage credits"), "  carrying the daemon's own words", refusedSeatResult.detail);
+  eq(cliSeatCalls, 0, "  and the seat never falls back to paseo run");
+  eq(seatReservationsReleased - seatReleasesBefore, 1, "  and the reservation it took is released");
 
-  let fastDriverCalls = 0;
-  let ordinaryDriverCalls = 0;
-  let driverShellGuards = 0;
-  let fastDriverLaunch = null;
-  let ordinaryDriverArgs = null;
-  // The shipped vector builder, injected rather than stubbed: the guard is handed the argument
-  // vector runDriver really constructs, and the equality check below compares what reached the CLI
-  // against what that builder returns for the same stage.
-  const loopLaunchArgs = new Function(`${lift(loop, "driverLaunchArgs")}; return driverLaunchArgs;`)();
-  // Built three times, from one parameter list, so the fast, fast-off and refused stages differ only
-  // in the stubs that matter and in nothing else.
-  const makeRunDriver = ({ launchFastAgent, runPaseo, assertShellSafe }) =>
+  // The fast-only provider/model guard stays fast-only: a fast seat without a model is refused
+  // before the bridge, a fast-off seat without a model launches.
+  const bridgeCallsBefore = bridgeSeatCalls;
+  const modellessFast = await spawnSeat(seatArgs({
+    seats: { c1: { provider: "codex", fast: true } },
+    agents: {},
+    reservations: {},
+  }));
+  eq(modellessFast.status, "fast_mode_capability_unanswerable", "a fast seat without a model is refused before the bridge");
+  eq(bridgeSeatCalls, bridgeCallsBefore, "  and the bridge is never called for it");
+
+  // ---- the loop driver, driven the same way, plus the anti-drift comparison. The options the
+  // driver hands the bridge are compared against the SHIPPED builder for the same stage: a second
+  // copy of the payload built inside runDriver, or a key added after the call, shows up here as an
+  // inequality. The replica this replaces was not hypothetical — a `--tag` flag added to the old
+  // CLI vector left all 329 runner checks green while the real launch overran its budget.
+  let bridgeDriverCalls = 0;
+  let cliDriverCalls = 0;
+  const driverLaunches = [];
+  const loopLaunchOptions = new Function(`${lift(loop, "driverLaunchOptions")}; return driverLaunchOptions;`)();
+  const makeRunDriver = (overrides = {}) =>
     new Function(
       "assertPromptSane",
       "assertShellSafe",
-      "driverLaunchArgs",
       "resolvePaseo",
+      "driverLaunchOptions",
       "staggerSameProvider",
       "parseDuration",
-      "launchFastAgent",
       "runPaseo",
       "lastJsonObject",
+      "launchFastAgent",
       "findAgentByLabels",
       "makeProgressWatcher",
       "readAgentState",
@@ -1632,219 +1561,154 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
       "PERMISSION_GRACE_MS",
       `${lift(loop, "runDriver")}; return runDriver;`,
     )(
+      overrides.assertPromptSane ?? (() => ({ ok: true })),
       () => ({ ok: true }),
-      assertShellSafe ?? (() => { driverShellGuards++; return { ok: true }; }),
-      loopLaunchArgs,
       () => "paseo",
+      loopLaunchOptions,
       async () => {},
       () => 60000,
-      launchFastAgent,
-      runPaseo,
+      async () => {
+        cliDriverCalls++;
+        return { code: 0, out: JSON.stringify({ agentId: "cli-driver-agent" }), err: "" };
+      },
       TRANSPORT.lastJsonObject,
+      overrides.launchFastAgent ?? (async (options, dependencies) => {
+        bridgeDriverCalls++;
+        driverLaunches.push({ options, dependencies });
+        return { agentId: "bridge-driver-agent", status: "running", provider: options.provider, cwd: options.cwd, title: options.title };
+      }),
       async () => { throw new Error("a successful launch must not recover by labels"); },
       () => ({ sinceChange: () => 0 }),
       () => { throw new Error("completion should see isDone first"); },
       async () => { throw new Error("completion should see isDone first"); },
       async () => { throw new Error("completion should see isDone first"); },
-      () => { throw new Error("completion should see isDone first"); },
       30000,
       15000,
     );
-
-  const runDriver = makeRunDriver({
-    launchFastAgent: async (options, dependencies) => {
-      fastDriverCalls++;
-      fastDriverLaunch = { options, dependencies };
-      return { agentId: "fast-driver-agent", status: "running", provider: options.provider, cwd: options.cwd, title: options.title };
-    },
-    runPaseo: async () => {
-      ordinaryDriverCalls++;
-      throw new Error("fast driver must not use paseo run");
-    },
-  });
-  const fastDriverResult = await runDriver({
+  const runDriver = makeRunDriver();
+  const stageArgs = (cfg, prompt = "driver prompt") => ({
     kind: "arbiter",
-    prompt: "driver prompt",
+    prompt,
     cwd: "D:\\stage",
     labels: ["stage=arbiter"],
     title: "Loop Arbiter",
     timeout: "1m",
-    cfg: { provider: "codex", model: "gpt-fast", mode: "full-access", thinking: "high", fast: true },
+    cfg,
     isDone: () => true,
   });
-  check(fastDriverResult.ok && fastDriverResult.agentId === "fast-driver-agent", "fast loop stage keeps the driver result shape");
-  eq(fastDriverCalls, 1, "fast loop stage calls the bridge once");
-  eq(ordinaryDriverCalls, 0, "fast loop stage never calls paseo run");
-  eq(driverShellGuards, 0, "fast loop stage does not use the ordinary CLI shell guard");
-  check(fastDriverLaunch && fastDriverLaunch.options.fast === true, "fast loop stage payload carries fast");
-  eq(fastDriverLaunch && fastDriverLaunch.dependencies.timeoutMs, 60000, "fast loop stage passes its launch timeout dependency");
 
-  // The other half of that guard assertion, and the reason it must exist. The seat runner has had
-  // both halves since it was written — 0 for fast, 1 for fast-off — while the driver had only the
-  // negative one, so `if (false && cfg.fast !== true)` deleted the length and percent checks from
-  // every non-fast stage launch with all five suites green. That is the most direct route back to
-  // the overflow this branch exists to prevent: the guard would be gone and nothing would say so.
-  const ordinaryRunDriver = makeRunDriver({
-    // Counts BEFORE it throws. It used to throw without counting, which made
-    // `eq(fastDriverCalls, 1, "fast-off loop stage never touches the bridge")` unable to move: no
-    // driver mutation could change that number, so it reported OK for a driver that had just been
-    // changed to send every stage through the bridge. Proven — mutating `if (cfg.fast === true)` to
-    // `if (true)` printed that check as OK while two others failed. The seat runner's
-    // identically-worded check was never vacuous because both paths share one counter; this one now
-    // does too.
-    launchFastAgent: async () => {
-      fastDriverCalls++;
-      throw new Error("a fast-off driver stage must not use the bridge");
-    },
-    runPaseo: async (args) => {
-      ordinaryDriverCalls++;
-      ordinaryDriverArgs = args;
-      return { code: 0, out: JSON.stringify({ agentId: "ordinary-driver-agent" }), err: "" };
-    },
-  });
-  const ordinaryDriverResult = await ordinaryRunDriver({
-    kind: "arbiter",
-    prompt: "driver prompt",
-    cwd: "D:\\stage",
-    labels: ["stage=arbiter"],
-    title: "Loop Arbiter",
-    timeout: "1m",
-    cfg: { provider: "codex", model: "gpt", mode: "full-access", thinking: "high", fast: false },
-    isDone: () => true,
-  });
+  const fastDriverResult = await runDriver(stageArgs({ provider: "codex", model: "gpt-fast", mode: "full-access", thinking: "high", fast: true }));
+  check(fastDriverResult.ok && fastDriverResult.agentId === "bridge-driver-agent", "a fast loop stage keeps the driver result shape");
+  eq(bridgeDriverCalls, 1, "a fast loop stage calls the bridge once");
+  eq(cliDriverCalls, 0, "and never paseo run");
+  const fastDriverLaunch = driverLaunches[driverLaunches.length - 1];
+  check(fastDriverLaunch && fastDriverLaunch.options.fast === true, "the fast stage payload carries fast");
+  eq(fastDriverLaunch && fastDriverLaunch.dependencies.timeoutMs, 60000, "the fast stage passes its launch timeout dependency");
+
+  const offCfg = { provider: "codex", model: "gpt", mode: "full-access", thinking: "high", fast: false };
+  const ordinaryDriverResult = await runDriver(stageArgs(offCfg));
   check(
-    ordinaryDriverResult.ok && ordinaryDriverResult.agentId === "ordinary-driver-agent",
-    "fast-off loop stage keeps the driver result shape",
+    ordinaryDriverResult.ok && ordinaryDriverResult.agentId === "bridge-driver-agent",
+    "a fast-off loop stage keeps the driver result shape",
   );
-  eq(ordinaryDriverCalls, 1, "fast-off loop stage uses paseo run");
-  eq(fastDriverCalls, 1, "fast-off loop stage never touches the bridge");
-  eq(driverShellGuards, 1, "fast-off loop stage uses the ordinary CLI shell guard");
-  // The vector that reached the CLI is the one the lifted builder produces for the same stage. This
-  // is what keeps the length section honest from the other end: a second copy of the flags built
-  // inside runDriver, or a push after the call, shows up here as an inequality.
+  eq(bridgeDriverCalls, 2, "a fast-off loop stage launches through the bridge");
+  eq(cliDriverCalls, 0, "a fast-off loop stage never touches paseo run");
+  const offDriverLaunch = driverLaunches[driverLaunches.length - 1];
+  check(offDriverLaunch && offDriverLaunch.options.fast === false, "the fast-off stage payload records fast as explicitly off");
   eq(
-    JSON.stringify(ordinaryDriverArgs),
-    JSON.stringify(loopLaunchArgs({
+    JSON.stringify(offDriverLaunch && offDriverLaunch.options),
+    JSON.stringify(loopLaunchOptions({
       cwd: "D:\\stage",
       labels: ["stage=arbiter"],
       title: "Loop Arbiter",
       prompt: "driver prompt",
-      cfg: { provider: "codex", model: "gpt", mode: "full-access", thinking: "high", fast: false },
+      cfg: offCfg,
     })),
-    "the vector that reached the CLI is exactly what the measured builder returns",
+    "the options that reached the bridge are exactly what the shipped builder returns",
   );
 
-  // ---- the guard's CONSEQUENCE, on all three runners.
-  //
-  // Every check above this point proves the guard is CALLED. None proved that its answer is obeyed,
-  // and the difference is the whole value of the guard: changing the line after the call to
-  // `if (false && !safe.ok) return {...}` leaves the call present, leaves SHELL_GUARD_SHAPE matching,
-  // and admits every overlong and percent-carrying launch — verified green on all three runners and
-  // on all five suites. So each runner is now driven with a guard that REFUSES, and what is asserted
-  // is that nothing launched.
-  let refusedDriverBridge = 0;
-  let refusedDriverPaseo = 0;
+  // The stage cfg fixture is checked against the driver's own fallback slot by key, so a new
+  // configurable flag that reaches the payload fails here rather than growing the real launch
+  // unmeasured — the same discipline the old CLI-vector fixture carried.
+  const builderKeys = [...new Set([...lift(loop, "driverLaunchOptions").matchAll(/cfg\.(\w+)/g)].map((m) => m[1]))].sort().join(" ");
+  const fallbackSlotKeys = (() => {
+    const m = /arbiter:\s*\{([^}]*)\}/.exec(lift(loop, "loopConfig"));
+    return m ? m[1].split(",").map((kv) => kv.split(":")[0].trim()).filter(Boolean).sort().join(" ") : "";
+  })();
+  eq(fallbackSlotKeys, builderKeys, "the fallback slot's keys are exactly what the payload builder consumes");
+
+  // NO FALLBACK, driver half: a bridge failure is a named stage failure and the CLI stays cold.
   const refusedRunDriver = makeRunDriver({
-    assertShellSafe: () => ({ ok: false, reason: "command_line_too_long", detail: "9001 > 6000" }),
-    launchFastAgent: async () => { refusedDriverBridge++; return { agentId: "must-not-launch" }; },
-    runPaseo: async () => { refusedDriverPaseo++; return { code: 0, out: JSON.stringify({ agentId: "must-not-launch" }), err: "" }; },
+    launchFastAgent: async () => {
+      bridgeDriverCalls++;
+      const error = new Error("Could not spawn Paseo launch bridge");
+      error.reason = "fast_bridge_unavailable";
+      throw error;
+    },
   });
-  const refusedDriverResult = await refusedRunDriver({
-    kind: "arbiter",
-    prompt: "driver prompt",
-    cwd: "D:\\stage",
-    labels: ["stage=arbiter"],
-    title: "Loop Arbiter",
-    timeout: "1m",
-    cfg: { provider: "codex", model: "gpt", mode: "full-access", thinking: "high", fast: false },
-    isDone: () => true,
-  });
-  eq(refusedDriverResult.ok, false, "a refused vector fails the loop stage");
-  eq(refusedDriverResult.reason, "command_line_too_long", "  under the guard's own reason");
-  eq(refusedDriverResult.detail, "9001 > 6000", "  carrying the guard's own detail");
-  eq(refusedDriverPaseo, 0, "  and the loop stage never reaches paseo run");
-  eq(refusedDriverBridge, 0, "  nor the fast bridge");
+  const refusedDriverResult = await refusedRunDriver(stageArgs(offCfg));
+  eq(refusedDriverResult.ok, false, "a bridge failure fails the loop stage");
+  eq(refusedDriverResult.reason, "fast_bridge_unavailable", "  under the bridge's own reason");
+  check(String(refusedDriverResult.detail || "").includes("Could not spawn"), "  carrying the bridge's own detail");
+  eq(cliDriverCalls, 0, "  and the stage never falls back to paseo run");
 
-  const seatReleasesBefore = seatReservationsReleased;
-  const refusedSpawnSeat = makeSpawnSeat({
-    assertShellSafe: () => ({ ok: false, reason: "argument_contains_percent", detail: "%TEMP%" }),
-  });
-  const refusedSeatResult = await refusedSpawnSeat({
-    dir: "D:\\judgement-001",
-    judgement: 1,
-    round: 1,
-    seat: "c1",
-    pin: { seats: { c1: { provider: "codex", model: "gpt", fast: false } }, agents: {}, reservations: {} },
-    timeout: "1m",
-    nonce: "nonce",
-    labels: ["seat=c1"],
-  });
-  eq(refusedSeatResult.status, "argument_contains_percent", "a refused vector fails the seat under the guard's reason");
-  eq(refusedSeatResult.detail, "%TEMP%", "  carrying the guard's own detail");
-  eq(ordinarySeatCalls, 1, "  and the seat never reaches paseo run");
-  eq(fastSeatCalls, 1, "  nor the fast bridge");
+  // assertPromptSane is a KEPT decision: it still gates every driver-built prompt before the
+  // bridge, because it guards against interpolation bugs in prompts this system writes — while
+  // agent-authored free text reaches prompts only as a file path since the brake moved off the
+  // command line. A literal `undefined` is refused before any launch; a '%' — fatal on the old
+  // command line — launches and arrives byte for byte.
+  const saneBridgeBefore = bridgeDriverCalls;
+  const saneRunDriver = makeRunDriver({ assertPromptSane: TRANSPORT.assertPromptSane });
+  const interpolated = await saneRunDriver(stageArgs(offCfg, "Work in D:\\stage where the finder returns undefined"));
+  eq(interpolated.ok, false, "a driver prompt carrying a literal undefined is still refused");
+  eq(interpolated.reason, "prompt_interpolation_broken", "  under the sanity gate's own reason");
+  eq(bridgeDriverCalls, saneBridgeBefore, "  before the bridge is ever called");
+  const percentPrompt = "Work in D:\\stage at 40% capacity; honour %TEMP% verbatim";
+  const percentResult = await saneRunDriver(stageArgs(offCfg, percentPrompt));
+  check(percentResult.ok === true, "a percent-bearing prompt launches — no command line stands in its way");
   eq(
-    seatReservationsReleased - seatReleasesBefore,
-    1,
-    "  and the reservation it took is released rather than left held until it expires",
+    driverLaunches[driverLaunches.length - 1].options.initialPrompt,
+    percentPrompt,
+    "and the payload carries it byte for byte",
   );
 
-  // The role runner's half of the same asymmetry, which was never asserted at all — neither
-  // direction. modeRun is a 400-line CLI body that cannot be lifted and driven the way spawnSeat and
-  // runDriver can, so its guard is lifted as a BLOCK instead — the shipped `if (fast !== true) {…}`
-  // text, walked by braces — and executed with stubs. That is weaker than driving the whole runner,
-  // since the block runs outside its own function, but it asks the question the structural regex
-  // below cannot: does the runner DO anything with the answer. A body changed to
-  // `if (false && !safe.ok) return {...}` stops returning, and these checks fail.
-  const roleGuard = new Function(
-    "fast",
-    "args",
-    "o",
-    "assertShellSafe",
-    "resolvePaseo",
-    "withReworkWarning",
-    `${liftBlock(orchestration, /if \(fast !== true\) \{/)}\nreturn null;`,
-  );
-  const roleArgs = ["run", "--provider", "codex", "--json", "role prompt"];
-  const roleOptions = { role: "implementer", task: "t001" };
-  let roleGuardCalls = 0;
-  const roleRefusal = roleGuard(
-    false,
-    roleArgs,
-    roleOptions,
-    () => { roleGuardCalls++; return { ok: false, reason: "command_line_too_long", detail: "9001 > 6000" }; },
-    () => "paseo",
-    (value) => value,
-  );
-  eq(roleGuardCalls, 1, "the role runner asks the guard on a fast-off launch");
-  check(roleRefusal !== null, "a refused vector stops the role launch instead of falling through to it");
-  eq(roleRefusal && roleRefusal.reason, "command_line_too_long", "  under the guard's own reason");
-  eq(roleRefusal && roleRefusal.result, "failure", "  as a named failure result");
-  eq(roleRefusal && roleRefusal.task, "t001", "  naming the task it refused");
-  eq(
-    roleGuard(false, roleArgs, roleOptions, () => ({ ok: true }), () => "paseo", (value) => value),
-    null,
-    "an accepted vector falls through to the launch",
-  );
-  eq(
-    roleGuard(true, roleArgs, roleOptions, () => { throw new Error("a fast role must not use the CLI shell guard"); }, () => "paseo", (value) => value),
-    null,
-    "and a fast role never asks the CLI guard at all",
-  );
-
-  // The shape check stays, alongside the three consequence checks above rather than instead of them.
-  // It catches a different mutation: `if (false && fast !== true)` moves the guard's HEAD, which the
-  // consequence checks would not see because they call the block with `fast` already false. All
-  // three runners are checked with the one shape so none can drift alone again.
-  const SHELL_GUARD_SHAPE =
-    /if \((?:cfg\.)?fast !== true\) \{\s*(?:\/\/[^\n]*\n\s*)*const safe = assertShellSafe\(resolvePaseo\(\), args\);/;
-  check(SHELL_GUARD_SHAPE.test(committee), "the seat runner guards every non-fast seat launch with the shared shell guard");
-  check(SHELL_GUARD_SHAPE.test(orchestration), "the role runner guards every non-fast role launch with the shared shell guard");
-  check(SHELL_GUARD_SHAPE.test(loop), "the loop driver guards every non-fast stage launch with the shared shell guard");
+  // The same property through the REAL launcher, not a stub of it: text that used to be fatal on a
+  // command line rides the payload file untouched and the launch proceeds.
+  const hostileDir = path.join(os.tmpdir(), `runner-hostile-launch-${process.pid}-${Date.now()}`);
+  mkdirSync(hostileDir, { recursive: true });
+  let hostilePayload = null;
+  const hostileSpawn = (_exe, args) => {
+    hostilePayload = JSON.parse(readFileSync(args[3], "utf8"));
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    queueMicrotask(() => {
+      child.stdout.emit(
+        "data",
+        JSON.stringify({ agentId: "hostile-ok", status: "running", provider: "codex", cwd: "D:\\stage", title: "Hostile" }),
+      );
+      child.emit("close", 0);
+    });
+    return child;
+  };
+  try {
+    const hostileResult = await FAST_LAUNCH.launchFastAgent(
+      { fast: false, provider: "codex", cwd: "D:\\stage", prompt: percentPrompt },
+      {
+        resolveRuntime: () => ({ exe: "C:\\Paseo\\Paseo.exe", runner: "C:\\Paseo\\runner.js", asar: "C:\\Paseo\\app.asar" }),
+        entryPath: "C:\\committee\\fast-launch-entry.mjs",
+        payloadDirectory: hostileDir,
+        spawn: hostileSpawn,
+      },
+    );
+    eq(hostileResult.agentId, "hostile-ok", "the real launcher accepts the percent-bearing prompt");
+    eq(hostilePayload && hostilePayload.initialPrompt, percentPrompt, "and its payload file carries it byte for byte");
+  } finally {
+    rmSync(hostileDir, { recursive: true, force: true });
+  }
 
   check(loop.includes("fast: false"), "loop fallback slots explicitly default fast off");
   check(loop.includes("function loopConfigFastError"), "loop has a post-merge fast validator");
-  check(loop.includes("launchFastAgent"), "loop driver fast stages use the bridge");
   check(loop.includes("const fastError = loopConfigFastError(cfg)"), "loop validates fast at production runChain entry");
   check(loop.includes("fail(fastError.reason, fastError.message)"), "loop validates fast before detach");
 

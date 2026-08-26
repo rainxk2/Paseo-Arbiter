@@ -151,10 +151,11 @@ function workspaceRecordError(record) {
   return complete ? null : "workspace_record_incomplete";
 }
 
-// Paseo prints the workspace identity in a preamble rather than in the JSON object returned by
-// `run --json`: `Created workspace <id> - <name> (<branch>)`. In live conditions the preamble
-// arrives on stderr. The id and branch are only accepted after the cwd lookup below verifies the
-// same workspace in `workspace ls --json`.
+// The launch bridge returns the workspace id in its JSON result (`workspaceId`), and the branch is
+// the slug this runner chose itself. The CLI used to print the identity only in a textual preamble
+// — `Created workspace <id> - <name> (<branch>)`, on stderr in live conditions — and that parse is
+// kept as a fallback for older transcripts. Whichever source names the id, it is only accepted
+// after the cwd lookup below verifies the same workspace in `workspace ls --json`.
 function parseWorkspacePreamble(text) {
   for (const line of String(text || "").split(/\r?\n/)) {
     const match = /^Created workspace\s+(\S+)\s+-\s+(.+?)\s+\(([^()]*)\)\s*$/.exec(line.trim());
@@ -226,8 +227,16 @@ function workspaceIdentityFromRows(rows, preamble, cwd) {
   };
 }
 
-async function resolveWorkspaceIdentity(res, cwd) {
-  const parsed = parseWorkspacePreamble([res && res.out, res && res.err].filter(Boolean).join("\n"));
+async function resolveWorkspaceIdentity(res, cwd, { branch = null } = {}) {
+  // Prefer the structured workspaceId from the bridge result; it is trusted no further than the
+  // preamble id ever was — the `workspace ls --json` verification below still decides.
+  const fromResult = lastJsonObject(res && res.out ? res.out : "");
+  const bridgeWorkspaceId = fromResult && typeof fromResult.workspaceId === "string" && fromResult.workspaceId.trim()
+    ? fromResult.workspaceId.trim()
+    : null;
+  const parsed = bridgeWorkspaceId && branch
+    ? { workspaceId: bridgeWorkspaceId, name: null, branch }
+    : parseWorkspacePreamble([res && res.out, res && res.err].filter(Boolean).join("\n"));
   if (!parsed) return { ok: false, reason: "workspace_unresolved", detail: "preamble_unparseable" };
   let listed;
   try {
@@ -298,17 +307,21 @@ async function inspectWorkspaceCwd(agentId) {
   }
 }
 
-function partialWorkspaceRecord({ prior, response, cwd, agentId, nonce, attempt, unresolved }) {
+function partialWorkspaceRecord({ prior, response, cwd, agentId, nonce, attempt, unresolved, workspaceId = null, branch = null }) {
+  // A caller that already has the identity from the bridge result passes it in; the preamble parse
+  // remains the fallback for older transcripts.
   const preamble = parseWorkspacePreamble([response && response.out, response && response.err].filter(Boolean).join("\n"));
+  const recordedWorkspaceId = workspaceId || (preamble && preamble.workspaceId) || null;
+  const recordedBranch = branch || (preamble && preamble.branch) || null;
   const cleanCwd = typeof cwd === "string" ? cwd.replace(/[\r\n]/g, "").trim() : "";
   const previous = prior && !prior.invalid ? prior : null;
   const previousAgents = Array.isArray(previous && previous.agentIds) ? previous.agentIds : [];
   const agentIds = [...new Set([...previousAgents, previous && previous.agentId, agentId].filter(Boolean))];
   return {
     version: 1,
-    ...(preamble && preamble.workspaceId ? { workspaceId: preamble.workspaceId } : {}),
+    ...(recordedWorkspaceId ? { workspaceId: recordedWorkspaceId } : {}),
     ...(cleanCwd ? { cwd: cleanCwd } : {}),
-    ...(preamble && preamble.branch ? { branch: preamble.branch } : {}),
+    ...(recordedBranch ? { branch: recordedBranch } : {}),
     ...(previous && previous.workspaceId ? { previousWorkspaceId: previous.workspaceId } : {}),
     ...(previous && previous.branch ? { previousBranch: previous.branch } : {}),
     agentId,
@@ -378,9 +391,10 @@ function rolePrompt({ role, dir, brief, out, task, worktree, repo }) {
   // The rule — work only in your own worktree, never edit through an absolute path into another
   // checkout — is stated in the orchestration-role skill's implementer section, word for word. It
   // was stated in both places until the duplication cost 269 characters of a command line that was
-  // then capped at 2000, and a real dispatch refused at 2056. The cap is 6000 now, but the omission
-  // is kept on its own merits and is still enforced by test: role prompts are budgeted well under
-  // the transport ceiling, and the shortest correct prompt is the one that survives the next rule.
+  // then capped at 2000, and a real dispatch refused at 2056. Prompts no longer ride a command
+  // line at all — they travel in the bridge payload file — but the omission is kept on its own
+  // merits and is still enforced by test: role prompts are held to a budget of their own, and the
+  // shortest correct prompt is the one that survives the next rule.
 
 
   // A reviewer that is not told where the work is reviews the main checkout, finds no diff, and
@@ -400,9 +414,9 @@ function rolePrompt({ role, dir, brief, out, task, worktree, repo }) {
   // reaches the prompt, so they stay stated here rather than only in the skill: an implementer
   // once edited the main checkout while its worktree stayed empty, and once left a correct change
   // unstaged so the merge took nothing. The skill's implementer section carries the reasoning; the
-  // prompt carries only the rule, because the whole prompt is one command-line argument and these
-  // prompts are held to a 1200-character budget of their own, well under the transport's ceiling.
-  // The prose cost more than a third of that budget.
+  // prompt carries only the rule, because these prompts are held to a 1200-character budget of
+  // their own — the prompt travels in the bridge payload file now, so the budget is a prompt-size
+  // discipline rather than a transport limit. The prose cost more than a third of that budget.
   if (role === "implementer") {
     parts.push(
       "Work only in your own git worktree. Never edit through an absolute path into another" +
@@ -754,26 +768,10 @@ async function modeRun(o) {
   const launchLabels = [...dispatchLabels, `nonce=${nonce}`];
   const roleTitle = o.role.charAt(0).toUpperCase() + o.role.slice(1);
   const titleAttempt = attemptSuffix(o.attempt).replace(/^-a/, " A").toUpperCase();
-  const args = ["run", "-d", "--provider", provider];
-  if (model) args.push("--model", model);
-  if (thinking) args.push("--thinking", thinking);
-  if (mode) args.push("--mode", mode);
-  if (o.role === "implementer" && o.worktree) {
-    const worktreeSlug = `${runLabel}-${o.task}`;
-    args.push("--worktree-slug", worktreeSlug, "--new-branch", worktreeSlug, "--new-workspace", "worktree");
-  } else if (o.role === "implementer" && o.attempt > 1 && recordedWorkspace) {
-    args.push("--workspace", recordedWorkspace.workspaceId);
-  } else if (o.worktree) {
-    // Keep the old behavior for non-implementer callers that explicitly supplied this flag.
-    args.push("--new-workspace", "worktree");
-  }
-  args.push(
-    "--cwd", cwd,
-    "--title", `Orchestration ${runLabel.toUpperCase()} ${roleTitle} ${String(o.task).toUpperCase()}${titleAttempt}`,
-    ...launchLabels.flatMap((label) => ["--label", label]),
-    "--json",
-    "",
-  );
+  const title = `Orchestration ${runLabel.toUpperCase()} ${roleTitle} ${String(o.task).toUpperCase()}${titleAttempt}`;
+  // The branch is the slug this runner chooses itself, so it is knowable here — which is what lets
+  // the workspace sidecar below verify the bridge's workspaceId without any textual preamble.
+  const worktreeBranch = o.role === "implementer" && o.worktree ? `${runLabel}-${o.task}` : null;
   const worktree = o.role === "reviewer" ? readWorktree(o.dir, o.task) : null;
   const repoPath = o.role === "finder" && o.repo ? path.resolve(o.repo) : null;
   const prompt = rolePrompt({ role: o.role, dir: o.dir, brief, out, task: o.task, worktree, repo: repoPath });
@@ -781,7 +779,6 @@ async function modeRun(o) {
   // in a directory with no source, which reads as "the code is missing" rather than as a bug here.
   const sane = assertPromptSane(prompt, [out, brief, ...(repoPath ? [repoPath] : [])]);
   if (!sane.ok) return withReworkWarning({ result: "failure", reason: sane.reason, role: o.role, task: o.task, prompt });
-  args[args.length - 1] = prompt;
 
   if (fast === true && (!provider || !model)) {
     return withReworkWarning({
@@ -791,15 +788,6 @@ async function modeRun(o) {
       task: o.task,
       detail: "Fast mode requires an exact provider and model",
     });
-  }
-
-  // Guard the whole argument vector, not the prompt alone. This runner had no guard at all until
-  // the transport was shared — the exact drift that made sharing it worth doing.
-  if (fast !== true) {
-    const safe = assertShellSafe(resolvePaseo(), args);
-    if (!safe.ok) {
-      return withReworkWarning({ result: "failure", reason: safe.reason, role: o.role, task: o.task, detail: safe.detail });
-    }
   }
 
   const reservationResult = await reserveLaunch({
@@ -817,60 +805,54 @@ async function modeRun(o) {
   }
   const { file: agentFile, nonce: reservationNonce, reservation } = reservationResult;
 
-  let res;
   let agentId = null;
   let completionState = null;
   let launchTimedOut = false;
-  let fastError = null;
+  let bridgeError = null;
+  let launched = null;
   // The stagger is outside the role deadline: the role gets its full configured working time.
   await staggerSameProvider(provider);
   const deadlineMs = Date.now() + parseDuration(o.timeout);
 
-  if (fast === true) {
-    try {
-      const launched = await launchFastAgent(
-        {
-          fast: true,
-          provider,
-          model,
-          cwd,
-          initialPrompt: prompt,
-          title: `Orchestration ${runLabel.toUpperCase()} ${roleTitle} ${String(o.task).toUpperCase()}${titleAttempt}`,
-          labels: launchLabels,
-          ...(thinking ? { thinking } : {}),
-          ...(mode ? { mode } : {}),
-          ...(o.role === "implementer" && o.worktree
-            ? {
-                worktreeSlug: `${runLabel}-${o.task}`,
-                newBranch: `${runLabel}-${o.task}`,
-                newWorkspace: "worktree",
-              }
-            : o.role === "implementer" && o.attempt > 1 && recordedWorkspace
-              ? { workspace: recordedWorkspace.workspaceId }
-              : o.worktree
-                ? { newWorkspace: "worktree" }
-                : {}),
-        },
-        { timeoutMs: 60000 },
-      );
-      res = { code: 0, out: JSON.stringify(launched), err: "" };
-    } catch (error) {
-      fastError = error;
-      const timedOut = error?.reason === "fast_bridge_timeout";
-      res = {
-        code: timedOut ? null : 1,
-        out: "",
-        err: String(error?.message || error),
-        reason: error?.reason || "fast_bridge_failed",
-        ...(timedOut ? { timedOut: true } : {}),
-      };
-    }
-  } else {
-    res = await runPaseo(args, { timeoutMs: 60000 });
+  // Every role launches through the payload-file bridge: the prompt never crosses a shell or a
+  // command line, and `fast` rides the payload as a feature flag rather than choosing a path. A
+  // bridge failure is a named failure — there is deliberately NO fallback to the CLI, because a
+  // silent fallback would reintroduce every command-line constraint unpredictably.
+  try {
+    launched = await launchFastAgent(
+      {
+        fast: fast === true,
+        provider,
+        ...(model ? { model } : {}),
+        cwd,
+        initialPrompt: prompt,
+        title,
+        labels: launchLabels,
+        ...(thinking ? { thinking } : {}),
+        ...(mode ? { mode } : {}),
+        ...(o.role === "implementer" && o.worktree
+          ? {
+              worktreeSlug: worktreeBranch,
+              newBranch: worktreeBranch,
+              newWorkspace: "worktree",
+            }
+          : o.role === "implementer" && o.attempt > 1 && recordedWorkspace
+            ? { workspace: recordedWorkspace.workspaceId }
+            : o.worktree
+              ? { newWorkspace: "worktree" }
+              : {}),
+      },
+      { timeoutMs: 60000 },
+    );
+  } catch (error) {
+    bridgeError = error;
   }
-  const parsed = lastJsonObject(res.out);
-  const parsedAgentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
-  if (res.timedOut === true || res.reason === "launch_timeout") {
+  // The record helpers below read a run-result-shaped response; the bridge result is that shape.
+  const res = launched
+    ? { code: 0, out: JSON.stringify(launched), err: "" }
+    : { code: 1, out: "", err: String(bridgeError?.message || bridgeError) };
+  const parsedAgentId = launched && typeof launched.agentId === "string" ? launched.agentId : null;
+  if (bridgeError?.reason === "fast_bridge_timeout") {
     launchTimedOut = true;
     let recovered;
     try {
@@ -884,37 +866,27 @@ async function modeRun(o) {
       releaseReservation(agentFile, reservationNonce);
       return withReworkWarning({
         result: "failure",
-        reason: fastError?.reason || "launch_timeout",
+        reason: bridgeError.reason,
         role: o.role,
         task: o.task,
         output: out,
         provider,
-        detail: fastError?.message || (recovered && recovered.reason ? recovered.reason : "agent_not_found"),
+        detail: bridgeError.message || (recovered && recovered.reason ? recovered.reason : "agent_not_found"),
       });
     }
   } else {
     agentId = parsedAgentId;
   }
-  if (fastError && !agentId) {
+  if (bridgeError && !agentId) {
     releaseReservation(agentFile, reservationNonce);
     return withReworkWarning({
       result: "failure",
-      reason: fastError.reason || "fast_bridge_failed",
+      reason: bridgeError.reason || "fast_bridge_failed",
       role: o.role,
       task: o.task,
       output: out,
       provider,
-      detail: fastError.message || String(fastError),
-    });
-  }
-  if (res.code !== 0 && !agentId) {
-    releaseReservation(agentFile, reservationNonce);
-    return withReworkWarning({
-      result: "failure",
-      reason: "spawn_failed",
-      role: o.role,
-      task: o.task,
-      detail: (res.err || res.out).trim().slice(0, 400),
+      detail: bridgeError.message || String(bridgeError),
     });
   }
   if (agentId) {
@@ -940,7 +912,7 @@ async function modeRun(o) {
   // rework already has a verified identity, so it appends its new agent id without parsing a new
   // workspace-creation preamble.
   if (agentId && o.role === "implementer" && (o.worktree || recordedWorkspace)) {
-    const parsedCwd = parsed && (parsed.cwd || parsed.Cwd);
+    const parsedCwd = launched && typeof launched.cwd === "string" ? launched.cwd : null;
     let priorWorkspace = readWorkspaceRecord(o.dir, o.task);
     const priorWorkspaceError = workspaceRecordError(priorWorkspace);
     if (priorWorkspaceError) {
@@ -965,11 +937,11 @@ async function modeRun(o) {
     }
     let nextWorkspace;
     if (o.worktree) {
-      let identity = await resolveWorkspaceIdentity(res, parsedCwd);
+      let identity = await resolveWorkspaceIdentity(res, parsedCwd, { branch: worktreeBranch });
       if (!identity.ok) {
         const inspectedCwd = await inspectWorkspaceCwd(agentId);
         const fallbackCwd = inspectedCwd || parsedCwd;
-        if (fallbackCwd) identity = await resolveWorkspaceIdentity(res, fallbackCwd);
+        if (fallbackCwd) identity = await resolveWorkspaceIdentity(res, fallbackCwd, { branch: worktreeBranch });
         if (!identity.ok) {
           const unresolved = identity.detail || identity.reason || "workspace_unresolved";
           workspaceWarning = unresolved;
@@ -981,6 +953,8 @@ async function modeRun(o) {
             nonce,
             attempt: o.attempt,
             unresolved,
+            workspaceId: launched && typeof launched.workspaceId === "string" ? launched.workspaceId : null,
+            branch: worktreeBranch,
           });
         }
       }

@@ -36,8 +36,8 @@ import { pathToFileURL } from "node:url";
 const LIB = path.join(process.env.COMMITTEE_HOME || path.join(homedir(), ".committee"), "lib", "paseo-transport.mjs");
 const T = await import(pathToFileURL(LIB).href);
 const {
-  resolvePaseo, runPaseo, assertShellSafe, isPathShellSafe,
-  lastJsonObject, readAgentState, inspectAgent, awaitCompletion, parseDuration, staggerSameProvider,
+  runPaseo, isPathShellSafe,
+  readAgentState, inspectAgent, awaitCompletion, parseDuration, staggerSameProvider,
   SPAWN_STAGGER_MS, findAgentByLabels, assertFastMode,
 } = T;
 
@@ -228,8 +228,9 @@ function memberSkillInstalled(provider) {
 // Byte-identical for both seats apart from the seat id. The task names the installed skill and
 // carries only the judgement directory, the round, and the seat: it never pastes the protocol, so
 // the member can verify where its instructions came from.
-// Kept to a single line on purpose: the prompt travels as one command-line argument, and a newline
-// would truncate it. See winQuote above.
+// Kept to a single line as a style invariant: the prompt now travels in the bridge payload file,
+// where a newline is harmless, but a one-line prompt stays greppable in logs and byte-comparable
+// across seats. Nothing at launch time enforces this any more; the tests assert it as style.
 function memberPrompt(dir, round, seat) {
   return (
     `Use the committee-member skill and follow it exactly. ` +
@@ -521,31 +522,6 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
   }
   const jid = `j${String(judgement).padStart(3, "0")}`;
   const launchLabels = labels || [...seatLabels(dir, jid, round, seat), `nonce=${nonce}`];
-  const args = ["run", "--provider", cfg.provider];
-  if (cfg.model) args.push("--model", cfg.model);
-  if (cfg.thinking) args.push("--thinking", cfg.thinking);
-  if (cfg.mode) args.push("--mode", cfg.mode);
-  if (workspace) args.push("--workspace", workspace);
-  args.push(
-    "--cwd", dir,
-    "--title", `Committee ${jid.toUpperCase()} R${round} ${seat.toUpperCase()}`,
-  );
-  for (const label of launchLabels) args.push("--label", label);
-  args.push("-d", "--json", memberPrompt(dir, round, seat));
-
-  if (cfg.fast !== true) {
-    const safe = assertShellSafe(resolvePaseo(), args);
-    if (!safe.ok) {
-      // Loud and diagnosable. Delivering this silently would present as an ordinary no_evidence or
-      // timeout, which points nowhere near the cause.
-      try {
-        await releaseReservation({ dir, judgement, round, seat, pin, nonce });
-      } catch {
-        // The reservation expires on its own; preserve the named pre-CLI failure.
-      }
-      return { seat, status: safe.reason, detail: safe.detail };
-    }
-  }
 
   // Both seats may share a provider, and two of its processes booting together corrupt the state
   // database they share. The committee staggered this by hand before the runner did it.
@@ -554,43 +530,33 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
   // against the member's working time.
   const deadlineMs = Date.now() + parseDuration(timeout);
   await restampReservation({ dir, judgement, round, seat, pin, nonce });
-  let res;
-  let fastError = null;
-  if (cfg.fast === true) {
-    try {
-      const launched = await launchFastAgent(
-        {
-          fast: true,
-          provider: cfg.provider,
-          model: cfg.model,
-          cwd: dir,
-          initialPrompt: memberPrompt(dir, round, seat),
-          title: `Committee ${jid.toUpperCase()} R${round} ${seat.toUpperCase()}`,
-          labels: launchLabels,
-          ...(cfg.thinking ? { thinking: cfg.thinking } : {}),
-          ...(cfg.mode ? { mode: cfg.mode } : {}),
-          ...(workspace ? { workspace } : {}),
-        },
-        { timeoutMs: LAUNCH_TIMEOUT_MS },
-      );
-      res = { code: 0, out: JSON.stringify(launched), err: "" };
-    } catch (error) {
-      fastError = error;
-      const timedOut = error?.reason === "fast_bridge_timeout";
-      res = {
-        code: timedOut ? null : 1,
-        out: "",
-        err: String(error?.message || error),
-        reason: error?.reason || "fast_bridge_failed",
-        ...(timedOut ? { timedOut: true } : {}),
-      };
-    }
-  } else {
-    res = await runPaseo(args, { timeoutMs: LAUNCH_TIMEOUT_MS });
+  // Every seat launches through the payload-file bridge: the prompt never crosses a shell or a
+  // command line, and `fast` rides the payload as a feature flag rather than choosing a path. A
+  // bridge failure is a named failure — there is deliberately NO fallback to the CLI, because a
+  // silent fallback would reintroduce every command-line constraint unpredictably.
+  let launched = null;
+  let bridgeError = null;
+  try {
+    launched = await launchFastAgent(
+      {
+        fast: cfg.fast === true,
+        provider: cfg.provider,
+        ...(cfg.model ? { model: cfg.model } : {}),
+        cwd: dir,
+        initialPrompt: memberPrompt(dir, round, seat),
+        title: `Committee ${jid.toUpperCase()} R${round} ${seat.toUpperCase()}`,
+        labels: launchLabels,
+        ...(cfg.thinking ? { thinking: cfg.thinking } : {}),
+        ...(cfg.mode ? { mode: cfg.mode } : {}),
+        ...(workspace ? { workspace } : {}),
+      },
+      { timeoutMs: LAUNCH_TIMEOUT_MS },
+    );
+  } catch (error) {
+    bridgeError = error;
   }
-  const parsed = lastJsonObject(res.out);
-  let agentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
-  if (launchTimedOut(res)) {
+  let agentId = launched && typeof launched.agentId === "string" ? launched.agentId : null;
+  if (bridgeError?.reason === "fast_bridge_timeout") {
     let recovery;
     try {
       recovery = await findAgentByLabels(launchLabels);
@@ -602,7 +568,7 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
     if (agentId) await recordAgent({ dir, judgement, round, seat, pin, agentId });
     return {
       seat,
-      status: fastError?.reason || "launch_timeout",
+      status: bridgeError.reason,
       ...(agentId ? { agentId } : {}),
     };
   }
@@ -611,7 +577,7 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
     // background launcher has made it exist, even if this invocation later dies waiting for output.
     await recordAgent({ dir, judgement, round, seat, pin, agentId });
   }
-  if (fastError && !agentId) {
+  if (bridgeError && !agentId) {
     try {
       await releaseReservation({ dir, judgement, round, seat, pin, nonce });
     } catch {
@@ -619,17 +585,15 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
     }
     return {
       seat,
-      status: fastError.reason || "fast_bridge_failed",
+      status: bridgeError.reason || "fast_bridge_failed",
+      detail: String(bridgeError.message || bridgeError).slice(0, 400),
     };
-  }
-  if (res.code !== 0 && !agentId) {
-    return { seat, status: "spawn_failed", detail: (res.err || res.out).trim().slice(0, 400) };
   }
   if (submissionState(dir, round, seat) === "submitted") return { seat, status: "submitted", agentId };
 
-  // `paseo run` gives up the moment its agent raises a permission request and returns
-  // status "permission". Members use non-interactive modes; the shared completion wait gives a short
-  // grace period and then reports the named `blocked_on_permission` failure.
+  // The bridge returns the moment the daemon has created the agent. Members use non-interactive
+  // modes; the shared completion wait gives a persistent permission request a short grace period
+  // and then reports the named `blocked_on_permission` failure.
   if (!agentId) return { seat, status: "no_evidence", agentId };
   const status = await awaitSeatCompletion({ dir, round, seat, agentId, deadlineMs });
   return { seat, status, agentId };

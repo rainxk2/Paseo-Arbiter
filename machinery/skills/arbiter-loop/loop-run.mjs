@@ -34,8 +34,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const LIB = path.join(process.env.COMMITTEE_HOME || path.join(homedir(), ".committee"), "lib", "paseo-transport.mjs");
 const T = await import(pathToFileURL(LIB).href);
 const {
-  resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
-  lastJsonObject, readAgentState, inspectAgent, sleep, parseDuration, parseJsonArray,
+  runPaseo, assertPromptSane, isPathShellSafe,
+  readAgentState, inspectAgent, sleep, parseDuration, parseJsonArray,
   makeProgressWatcher, IDLE_GRACE_MS, PERMISSION_GRACE_MS, findAgentByLabels, staggerSameProvider,
   assertFastMode,
 } = T;
@@ -174,28 +174,32 @@ export async function anyInnerAgentAlive(labels, { run = runPaseo } = {}) {
 }
 
 /**
- * Build the CLI argument vector for one stage launch.
+ * Build the bridge launch options for one stage launch.
  *
- * Separated from runDriver so the length test can measure the vector this driver actually sends
- * rather than a replica of it. The replica was not hypothetical: a `--tag` flag added here left all
- * 329 runner checks green while the real arbiter launch measured 2004 against a 2000-character
- * budget, because the test was measuring its own copy of a comment that said "mirrors runDriver flag
- * for flag" and nothing enforced it.
+ * Separated from runDriver so the drift test can compare the options this driver actually hands
+ * the bridge against the shipped builder rather than a replica of it. The replica was not
+ * hypothetical: a `--tag` flag added to the old CLI vector left all 329 runner checks green while
+ * the real arbiter launch measured 2004 against a 2000-character budget, because the test was
+ * measuring its own copy under a comment that said "mirrors runDriver flag for flag" and nothing
+ * enforced it.
  */
-function driverLaunchArgs({ cwd, labels, title, prompt, cfg }) {
-  const args = ["run", "--provider", cfg.provider];
-  if (cfg.model) args.push("--model", cfg.model);
-  if (cfg.thinking) args.push("--thinking", cfg.thinking);
-  if (cfg.mode) args.push("--mode", cfg.mode);
-  args.push("-d", "--cwd", cwd, "--title", title);
-  for (const l of labels) args.push("--label", l);
-  args.push("--json", prompt);
-  return args;
+function driverLaunchOptions({ cwd, labels, title, prompt, cfg }) {
+  return {
+    // Fast is a feature flag inside the payload, never a routing decision: every stage rides the
+    // payload-file bridge.
+    fast: cfg.fast === true,
+    provider: cfg.provider,
+    ...(cfg.model ? { model: cfg.model } : {}),
+    cwd,
+    initialPrompt: prompt,
+    title,
+    labels,
+    ...(cfg.thinking ? { thinking: cfg.thinking } : {}),
+    ...(cfg.mode ? { mode: cfg.mode } : {}),
+  };
 }
 
 async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDone, innerLabels }) {
-  const args = driverLaunchArgs({ cwd, labels, title, prompt, cfg });
-
   const sane = assertPromptSane(prompt, [cwd]);
   if (!sane.ok) return { ok: false, reason: sane.reason };
   if (cfg.fast === true && (!cfg.provider || !cfg.model)) {
@@ -205,52 +209,24 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
       detail: "Fast mode requires an exact provider and model",
     };
   }
-  if (cfg.fast !== true) {
-    const safe = assertShellSafe(resolvePaseo(), args);
-    if (!safe.ok) return { ok: false, reason: safe.reason, detail: safe.detail };
-  }
 
   // Same provider, same CLI home, same state database: two of them booting together corrupts it.
   // The stage deadline starts after this courtesy wait, so the configured working time is not
   // silently consumed by a stagger intended only to protect the provider's state database.
   await staggerSameProvider(cfg.provider);
   const deadlineMs = Date.now() + parseDuration(timeout);
-  let res;
-  let fastError = null;
-  if (cfg.fast === true) {
-    try {
-      const launched = await launchFastAgent(
-        {
-          fast: true,
-          provider: cfg.provider,
-          model: cfg.model,
-          cwd,
-          initialPrompt: prompt,
-          title,
-          labels,
-          ...(cfg.thinking ? { thinking: cfg.thinking } : {}),
-          ...(cfg.mode ? { mode: cfg.mode } : {}),
-        },
-        { timeoutMs: 60000 },
-      );
-      res = { code: 0, out: JSON.stringify(launched), err: "" };
-    } catch (error) {
-      fastError = error;
-      const timedOut = error?.reason === "fast_bridge_timeout";
-      res = {
-        code: timedOut ? null : 1,
-        out: "",
-        err: String(error?.message || error),
-        reason: error?.reason || "fast_bridge_failed",
-        ...(timedOut ? { timedOut: true } : {}),
-      };
-    }
-  } else {
-    res = await runPaseo(args, { timeoutMs: 60000 });
+  // Every stage launches through the payload-file bridge: the prompt never crosses a shell or a
+  // command line. A bridge failure is a named failure — there is deliberately NO fallback to the
+  // CLI, because a silent fallback would reintroduce every command-line constraint unpredictably.
+  let launched = null;
+  let bridgeError = null;
+  try {
+    launched = await launchFastAgent(driverLaunchOptions({ cwd, labels, title, prompt, cfg }), { timeoutMs: 60000 });
+  } catch (error) {
+    bridgeError = error;
   }
-  const parsed = lastJsonObject(res.out);
-  let agentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
-  const launchTimedOut = res.timedOut === true || res.reason === "launch_timeout" || fastError?.reason === "fast_bridge_timeout";
+  let agentId = launched && typeof launched.agentId === "string" ? launched.agentId : null;
+  const launchTimedOut = bridgeError?.reason === "fast_bridge_timeout";
   let recovery = null;
   if (launchTimedOut && !agentId) {
     try {
@@ -270,13 +246,10 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
     const detail = recovery
       ? `${recovery.status}${recovery.reason ? `:${recovery.reason}` : ""}`
       : "not_attempted";
-    return { ok: false, reason: fastError?.reason || "launch_timeout", detail: fastError?.message || detail, agentId: null };
+    return { ok: false, reason: bridgeError.reason, detail: bridgeError.message || detail, agentId: null };
   }
-  if (fastError && !agentId) {
-    return { ok: false, reason: fastError.reason || "fast_bridge_failed", detail: fastError.message || String(fastError) };
-  }
-  if (!agentId && res.code !== 0) {
-    return { ok: false, reason: "spawn_failed", detail: (res.err || res.out).trim().slice(0, 400) };
+  if (bridgeError && !agentId) {
+    return { ok: false, reason: bridgeError.reason || "fast_bridge_failed", detail: bridgeError.message || String(bridgeError) };
   }
   if (!agentId) {
     return { ok: false, reason: "agent_id_missing" };
@@ -810,22 +783,22 @@ function orchestratorPrompt({ dir, runNo, repo, verdictFile, askedFile = null, a
     // uses for a brief, and for the same reason.
     //
     // The questions used to be interpolated here at full length, and every one of them is
-    // AGENT-AUTHORED FREE TEXT: the only such text this system has ever put on a command line. Two
-    // guards written for machine-generated strings stand in front of the launch, and ordinary prose
-    // trips both. assertShellSafe refuses ANY '%' in ANY argument on win32 — before the length check
-    // and naming the whole vector rather than the argument that carried it — so "the cache hit rate
-    // sits near 40%" refused the entire stage. assertPromptSane, which is not win32-only, refuses
-    // /\bNaN\b|\bundefined\b|\[object Object\]/ anywhere in the prompt under the reason
-    // `prompt_interpolation_broken` — so a question about a finder that returns `undefined` refused
-    // the stage AND named a driver interpolation bug that does not exist, destroying the diagnosis
-    // that guard exists to buy. Both were latent while the ceiling was 2000, because a single
-    // question already measured over it and the length check refused first.
+    // AGENT-AUTHORED FREE TEXT: the only such text this system ever put on a command line, back
+    // when launches crossed one. Two guards written for machine-generated strings stood in front of
+    // the launch, and ordinary prose tripped both: the CLI shell guard refused ANY '%' in ANY
+    // argument on win32 — "the cache hit rate sits near 40%" refused the entire stage — and
+    // assertPromptSane, which still runs on every stage prompt, refuses
+    // /\bNaN\b|\bundefined\b|\[object Object\]/ under the reason `prompt_interpolation_broken` —
+    // so a question about a finder that returns `undefined` refused the stage AND named a driver
+    // interpolation bug that does not exist, destroying the diagnosis that guard exists to buy.
     //
-    // Sanitizing was tried and is not the answer. Rendering '%' as the word "percent" turns `i % 2`
-    // into "i percent 2", `%TEMP%` into "percent TEMP percent" and `50%%` into "50 percent percent",
-    // in a codebase whose subject IS cmd.exe percent expansion — so the escalation questions most
-    // likely to matter are exactly the ones it corrupts, and a brake list whose words were altered
-    // is worse than no list: the orchestrator compares its next question against text nobody wrote.
+    // Launches now ride the payload-file bridge, where a '%' is harmless — but the file delivery
+    // stays, because assertPromptSane still guards driver-built prompts and the sanitizing
+    // alternative is still wrong: rendering '%' as the word "percent" turns `i % 2` into
+    // "i percent 2" and `%TEMP%` into "percent TEMP percent", in a codebase whose subject IS
+    // cmd.exe percent expansion — the escalation questions most likely to matter are exactly the
+    // ones it corrupts, and a brake list whose words were altered is worse than no list: the
+    // orchestrator compares its next question against text nobody wrote.
     //
     // A path costs the same whether the list holds one question or fifty, and the questions reach
     // the file byte for byte.

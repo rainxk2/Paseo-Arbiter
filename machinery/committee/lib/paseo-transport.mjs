@@ -2,8 +2,7 @@
 //
 // Everything in this file was paid for in a live failure. Nothing here is a preference. It lives in
 // one place because it was previously copied, and the copy immediately drifted: the argument guard
-// that judgement 002 ordered was added to the committee runner and silently missing from the
-// orchestration one.
+// was added to the committee runner and silently missing from the orchestration one.
 //
 // Imported by absolute path from `~/.committee/lib/`, so a skill installed into several provider
 // homes still shares exactly one copy.
@@ -143,6 +142,8 @@ export function winQuote(value) {
 // The wall moves 2 characters per character of install-path depth (the resources directory appears
 // three times in the expanded prefix and the CLI path once here) and 1:1 with vendor growth in that
 // last line. It is 7887 via the `~/.local/bin\paseo.cmd` fallback shim, which adds a `call` stage.
+// MAX_PATH caps a Windows path at 260, so the deepest install a resolver can return puts the wall at
+// 7529 — the worst case any ceiling has to stand below, and the bound the tests hold this one to.
 //
 // 6000 leaves 1919 characters of allowance. Install-path depth cannot consume it — MAX_PATH caps
 // the whole path at 260 — and it absorbs nearly 6x growth in the shim's last line, and clears the

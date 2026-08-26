@@ -13,8 +13,8 @@
 //   node run-role.mjs --dir RUNDIR --run N --cleanup-task --task t001 --repo MAIN_REPO
 //
 // The transport half lives in `~/.committee/lib/paseo-transport.mjs`, shared with the committee and
-// loop runners.  It used to be a copy, and the copy drifted within a day: the argument guard that
-// judgement 002 ordered was added to the committee runner and silently missing here.
+// loop runners.  It used to be a copy, and the copy drifted within a day: the argument guard was
+// added to the committee runner and silently missing here.
 
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -32,8 +32,8 @@ import { pathToFileURL } from "node:url";
 
 // One shared transport for committee, orchestration, and the loop. Imported by absolute path so a
 // skill installed into several provider homes still uses exactly one copy. This file previously
-// carried its own copy, which drifted: the argument guard judgement 002 ordered was added to the
-// committee runner and silently missing here.
+// carried its own copy, which drifted: the argument guard was added to the committee runner and
+// silently missing here.
 const LIB = path.join(process.env.COMMITTEE_HOME || path.join(homedir(), ".committee"), "lib", "paseo-transport.mjs");
 const T = await import(pathToFileURL(LIB).href);
 const {
@@ -793,9 +793,8 @@ async function modeRun(o) {
     });
   }
 
-  // Judgement 002's verdict applies here too: guard the whole argument vector, not the prompt
-  // alone. This runner had no guard at all until the transport was shared — the exact drift that
-  // made sharing it worth doing.
+  // Guard the whole argument vector, not the prompt alone. This runner had no guard at all until
+  // the transport was shared — the exact drift that made sharing it worth doing.
   if (fast !== true) {
     const safe = assertShellSafe(resolvePaseo(), args);
     if (!safe.ok) {

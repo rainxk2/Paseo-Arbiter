@@ -801,6 +801,32 @@ function orchestratorPrompt({ dir, runNo, repo, verdictFile, askedQuestions }) {
   return parts.join(" ");
 }
 
+// The escalated question is the one thing on a stage command line that nobody here wrote: it is
+// agent-authored free text, lifted out of escalation-*.md and interpolated into the next
+// orchestrator prompt. One ordinary character in it is fatal. assertShellSafe refuses ANY '%' in ANY
+// argument on Windows — before the length check, and naming the whole vector rather than the
+// argument that carried it — because cmd.exe expands `%VAR%` and quoting does not stop it. So a
+// question reading "the cache hit rate sits near 40% after the change" refused the entire stage
+// launch, and the chain died on a percent sign in a sentence.
+//
+// This was unreachable while the ceiling was 2000: a single question already measured over 2000, so
+// the launch was refused for length first and the percent never got a turn. Raising the ceiling made
+// the branch live, which is a cost the raise brought with it rather than one it found.
+//
+// Rendered, not refused and not dropped. Refusing throws away the whole stage over one character.
+// Dropping throws away the question, which is the entire reason the next stage exists. "40 percent"
+// says exactly what "40%" said, and the escalation file itself is never rewritten — it is preserved
+// and seeded forward, so the agent's own words survive verbatim where they were written. The
+// rendering runs before the length cap, so the cap still bounds what reaches the command line.
+function renderQuestionShellSafe(text) {
+  const s = String(text);
+  return s.replace(/%/g, (_match, at) => {
+    const before = at > 0 ? s[at - 1] : " ";
+    const after = at + 1 < s.length ? s[at + 1] : " ";
+    return `${/\s/.test(before) ? "" : " "}percent${/[\s.,;:!?)\]]/.test(after) ? "" : " "}`;
+  });
+}
+
 function escalationQuestion(dir) {
   const files = existsSync(dir)
     ? readdirSync(dir).filter((f) => /^escalation-\d+\.md$/.test(f)).sort()
@@ -810,7 +836,8 @@ function escalationQuestion(dir) {
   // Prefer an explicit "Question" section; fall back to the first non-empty line.
   const m = /##\s*Question\s*\n+([\s\S]*?)(\n##|\n*$)/i.exec(text);
   const raw = m ? m[1] : text;
-  return raw.split("\n").map((l) => l.trim()).filter(Boolean).join(" ").slice(0, 400) || null;
+  const joined = raw.split("\n").map((l) => l.trim()).filter(Boolean).join(" ");
+  return renderQuestionShellSafe(joined).slice(0, 400) || null;
 }
 
 // Two questions are the same when they ask about the same thing, which no string comparison settles

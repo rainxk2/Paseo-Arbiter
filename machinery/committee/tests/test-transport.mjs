@@ -637,6 +637,91 @@ section("assertShellSafe");
   }
 }
 
+// ---------------------------------------------------------------- the ceiling's upper bound
+
+// The section above pins the ceiling from BELOW: a vector exactly on it must be accepted, so the
+// constant cannot be a merely small number. Nothing pinned it from ABOVE, and that left this
+// branch's own thesis unguarded — MAX_COMMAND_LINE could be set to 7920, or to cmd.exe's documented
+// 8191, and every suite stayed green, exit 0. The next person reasoning from 8191 — the exact
+// mistake the ceiling was rewritten to correct — would reintroduce it with a passing suite, and the
+// result is worse than the original bug: launches between the real wall and 8191 would be admitted
+// and die at exit 255 "The input line is too long", destroying the named command_line_too_long the
+// ceiling exists to buy. Until this section existed, the measured wall lived only in a comment.
+//
+// The wall is DERIVED here, from the shim that causes it, and the derivation is then checked against
+// the one number that came from execution. Two expansions sit between the string assertShellSafe
+// counts and the line cmd.exe breaks on, so the wall is not 8191:
+//
+//   * `shell: true` runs `cmd.exe /d /s /c "<line>"`, a fixed cost that applies to every launch;
+//   * the Windows CLI is a .cmd whose last line re-expands `%*`, so the `"<cli>" ` prefix counted
+//     here is replaced by a longer one naming Paseo.exe, the node entrypoint runner and the CLI
+//     entry. That expanded line is the binding one.
+//
+// The resources directory appears three times in the expanded prefix and the CLI path once in what
+// is counted here, which is where "the wall falls 2 characters per character of install depth" comes
+// from — read below rather than asserted. MAX_PATH caps any Windows path at 260, so the deepest CLI
+// a resolver can ever return gives the worst-case wall: the number every ceiling must stand below on
+// every machine, not just on the one the measurement was taken on.
+section("MAX_COMMAND_LINE stands below the worst case of the wall it was measured against");
+{
+  const CMD_LINE_LIMIT = 8191; // cmd.exe's documented limit, which applies to the EXPANDED line
+  const MAX_PATH = 260;
+  // The install the wall was measured on, and the shim's last line as installed at
+  // resources/bin/paseo.cmd. Spelled out so the expansion is read, not described.
+  const MEASURED_CLI = String.raw`C:\Users\Lua\AppData\Local\Programs\Paseo\resources\bin\paseo.cmd`;
+  const MEASURED_WALL = 7919; // the one number here that came from execution, not from arithmetic
+
+  const expandedPrefix = (cli) => {
+    const resources = `${cli.slice(0, cli.lastIndexOf("\\"))}\\..`;
+    return (
+      `"${resources}\\..\\Paseo.exe" --disable-warning=DEP0040 ` +
+      `"${resources}\\app.asar.unpacked\\dist\\daemon\\node-entrypoint-runner.js" node-script ` +
+      `"${resources}\\app.asar\\node_modules\\@getpaseo\\cli\\dist\\index.js" `
+    );
+  };
+  // assertShellSafe counts `"<cli>" ` where the batch line carries the prefix above.
+  const countedPrefix = (cli) => `${T.winQuote(cli)} `;
+  const wallFor = (cli) => CMD_LINE_LIMIT - expandedPrefix(cli).length + countedPrefix(cli).length;
+
+  eq(
+    wallFor(MEASURED_CLI),
+    MEASURED_WALL,
+    "the shim expansion reproduces the wall that was measured by execution",
+  );
+
+  const TAIL = String.raw`\resources\bin\paseo.cmd`;
+  const deepestCli = `C:\\${"d".repeat(MAX_PATH - TAIL.length - 3)}${TAIL}`;
+  eq(deepestCli.length, MAX_PATH, "the worst case is a CLI path at the full MAX_PATH length");
+  const worstCaseWall = wallFor(deepestCli);
+  check(
+    worstCaseWall < MEASURED_WALL,
+    `a deeper install lowers the wall (${worstCaseWall} at MAX_PATH vs ${MEASURED_WALL} as measured)`,
+  );
+
+  check(
+    T.MAX_COMMAND_LINE < worstCaseWall,
+    `the ceiling stands below the worst-case measured wall (${T.MAX_COMMAND_LINE} < ${worstCaseWall})`,
+  );
+  check(
+    T.MAX_COMMAND_LINE < MEASURED_WALL,
+    `and below the wall as it was measured (${T.MAX_COMMAND_LINE} < ${MEASURED_WALL})`,
+  );
+
+  // The transport carries the same three figures in prose. If the derivation here and the reasoning
+  // there ever disagree, one of them is wrong and neither will say so on its own.
+  const transportSource = readFileSync(TEST_ROOTS.transport, "utf8");
+  check(
+    new RegExp(`=\\s*${MEASURED_WALL}\\b`).test(transportSource),
+    `the transport still names ${MEASURED_WALL} as the wall its ceiling stands back from`,
+  );
+  check(
+    transportSource.includes(String(expandedPrefix(MEASURED_CLI).length)) &&
+      transportSource.includes(String(countedPrefix(MEASURED_CLI).length)),
+    `and still names the ${expandedPrefix(MEASURED_CLI).length}-character expansion of a ` +
+      `${countedPrefix(MEASURED_CLI).length}-character prefix that produces it`,
+  );
+}
+
 section("launchFastAgent ??the prompt travels only in the payload file");
 {
   const dir = path.join(os.tmpdir(), `fast-launch-test-${process.pid}-${Date.now()}`);

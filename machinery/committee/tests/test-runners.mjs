@@ -5,7 +5,7 @@
 // source by name and evaluated. That is deliberate: it tests the shipped text rather than a copy,
 // so a change to the runner is a change to what is tested here.
 
-import { copyFileSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, appendFileSync } from "node:fs";
+import { copyFileSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync, existsSync, appendFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import os from "node:os";
@@ -976,6 +976,40 @@ section("loop ??detached environment, inherited transport environment, and entry
   eq(guarded.reason, "repo_inside_paseo_worktrees", "entry guard refuses a worktree as the repository");
 }
 
+// ---------------------------------------------------------------- provenance
+
+// One claim, repeated in five places across four files, and false in all of them: the command-line
+// argument guard was credited to "Judgement 002, converged verdict". Re-verified here before this
+// check was written. The comment and the constant both arrive fully formed in baseline commit
+// 37229b1, authored 2026-08-25 12:58:54, while the j002 verdict file it cites was not written until
+// 20:30:32 that evening — seven and a half hours later. j002 judged worktree lifecycle and Arbiter
+// adoption; the word "cmd.exe" does not appear in it, nor "command line", nor any ceiling.
+//
+// Four of the five were still standing after the credit was called false and one instance deleted,
+// including the sentence deleted from the transport, still present verbatim in the role runner. A
+// false pedigree is worse than no pedigree: it makes a number look decided when nobody decided it,
+// which is precisely how 2000 survived unexamined for as long as it did.
+//
+// The REASONING those comments carry — guard the whole argument vector, not the prompt alone — is
+// correct on its own and stays. Only the attribution goes, and this keeps it gone.
+section("provenance — no runner credits judgement 002 for the command-line guard");
+{
+  const CREDIT = /judgement\s+002/i;
+  const sources = [
+    ["lib/paseo-transport.mjs", readFileSync(TEST_ROOTS.transport, "utf8")],
+    ["committee/spawn-round.mjs", src("committee/spawn-round.mjs")],
+    ["orchestration/run-role.mjs", src("orchestration/run-role.mjs")],
+    ["arbiter-loop/loop-run.mjs", src("arbiter-loop/loop-run.mjs")],
+  ];
+  for (const [name, text] of sources) {
+    const hits = text
+      .split("\n")
+      .map((line, i) => [i + 1, line])
+      .filter(([, line]) => CREDIT.test(line));
+    check(hits.length === 0, `${name} carries no judgement-002 credit`, hits.map(([n]) => `line ${n}`).join(", "));
+  }
+}
+
 // ---------------------------------------------------------------- loop: escalation question
 
 section("loop — the escalated question and the repeat brake");
@@ -984,6 +1018,7 @@ section("loop — the escalated question and the repeat brake");
   const stopwords = s.slice(s.indexOf("const QUESTION_STOPWORDS"), s.indexOf("]);", s.indexOf("const QUESTION_STOPWORDS")) + 3);
   const body = [
     stopwords,
+    lift(s, "renderQuestionShellSafe"),
     lift(s, "escalationQuestion"),
     lift(s, "stem"),
     lift(s, "questionWords"),
@@ -1033,66 +1068,164 @@ section("loop — the escalated question and the repeat brake");
 // ---------------------------------------------------------------- loop: stage launch length
 
 // The driver's stage prompts are the longest thing this system puts on a command line, and the only
-// ones that grow with the chain: each escalation appends a question, kept at up to 400 characters,
-// to the next orchestrator prompt. Nothing measured them before, and with the old 2000-character
-// ceiling a single escalation was already enough to refuse the next launch as command_line_too_long
-// — a chain dying at its last stage, hours in, over the length of a sentence.
+// ones that grow with the chain: each escalation appends a question — capped by the driver, at the
+// length READ out of it below — to the next orchestrator prompt. Nothing measured them before, and
+// with the old 2000-character ceiling a single escalation was already enough to refuse the next
+// launch as command_line_too_long — a chain dying at its last stage, hours in, over the length of a
+// sentence.
 //
-// Two separate things are asserted here and they must not be collapsed into one:
+// BOTH non-fast driver stage launches are measured here. The first version of this section budgeted
+// only the orchestrator, and the arbiter — the longer of the two — was never measured at all: it
+// exceeded that budget by 294 characters on the day the budget was written, unnoticed, because
+// nothing looked. Adding 200 characters to arbiterPrompt left all five suites green.
 //
-//   * a chain-length launch fits under the transport ceiling — the guard that decides whether the
+// Four separate things are asserted and they must not be collapsed:
+//
+//   * each chain-length launch fits under the transport ceiling — the guard that decides whether the
 //     stage can start at all;
-//   * the base launch fits STAGE_LAUNCH_BUDGET, a tighter number owned by this test.
+//   * each stage's base launch fits its OWN budget, a tighter number owned by this test;
+//   * the per-question worst case is read out of the driver, never chosen here;
+//   * an ordinary percent sign in an escalated question still launches the next stage.
 //
-// The second exists because the first stops being informative as the ceiling rises. At a 6000
-// ceiling a 1433-character launch has 4567 characters of slack, so the ceiling alone would let the
-// base prompt triple unnoticed. Raising STAGE_LAUNCH_BUDGET is a decision, not a fix — the same
-// rule as PROMPT_BUDGET above, and for the same reason.
-section("loop — a stage launch fits the ceiling, and the base prompt fits a tighter budget");
+// The budgets are PER STAGE rather than one shared number, and that is a decision, not an accident
+// of measurement. The arbiter prompt is legitimately the longer of the two: it carries the ready
+// marker contract, a field-by-field JSON specification that has to be exact, and the escalation seed
+// sentence on every reopened chain. A single shared budget would have to be set at the arbiter's
+// figure, which would hand the orchestrator roughly 480 characters of room to grow into unnoticed —
+// the exact failure a budget tighter than the ceiling exists to catch. Raising either budget is a
+// decision too, the same rule as PROMPT_BUDGET above and for the same reason.
+//
+// No slack figure is written into this comment. The previous one said a 1433-character launch had
+// 4567 characters of slack while the fixture it annotated measured 1453, in the branch whose whole
+// thesis is measured-not-assumed. Every number below is printed by the check that measured it.
+section("loop — both stage launches fit the ceiling, and each base prompt fits its own budget");
 {
   const s = src("arbiter-loop/loop-run.mjs");
   const orchestratorPrompt = new Function(`${lift(s, "orchestratorPrompt")}; return orchestratorPrompt;`)();
+  // `jidOf` is a const arrow rather than a declaration, so it is taken from the source by its own
+  // text; readyMarkerPath is then the shipped one, not a replica of it.
+  const jidOf = new Function(`${/const jidOf = [^;]+;/.exec(s)[0]} return jidOf;`)();
+  const readyMarkerPath = new Function("path", "jidOf", `${lift(s, "readyMarkerPath")}; return readyMarkerPath;`)(path, jidOf);
+  const arbiterPrompt = new Function(
+    "path",
+    "readyMarkerPath",
+    `${lift(s, "arbiterPrompt")}; return arbiterPrompt;`,
+  )(path, readyMarkerPath);
 
-  const STAGE_LAUNCH_BUDGET = 1600;
-  // Fixed, realistic, machine-independent paths: a chain directory inside a real repository, and a
-  // CLI at the shape and depth of the installed Windows shim. The measurement must not depend on
-  // whose machine runs the suite, so resolvePaseo() is deliberately not used.
+  // Fixed, realistic, machine-independent paths in the layout the driver actually creates:
+  // loop-run.mjs:1032-1033 puts judgements under <Documents>\Committee\<project> and runs under
+  // <Documents>\Orchestration\<project>. The previous fixture used a
+  // ...\Arbiter\.committee\chains\<project>\run-014 path and called it "a chain directory inside a
+  // real repository"; the driver has never created that layout. The measurement must not depend on
+  // whose machine runs the suite, so resolvePaseo() and homedir() are deliberately not used.
   const CLI = String.raw`C:\Users\Someone\AppData\Local\Programs\Paseo\resources\bin\paseo.cmd`;
-  const RUN = String.raw`C:\Users\Someone\Documents\Arbiter\.committee\chains\generated-project\run-014`;
-  const VERDICT = RUN.replace("run-014", String.raw`judgement-003\j003-verdict.md`);
+  const DOCS = String.raw`C:\Users\Someone\Documents`;
+  const PROBLEM = String.raw`C:\Users\Someone\.committee\problems\chain-ux-fixes-2026-08-25.md`;
   const REPO_PATH = String.raw`C:\Users\Someone\Documents\Arbiter`;
+  const PROJECT = "generated-project";
 
-  // Mirrors runDriver's argument vector for an orchestrator stage, flag for flag.
-  const launchLength = (prompt) => {
-    const args = [
+  const judgementDir = (project) => `${DOCS}\\Committee\\${project}\\judgement-003`;
+  const runDir = (project) => `${DOCS}\\Orchestration\\${project}\\run-014`;
+  const lineLength = (args) => [TRANSPORT.winQuote(CLI), ...args.map(TRANSPORT.winQuote)].join(" ").length;
+
+  // Mirrors runDriver's argument vector flag for flag (loop-run.mjs:177-184), with each stage's own
+  // labels and title from its call site (:1089-1098 arbiter, :1142-1157 orchestrator).
+  const orchestratorLaunch = (project, prompt) =>
+    lineLength([
       "run", "--provider", "claude", "--model", "claude-opus-5",
       "--thinking", "high", "--mode", "bypassPermissions",
-      "-d", "--cwd", RUN, "--title", "Loop Orchestrator R014",
-      "--label", "chain=generated-project", "--label", "stage=orchestrator", "--label", "run=r014",
+      "-d", "--cwd", runDir(project), "--title", "Loop Orchestrator R014",
+      "--label", `chain=${project}`, "--label", "stage=orchestrator", "--label", "run=r014",
       "--json", prompt,
-    ];
-    return [TRANSPORT.winQuote(CLI), ...args.map(TRANSPORT.winQuote)].join(" ").length;
-  };
-  const launchWith = (n) =>
-    launchLength(
+    ]);
+  const arbiterLaunch = (project, prompt) =>
+    lineLength([
+      "run", "--provider", "claude", "--model", "claude-opus-5",
+      "--thinking", "high", "--mode", "bypassPermissions",
+      "-d", "--cwd", judgementDir(project), "--title", "Loop Arbiter J003",
+      "--label", `chain=${project}`, "--label", "stage=arbiter", "--label", "judgement=j003",
+      "--json", prompt,
+    ]);
+
+  // The per-question worst case is READ from the driver, never chosen here. The previous fixture
+  // hard-coded 400 under a comment asserting that escalationQuestion() slices to 400 — true then,
+  // but nothing checked it. Changing that slice to 800 left all 303 runner checks green while the
+  // real cost per round doubled and real headroom fell from ten rounds to five.
+  const escalationQuestion = new Function(
+    "existsSync",
+    "readdirSync",
+    "readFileSync",
+    "path",
+    [lift(s, "renderQuestionShellSafe"), lift(s, "escalationQuestion"), "return escalationQuestion;"].join("\n"),
+  )(existsSync, readdirSync, readFileSync, path);
+  const capDir = path.join(os.tmpdir(), "runner-test-question-cap");
+  rmSync(capDir, { recursive: true, force: true });
+  mkdirSync(capDir, { recursive: true });
+  writeFileSync(path.join(capDir, "escalation-001.md"), `# Escalation\n\n## Question\n\n${"w".repeat(20000)}\n`);
+  const QUESTION_MAX = escalationQuestion(capDir).length;
+  check(QUESTION_MAX < 20000, `the driver caps an escalated question rather than passing it through (${QUESTION_MAX})`);
+  check(
+    QUESTION_MAX <= 400,
+    `and the cap has not grown past the 400 characters this section's headroom is derived from (${QUESTION_MAX})`,
+  );
+
+  const askedOf = (n) => Array.from({ length: n }, (_, i) => `q${i}`.padEnd(QUESTION_MAX, "x"));
+  const orchestratorWith = (n, project = PROJECT) =>
+    orchestratorLaunch(
+      project,
       orchestratorPrompt({
-        dir: RUN,
+        dir: runDir(project),
         runNo: 14,
         repo: REPO_PATH,
-        verdictFile: VERDICT,
-        // escalationQuestion() slices every question to 400 characters; that is the worst case.
-        askedQuestions: Array.from({ length: n }, (_, i) => `q${i}`.padEnd(400, "x")),
+        verdictFile: `${DOCS}\\Committee\\${project}\\judgement-003\\j003-verdict.md`,
+        askedQuestions: askedOf(n),
+      }),
+    );
+  const arbiterWith = (seeded, project = PROJECT) =>
+    arbiterLaunch(
+      project,
+      arbiterPrompt({
+        dir: judgementDir(project),
+        n: 3,
+        problemFile: PROBLEM,
+        repo: REPO_PATH,
+        seed: seeded ? `${runDir(project)}\\escalation-001.md` : null,
       }),
     );
 
-  const base = launchWith(0);
-  check(base <= STAGE_LAUNCH_BUDGET, `base orchestrator launch fits its own budget (${base}/${STAGE_LAUNCH_BUDGET})`);
+  // One budget per stage. Held against the shared 1600 the branch wrote, the arbiter fails at
+  // 1894/1600 — it was over budget the day the budget was written and nothing looked. The two
+  // honest ways out are one shared budget raised to 2000, or a budget each. A shared 2000 would
+  // give the orchestrator 587 characters of unnoticed room, which is more than a whole escalated
+  // question and more than the entire ready-marker contract; the tighter number would have stopped
+  // meaning anything for the stage it was originally written for. So: a budget each, each roughly
+  // 100-200 characters above its measured launch — tight enough that any material sentence added to
+  // either prompt fails here rather than at a launch hours into a chain.
+  const ORCHESTRATOR_LAUNCH_BUDGET = 1600;
+  const ARBITER_LAUNCH_BUDGET = 2000;
+  const orchestratorBase = orchestratorWith(0);
+  // Seeded is the arbiter's real worst case: every chain that reopens after an escalation launches
+  // its arbiter with the seed sentence, so budgeting the unseeded one would budget the easy path.
+  const arbiterBase = arbiterWith(true);
+  check(
+    orchestratorBase <= ORCHESTRATOR_LAUNCH_BUDGET,
+    `base orchestrator launch fits its own budget (${orchestratorBase}/${ORCHESTRATOR_LAUNCH_BUDGET})`,
+  );
+  check(
+    arbiterBase <= ARBITER_LAUNCH_BUDGET,
+    `seeded arbiter launch fits its own budget (${arbiterBase}/${ARBITER_LAUNCH_BUDGET})`,
+  );
+  const seedCost = arbiterBase - arbiterWith(false);
+  check(
+    seedCost > 0 && seedCost < QUESTION_MAX,
+    `the escalation seed costs the arbiter one sentence and a path (${seedCost})`,
+  );
 
   // The regression this ceiling was raised for. A chain that escalates several times must still be
   // able to launch its next stage. Asserted against the real constant, so the guard stays live: if
   // the prompt grows past what the ceiling allows, this fails here rather than at launch.
   for (const n of [1, 2, 3]) {
-    const len = launchWith(n);
+    const len = orchestratorWith(n);
     check(
       len <= TRANSPORT.MAX_COMMAND_LINE,
       `orchestrator launch with ${n} asked question(s) fits the ceiling (${len}/${TRANSPORT.MAX_COMMAND_LINE})`,
@@ -1104,23 +1237,105 @@ section("loop — a stage launch fits the ceiling, and the base prompt fits a ti
   // shrinks the prompt enough that one asked question fits in 2000 again, this fails and the
   // regression case above should be re-derived rather than quietly kept.
   const OLD_CEILING = 2000;
-  check(launchWith(1) > OLD_CEILING, `one asked question did not fit the old ${OLD_CEILING} ceiling (${launchWith(1)})`);
-
-  // The growth rate is the thing that makes the ceiling reachable, so pin it. A question is capped
-  // at 400 characters; anything appended per-question beyond that framing is a design change.
-  const perQuestion = launchWith(3) - launchWith(2);
   check(
-    perQuestion >= 400 && perQuestion <= 420,
-    `each further asked question costs about one question's length (${perQuestion})`,
+    orchestratorWith(1) > OLD_CEILING,
+    `one asked question did not fit the old ${OLD_CEILING} ceiling (${orchestratorWith(1)})`,
+  );
+
+  // The SECOND command_line_too_long failure that was waiting on main, which the branch that raised
+  // the ceiling never diagnosed: main had two, not one. This one involves no escalated question at
+  // all. Every chain that reopens after an escalation launches its next arbiter with a seed
+  // sentence naming the escalation file, and that alone crossed the old ceiling at a project name
+  // no longer than a descriptive one. The crossing point is SEARCHED FOR rather than chosen, so
+  // this records a measurement instead of a fixture flattering itself.
+  const seededCrossover = (() => {
+    for (let n = 1; n <= 200; n++) if (arbiterWith(true, "p".repeat(n)) > OLD_CEILING) return n;
+    return null;
+  })();
+  check(
+    seededCrossover !== null && seededCrossover <= 40,
+    `a seeded arbiter launch broke the old ${OLD_CEILING} ceiling at a project name of only ` +
+      `${seededCrossover} characters, with no escalated question in it`,
+  );
+  if (seededCrossover !== null) {
+    const len = arbiterWith(true, "p".repeat(seededCrossover));
+    check(
+      len <= TRANSPORT.MAX_COMMAND_LINE,
+      `  and that same seeded arbiter launch fits the ceiling this branch set (${len}/${TRANSPORT.MAX_COMMAND_LINE})`,
+    );
+  }
+
+  // The growth rate is the thing that makes the ceiling reachable, so pin it — against the cap read
+  // from the driver, not against a number repeated here.
+  const perQuestion = orchestratorWith(3) - orchestratorWith(2);
+  check(
+    perQuestion >= QUESTION_MAX && perQuestion <= QUESTION_MAX + 20,
+    `each further asked question costs about one capped question (${perQuestion}, cap ${QUESTION_MAX})`,
   );
 
   // The headroom the new ceiling actually buys, stated as a test so it cannot silently evaporate.
   const rounds = (() => {
     let n = 0;
-    while (launchWith(n + 1) <= TRANSPORT.MAX_COMMAND_LINE && n < 50) n++;
+    while (orchestratorWith(n + 1) <= TRANSPORT.MAX_COMMAND_LINE && n < 50) n++;
     return n;
   })();
   check(rounds >= 8, `the ceiling admits at least 8 escalation rounds (admits ${rounds})`);
+
+  // A percent sign in ordinary prose. The headline claim above — a chain that escalates several
+  // times can still launch — was established only for percent-free text, because the fixture feeds
+  // padded "q0"s that can never contain one. assertShellSafe refuses ANY '%' in ANY argument on
+  // Windows, before the length check and without naming which argument carried it, so one percent
+  // sign in an agent-written question refused the whole stage launch. On main that branch of
+  // orchestratorPrompt was unreachable on Windows — a single question already measured over 2000,
+  // so the launch was refused for length first — and raising the ceiling made it live.
+  //
+  // The driver now renders the percent instead of refusing the launch or dropping the question, so
+  // the real question is driven through the real guard here.
+  writeFileSync(
+    path.join(capDir, "escalation-002.md"),
+    "# Escalation\n\n## Question\n\nThe cache hit rate sits near 40% after the change; " +
+      "should we keep the LRU or move to ARC?\n",
+  );
+  const percentQuestion = escalationQuestion(capDir);
+  check(!percentQuestion.includes("%"), "an escalated question carries no percent sign onto the command line", percentQuestion);
+  check(/40 percent after the change/.test(percentQuestion), "  and the quantity it stated survives in words");
+  check(
+    /cache hit rate/.test(percentQuestion) && /move to ARC\?$/.test(percentQuestion),
+    "  and the rest of the sentence is untouched",
+    percentQuestion,
+  );
+
+  const percentPrompt = orchestratorPrompt({
+    dir: runDir(PROJECT),
+    runNo: 14,
+    repo: REPO_PATH,
+    verdictFile: `${DOCS}\\Committee\\${PROJECT}\\judgement-003\\j003-verdict.md`,
+    askedQuestions: [percentQuestion],
+  });
+  const percentArgs = [
+    "run", "--provider", "claude", "--model", "claude-opus-5",
+    "--thinking", "high", "--mode", "bypassPermissions",
+    "-d", "--cwd", runDir(PROJECT), "--title", "Loop Orchestrator R014",
+    "--label", `chain=${PROJECT}`, "--label", "stage=orchestrator", "--label", "run=r014",
+    "--json", percentPrompt,
+  ];
+  eq(
+    TRANSPORT.assertShellSafe(CLI, percentArgs).ok,
+    true,
+    "a stage launch carrying that question passes the real transport guard",
+  );
+  if (process.platform === "win32") {
+    // Non-vacuity, and only meaningful where the percent rule applies: the same launch built from
+    // the raw sentence is refused, and refused for the whole vector rather than for the question.
+    const rawArgs = percentArgs.slice();
+    rawArgs[rawArgs.length - 1] = percentPrompt.replace("40 percent", "40%");
+    eq(
+      TRANSPORT.assertShellSafe(CLI, rawArgs).reason,
+      "argument_contains_percent",
+      "  and the unrendered sentence would still be refused, which is what makes that a real check",
+    );
+  }
+  rmSync(capDir, { recursive: true, force: true });
 }
 
 // ---------------------------------------------------------------- fast mode: config boundaries, launch vectors, and blinding
@@ -1255,48 +1470,56 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
   let ordinaryDriverCalls = 0;
   let driverShellGuards = 0;
   let fastDriverLaunch = null;
-  const runDriver = new Function(
-    "assertPromptSane",
-    "assertShellSafe",
-    "resolvePaseo",
-    "staggerSameProvider",
-    "parseDuration",
-    "launchFastAgent",
-    "runPaseo",
-    "lastJsonObject",
-    "findAgentByLabels",
-    "makeProgressWatcher",
-    "readAgentState",
-    "inspectAgent",
-    "sleep",
-    "IDLE_GRACE_MS",
-    "PERMISSION_GRACE_MS",
-    `${lift(loop, "runDriver")}; return runDriver;`,
-  )(
-    () => ({ ok: true }),
-    () => { driverShellGuards++; return { ok: true }; },
-    () => "paseo",
-    async () => {},
-    () => 60000,
-    async (options, dependencies) => {
+  // Built twice, from one parameter list, so the fast and fast-off stages differ only in the stubs
+  // that matter and in nothing else.
+  const makeRunDriver = ({ launchFastAgent, runPaseo }) =>
+    new Function(
+      "assertPromptSane",
+      "assertShellSafe",
+      "resolvePaseo",
+      "staggerSameProvider",
+      "parseDuration",
+      "launchFastAgent",
+      "runPaseo",
+      "lastJsonObject",
+      "findAgentByLabels",
+      "makeProgressWatcher",
+      "readAgentState",
+      "inspectAgent",
+      "sleep",
+      "IDLE_GRACE_MS",
+      "PERMISSION_GRACE_MS",
+      `${lift(loop, "runDriver")}; return runDriver;`,
+    )(
+      () => ({ ok: true }),
+      () => { driverShellGuards++; return { ok: true }; },
+      () => "paseo",
+      async () => {},
+      () => 60000,
+      launchFastAgent,
+      runPaseo,
+      TRANSPORT.lastJsonObject,
+      async () => { throw new Error("a successful launch must not recover by labels"); },
+      () => ({ sinceChange: () => 0 }),
+      () => { throw new Error("completion should see isDone first"); },
+      async () => { throw new Error("completion should see isDone first"); },
+      async () => { throw new Error("completion should see isDone first"); },
+      () => { throw new Error("completion should see isDone first"); },
+      30000,
+      15000,
+    );
+
+  const runDriver = makeRunDriver({
+    launchFastAgent: async (options, dependencies) => {
       fastDriverCalls++;
       fastDriverLaunch = { options, dependencies };
       return { agentId: "fast-driver-agent", status: "running", provider: options.provider, cwd: options.cwd, title: options.title };
     },
-    async () => {
+    runPaseo: async () => {
       ordinaryDriverCalls++;
       throw new Error("fast driver must not use paseo run");
     },
-    TRANSPORT.lastJsonObject,
-    async () => { throw new Error("fast driver must not recover by labels"); },
-    () => ({ sinceChange: () => 0 }),
-    () => { throw new Error("completion should see isDone first"); },
-    async () => { throw new Error("completion should see isDone first"); },
-    async () => { throw new Error("completion should see isDone first"); },
-    () => { throw new Error("completion should see isDone first"); },
-    30000,
-    15000,
-  );
+  });
   const fastDriverResult = await runDriver({
     kind: "arbiter",
     prompt: "driver prompt",
@@ -1313,6 +1536,48 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
   eq(driverShellGuards, 0, "fast loop stage does not use the ordinary CLI shell guard");
   check(fastDriverLaunch && fastDriverLaunch.options.fast === true, "fast loop stage payload carries fast");
   eq(fastDriverLaunch && fastDriverLaunch.dependencies.timeoutMs, 60000, "fast loop stage passes its launch timeout dependency");
+
+  // The other half of that guard assertion, and the reason it must exist. The seat runner has had
+  // both halves since it was written — 0 for fast, 1 for fast-off — while the driver had only the
+  // negative one, so `if (false && cfg.fast !== true)` deleted the length and percent checks from
+  // every non-fast stage launch with all five suites green. That is the most direct route back to
+  // the overflow this branch exists to prevent: the guard would be gone and nothing would say so.
+  const ordinaryRunDriver = makeRunDriver({
+    launchFastAgent: async () => { throw new Error("a fast-off driver stage must not use the bridge"); },
+    runPaseo: async () => {
+      ordinaryDriverCalls++;
+      return { code: 0, out: JSON.stringify({ agentId: "ordinary-driver-agent" }), err: "" };
+    },
+  });
+  const ordinaryDriverResult = await ordinaryRunDriver({
+    kind: "arbiter",
+    prompt: "driver prompt",
+    cwd: "D:\\stage",
+    labels: ["stage=arbiter"],
+    title: "Loop Arbiter",
+    timeout: "1m",
+    cfg: { provider: "codex", model: "gpt", mode: "full-access", thinking: "high", fast: false },
+    isDone: () => true,
+  });
+  check(
+    ordinaryDriverResult.ok && ordinaryDriverResult.agentId === "ordinary-driver-agent",
+    "fast-off loop stage keeps the driver result shape",
+  );
+  eq(ordinaryDriverCalls, 1, "fast-off loop stage uses paseo run");
+  eq(fastDriverCalls, 1, "fast-off loop stage never touches the bridge");
+  eq(driverShellGuards, 1, "fast-off loop stage uses the ordinary CLI shell guard");
+
+  // The role runner's half of the same asymmetry, which was never asserted at all — neither
+  // direction. modeRun is a 400-line CLI body that cannot be lifted and driven the way spawnSeat and
+  // runDriver can, so its guard is pinned structurally instead: the exact `if (fast !== true)` head
+  // followed by the shared guard call. This is weaker than driving it — it proves the text, not the
+  // behaviour — but it does refuse the mutation that matters, since `if (false && fast !== true)`
+  // does not match. All three runners are checked with the one shape so none can drift alone again.
+  const SHELL_GUARD_SHAPE =
+    /if \((?:cfg\.)?fast !== true\) \{\s*(?:\/\/[^\n]*\n\s*)*const safe = assertShellSafe\(resolvePaseo\(\), args\);/;
+  check(SHELL_GUARD_SHAPE.test(committee), "the seat runner guards every non-fast seat launch with the shared shell guard");
+  check(SHELL_GUARD_SHAPE.test(orchestration), "the role runner guards every non-fast role launch with the shared shell guard");
+  check(SHELL_GUARD_SHAPE.test(loop), "the loop driver guards every non-fast stage launch with the shared shell guard");
 
   check(loop.includes("fast: false"), "loop fallback slots explicitly default fast off");
   check(loop.includes("function loopConfigFastError"), "loop has a post-merge fast validator");

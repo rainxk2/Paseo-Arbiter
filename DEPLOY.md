@@ -11,7 +11,7 @@ identical (md5) across all mirrors at that moment, apart from the gap noted belo
 | --------- | ------------ |
 | `machinery/committee/lib/*.mjs` (all four: transport plus `fast-launch-entry.mjs`, `paseo-fast-launch.mjs`, and `fast-launch-protocol.mjs`) | `~/.committee/lib/*.mjs` (transport plus the three fast-launch files) |
 | `machinery/committee/tests/**` | `~/.committee/tests/**` |
-| `machinery/committee/config/{seats,roles,loop}.json` (+ `.example`, `.expensive` variants) | `~/.committee/{seats,roles,loop}.json` etc. |
+| `machinery/committee/config/{seats,roles,loop}.json` (+ `.example`, `.expensive` variants) | `~/.committee/{seats,roles,loop}.json` etc. — **reference only, never copied by a deploy** (see the config rule below) |
 | `machinery/skills/<name>/**` | `~/.claude/skills/<name>/**`, `~/.codex/skills/<name>/**`, `~/.agents/skills/<name>/**` — **all three mirrors** |
 
 Deployment must install every skill to **all three** mirrors. If
@@ -39,6 +39,21 @@ and the machinery must not perform the reload or restart the daemon.
 - **Deploy is a copy, verified by md5.** After copying, every live mirror of a file must hash
   identical to the repo copy. A partial sync is worse than none — the mirrors disagreeing is a
   bug class of its own.
+- **Never deploy the config row.** `~/.committee/{seats,roles,loop}.json` are the operator's live
+  settings, edited through the plugin's settings cards, and they diverge from the tracked copies on
+  purpose — which provider carries which seat, which slots run fast, which model arbitrates are
+  operating decisions, not code. A deploy that "syncs the map" would silently revert them: measured
+  on 2026-08-27, it would have flipped the cross-review back to the provider the runner refuses
+  (`no_independent_provider`), re-enabled fast on Claude slots the account cannot pay for, and
+  undone the arbiter's thinking level. The tracked copies exist so the repo records a working
+  default and the `.example`/`.expensive` variants; they flow live only on a fresh machine that has
+  no `~/.committee` yet, and even then file-by-file, never over an existing file. The md5 rule
+  above deliberately does not apply to this row: these files are *expected* to differ.
+- **Deploy skills before tests.** The new tests exercise functions lifted out of the new runners;
+  run against an old runner they crash rather than fail (`lift(...)` finds nothing and throws), so
+  a tests-first partial deploy leaves the live gate red and unreadable. Skills-first is the safe
+  window: the old tests pass against the new runners, undercounting checks but green. Verified both
+  orders by simulation before this rule was written.
 - **Deploy the library before the skill mirrors.** Copy and md5-verify all four files under
   `machinery/committee/lib/` (the transport and fast-launch bridge) before syncing any
   `machinery/skills/**` mirror. Every runner destructures `assertFastMode` from the shared transport

@@ -137,6 +137,9 @@ function makeStages(script) {
         writeFileSync(path.join(cwd, "escalation-001.md"), `# Escalation\n\n${step.question}`);
       }
       writeFileSync(path.join(cwd, "outcome.md"), `# Outcome\n\nstatus: ${step.outcome}\n`);
+      // Lets a case change the world between one run and the next — the caller editing or deleting
+      // the plan file while the chain is still running is the whole of defects 1 and 2.
+      if (typeof step.after === "function") step.after();
     }
     return { ok: true, agentId: `stub-${kind}-${seen.length}` };
   };
@@ -545,6 +548,273 @@ await expectAdoptionRefusal("missing nonce fails closed", { includeNonce: false 
   check(
     existsSync(askedFile) && /workers cannot observe each other/.test(readFileSync(askedFile, "utf8")),
     "the file holds the full question the driver matched on",
+  );
+}
+
+// ---------------------------------------------------------------- the plan copy, once the chain is running
+
+const sha256 = (text) => createHash("sha256").update(Buffer.from(text)).digest("hex");
+
+// A stub that takes each judgement's number from the directory the driver allocated, so it can be
+// used on a chain whose judgement numbering does not start at 1 — an adopted judgement-007 is
+// followed by judgement-008, and a stub counting from 1 would write a terminal the driver never
+// looks for.
+function makeNumberedStages(script) {
+  const seen = [];
+  let run = 0;
+  const runStage = async ({ kind, prompt, cwd }) => {
+    seen.push({ kind, cwd, prompt });
+    if (kind === "arbiter") {
+      const n = Number(/(\d{3})$/.exec(path.basename(cwd))[1]);
+      const jid = "j" + pad3(n);
+      const arbiterStep = script.arbiters ? script.arbiters[seen.filter((s) => s.kind === "arbiter").length - 1] : null;
+      const terminalFile = `${jid}-${arbiterStep === "handoff" ? "verdict-handoff" : "verdict"}.md`;
+      const terminalPath = path.join(cwd, terminalFile);
+      writeFileSync(terminalPath, "# Verdict\n\nstatus: converged\n\nStub.\n");
+      writeFileSync(
+        path.join(cwd, `${jid}-ready.json`),
+        JSON.stringify({
+          judgementNumber: n,
+          terminalFilename: terminalFile,
+          terminalSha256: createHash("sha256").update(readFileSync(terminalPath)).digest("hex"),
+          intentNonce: `stub-${jid}`,
+        }),
+      );
+    } else {
+      run += 1;
+      const step = (script.runs || script)[run - 1] || { outcome: "shipped" };
+      if (step.outcome === "escalated") {
+        writeFileSync(path.join(cwd, "escalation-001.md"), `# Escalation\n\n${step.question}`);
+      }
+      writeFileSync(path.join(cwd, "outcome.md"), `# Outcome\n\nstatus: ${step.outcome}\n`);
+      if (typeof step.after === "function") step.after();
+    }
+    return { ok: true, agentId: `stub-${kind}-${seen.length}` };
+  };
+  return { runStage, seen };
+}
+
+// 11. The plan is copied from the bytes the chain was hashed from, not re-read at every iteration.
+//
+//     Re-reading shipped work that was never recorded: with the plan edited between run 1 and run 2,
+//     run-001/source-plan.md held the original, run-002/source-plan.md held the edit, and the
+//     outcome record's sha256 described only the first. Two files of the same name with different
+//     content, and nothing anywhere saying the input had changed.
+{
+  reset();
+  const planFile = path.join(tmp, "plan.md");
+  writeFileSync(planFile, PLAN_TEXT);
+  const MUTATED = "# Plan\n\nLeave the retry budget where it is and delete the scheduler instead.\n";
+  const { runStage } = makeStages([
+    { outcome: "escalated", question: ESCALATION_A, after: () => writeFileSync(planFile, MUTATED) },
+    { outcome: "shipped" },
+  ]);
+  const out = await runChain(
+    { fromPlan: planFile, repo: tmp, project: PROJECT, maxJudgements: 2, judgementTimeout: "1m", runTimeout: "1m" },
+    { runStage },
+  );
+  const first = path.join(runRoot, "run-001", "source-plan.md");
+  const second = path.join(runRoot, "run-002", "source-plan.md");
+  const copy1 = existsSync(first) ? readFileSync(first, "utf8") : "";
+  const copy2 = existsSync(second) ? readFileSync(second, "utf8") : "";
+  const link = out.links.find((l) => l.kind === "plan");
+  check(out.status === "shipped", "the chain still ships after the caller edits the plan", JSON.stringify(out));
+  check(copy1 === copy2, "every run of the chain carries the same plan bytes", `${copy1.length} vs ${copy2.length}`);
+  check(copy2 === PLAN_TEXT, "and they are the bytes the chain was started from, not the edit", copy2);
+  check(link && sha256(copy2) === link.sha256, "the hash in the outcome record describes every copy on disk");
+  const editedLog = readFileSync(out.chainLog, "utf8");
+  check(
+    /warning: the plan file at .* has changed since the chain started/.test(editedLog),
+    "and the edit to the caller's file is recorded rather than silently ignored",
+  );
+}
+
+// 12. Losing the caller's plan file mid-chain does not kill the chain without a record.
+//
+//     The re-read threw ENOENT straight out of runChain: no "chain end:" line, no links, no outcome
+//     record, and an empty run-002 that had consumed the run number. Detached, the only artifact was
+//     a stack trace in the .log.
+{
+  reset();
+  const planFile = path.join(tmp, "plan.md");
+  writeFileSync(planFile, PLAN_TEXT);
+  const { runStage } = makeStages([
+    { outcome: "escalated", question: ESCALATION_A, after: () => rmSync(planFile, { force: true }) },
+    { outcome: "shipped" },
+  ]);
+  let out = null;
+  let thrown = null;
+  try {
+    out = await runChain(
+      { fromPlan: planFile, repo: tmp, project: PROJECT, maxJudgements: 2, judgementTimeout: "1m", runTimeout: "1m" },
+      { runStage },
+    );
+  } catch (e) {
+    thrown = e;
+  }
+  check(thrown === null, "a plan file that disappears mid-chain does not throw out of runChain", String(thrown && thrown.message));
+  check(out !== null && out.status === "shipped", "the chain finishes on the bytes it was started from", JSON.stringify(out));
+  const second = path.join(runRoot, "run-002", "source-plan.md");
+  check(existsSync(second) && readFileSync(second, "utf8") === PLAN_TEXT, "and run 2 still receives the plan");
+  const goneLog = out ? readFileSync(out.chainLog, "utf8") : "";
+  check(/chain end:/.test(goneLog), "the chain log ends with a chain end line");
+  check(/warning: the plan file at .* is no longer readable/.test(goneLog), "and says the caller's file went away");
+}
+
+// 13. Caller prose copied into a run directory can never make a legitimate adoption impossible.
+//
+//     `existingRunReferencesJudgement` substring-scans every .md in every run for the bare terminal
+//     filename, and source-plan.md is caller-authored prose. "Implement the split described in
+//     j007-verdict.md." — the single most likely sentence in a plan — made a later, legitimate
+//     `--from-judgement judgement-007` fail with adopted_judgement_already_used, naming a run that
+//     implemented nothing of the sort. Nothing in the tool could undo it.
+{
+  reset();
+  const planFile = path.join(tmp, "plan.md");
+  writeFileSync(planFile, "# Plan\n\nImplement the split described in j007-verdict.md.\n");
+  const planStages = makeStages([{ outcome: "shipped" }]);
+  const planned = await runChain(
+    { fromPlan: planFile, repo: tmp, project: PROJECT, maxJudgements: 1, judgementTimeout: "1m", runTimeout: "1m" },
+    { runStage: planStages.runStage },
+  );
+  const copy = path.join(runRoot, "run-001", "source-plan.md");
+  check(planned.status === "shipped", "the plan chain ships", JSON.stringify(planned));
+  check(
+    existsSync(copy) && /j007-verdict\.md/.test(readFileSync(copy, "utf8")),
+    "and the copy the driver wrote really does name the verdict file",
+  );
+
+  const fixture = makeAdoptionFixture({ n: 7 });
+  const stages = makeAdoptionStages(fixture);
+  const request = {
+    problem: path.join(tmp, "problem.md"),
+    repo: tmp,
+    project: PROJECT,
+    maxJudgements: 1,
+    fromJudgement: fixture.dir,
+  };
+  const adopted = await runChain(request, { runStage: stages.runStage });
+  check(adopted.status === "shipped", "a legitimate adoption is not blocked by the caller's prose", JSON.stringify(adopted));
+
+  // The exclusion must not blunt the check it lives in: a run that really did implement the
+  // judgement still refuses the second adoption.
+  const again = await runChain(request, { runStage: stages.runStage });
+  check(
+    again.reason === "adopted_judgement_already_used",
+    "a run that recorded the adoption itself still refuses a second one",
+    JSON.stringify(again),
+  );
+}
+
+// 14. Every committee after the first is told the truth about what has already been judged.
+//
+//     The prompt gated on `plan && seed`, which holds at every judgement >= 2, so j002's arbiter was
+//     told "No committee has judged this chain" while judgement-001 sat beside it — and was never
+//     told what it had decided. Two judgements in one chain could return contradicting verdicts on
+//     overlapping ground, and the next run merges the second unattended.
+{
+  const { seen, planFile } = await planScenario(
+    "a plan chain's second committee",
+    [
+      { outcome: "escalated", question: ESCALATION_A },
+      { outcome: "escalated", question: ESCALATION_B },
+      { outcome: "shipped" },
+    ],
+    3,
+  );
+  const arbiters = seen.filter((s) => s.kind === "arbiter");
+  check(arbiters.length === 2, "the plan chain opened two committees", `${arbiters.length}`);
+  check(
+    arbiters.length === 2 && arbiters[0].prompt.includes("No committee has judged this chain"),
+    "the first committee is still told it is the first",
+  );
+  check(
+    arbiters.length === 2 && !arbiters[1].prompt.includes("No committee has judged this chain"),
+    "the second is not told the chain is unjudged",
+    arbiters.length === 2 ? arbiters[1].prompt : "",
+  );
+  check(
+    arbiters.length === 2 && /It has already been judged 1 time\(s\)/.test(arbiters[1].prompt),
+    "it is told how many judgements came before it",
+  );
+  check(
+    arbiters.length === 2 && arbiters[1].prompt.includes("judgement-001"),
+    "and which directory holds the latest of them",
+  );
+  check(
+    arbiters.length === 2 && arbiters[1].prompt.includes(planFile),
+    "the plan is still named as standing context",
+  );
+  check(
+    arbiters.length === 2 && /Judge the question in the file above, not the plan\./.test(arbiters[1].prompt),
+    "and it is still told to judge the escalation rather than the plan",
+  );
+}
+
+// 15. The same, on the needs-evidence path: a handoff seeds the next judgement without a run in
+//     between, so the second committee is reached by a different route to the same prompt.
+{
+  reset();
+  const planFile = path.join(tmp, "plan.md");
+  writeFileSync(planFile, PLAN_TEXT);
+  const { runStage, seen } = makeNumberedStages({
+    arbiters: ["handoff", "verdict"],
+    runs: [{ outcome: "escalated", question: ESCALATION_A }, { outcome: "shipped" }],
+  });
+  await runChain(
+    { fromPlan: planFile, repo: tmp, project: PROJECT, maxJudgements: 3, judgementTimeout: "1m", runTimeout: "1m" },
+    { runStage },
+  );
+  const arbiters = seen.filter((s) => s.kind === "arbiter");
+  check(arbiters.length === 2, "the handoff opened a second committee without a run between them", `${arbiters.length}`);
+  check(
+    arbiters.length === 2 && !arbiters[1].prompt.includes("No committee has judged this chain"),
+    "the needs-evidence path does not claim the chain is unjudged either",
+  );
+  check(
+    arbiters.length === 2 && /It has already been judged 1 time\(s\)/.test(arbiters[1].prompt),
+    "and counts the handoff judgement that preceded it",
+  );
+}
+
+// 16. The cap message counts the judgements this chain actually ran.
+//
+//     It counted links of kind "judgement" including an adopted one, so `--from-judgement
+//     judgement-007 --max-judgements 3` reported "reached the 3-iteration cap after 3 judgement(s)"
+//     while the driver had run 2 arbiter stages — repeating the flag's claim, which is the one thing
+//     the rewritten message exists not to do.
+{
+  reset();
+  const fixture = makeAdoptionFixture({ n: 7 });
+  const { runStage, seen } = makeNumberedStages([
+    { outcome: "escalated", question: ESCALATION_A },
+    { outcome: "escalated", question: ESCALATION_B },
+    { outcome: "escalated", question: "## Question\n\nShould the migration run before or after the index is rebuilt, given that the rebuild locks writes?\n" },
+  ]);
+  const out = await runChain(
+    {
+      problem: path.join(tmp, "problem.md"),
+      repo: tmp,
+      project: PROJECT,
+      maxJudgements: 3,
+      fromJudgement: fixture.dir,
+      judgementTimeout: "1m",
+      runTimeout: "1m",
+    },
+    { runStage },
+  );
+  const arbiters = seen.filter((s) => s.kind === "arbiter").length;
+  check(out.status === "stopped" && /cap/.test(out.message), "the adopted chain reached the cap", out.message);
+  check(arbiters === 2, "and ran two arbiter stages under a cap of three", `${arbiters}`);
+  check(
+    new RegExp(`after ${arbiters} judgement\\(s\\)`).test(out.message),
+    "the cap message counts the judgements the driver actually ran",
+    out.message,
+  );
+  check(
+    /judgement-007 was adopted/.test(out.message),
+    "and says the adopted judgement was not one of them",
+    out.message,
   );
 }
 

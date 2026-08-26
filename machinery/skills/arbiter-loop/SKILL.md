@@ -93,10 +93,17 @@ mode in the committee skill:
 
 ### Route B: the plugin Start tab
 
-The plugin Start tab is unchanged: it is a non-agent launch of the detached driver, which creates
-the first judgement and spawns its Arbiter. There is no invoking conversation to inherit, and it
-already supplies `--project`, so the conversation environment scrub is not involved. The rule is:
-*the driver arbitrates the first judgement unless someone hands it one.*
+The plugin Start tab is a non-agent launch of the detached driver. There is no invoking conversation
+to inherit, and it already supplies `--project`, so the conversation environment scrub is not
+involved. The rule is: *the driver arbitrates the first judgement unless someone hands it one.*
+
+The tab offers both of the entrances that do not need an invoking session, chosen by a **Start
+from** control: a **Problem** starts the driver with `--problem` and it opens the first judgement,
+a **Plan** starts it with `--from-plan` and it goes straight to orchestration. The text is written
+to `~/.committee/problems/` or `~/.committee/plans/` accordingly, and exactly one flag is passed --
+the driver refuses both together. Route C was terminal-only before that, which is the surface the
+panel's own "Chains only" badge points at: a person told their Orchestrator setting only applies to
+chains could start no chain that skipped the committee.
 
 ### Route C: a plan with nothing to judge
 
@@ -124,6 +131,27 @@ asking the orchestrator to, because a chain that never had a verdict has nothing
 what it was about: a run directory left empty by a stage that died early would be unreconstructable.
 The name is load-bearing -- a run that came from no judgement must not carry a file named for a
 verdict that does not exist.
+
+**Every copy is the bytes the chain was hashed from**, held from validation, not a fresh read of the
+caller's path at each iteration. A chain runs on the plan it was started with: that is what the
+chain log's `sha256=` and the outcome record's `plan` link describe, and the artifacts are how a
+chain is reconstructed. Re-reading shipped work nobody recorded -- a plan edited between run 1 and
+run 2 left two files named `source-plan.md` holding different text, with the recorded hash matching
+only the first and the chain reporting `shipped`. Refusing instead was the other option and is
+worse: the chain's own merge can rewrite a plan that lives inside the repository, so a re-hash gate
+would kill chains for doing their job, hours in, after run 1 had already merged. If the caller's
+file has diverged when a run is opened, the chain log says so as a warning and the chain continues:
+
+```text
+warning: the plan file at <path> has changed since the chain started; run 2 carries the bytes the chain was hashed from (sha256 ...)
+```
+
+`is no longer readable` takes the place of `has changed` when the file has been moved, renamed, or
+locked. That read is contained: a plan that disappeared mid-chain used to throw `ENOENT` straight
+out of the driver, ending the chain log at the last judgement with no `chain end:` line, no links,
+no outcome record, and an empty run directory that had already consumed its run number. A run that
+cannot be given its inputs at all now fails the chain through the ordinary path, with
+`run_inputs_unwritable`.
 
 **A plan start spends iteration 1**, exactly as an adopted Route-A judgement does. So with
 `--max-judgements N`, a plan chain allows at most N orchestration runs and at most N-1 judgements.
@@ -211,6 +239,17 @@ precisely to declare settled, and the next run implements and merges that unatte
 mode we chose instead is the visible one: a chain can forget part of a plan, which shows up as work
 that did not happen, rather than shipping work nobody asked for.
 
+**Only the first committee a plan chain opens is told it is the first.** "No committee has judged
+this chain" is true exactly once, and it used to be said to every committee a plan chain opened,
+because the sentence was gated on the plan alone. At judgement 2 the arbiter was told the chain was
+unjudged while judgement-001 sat beside it, and was never told what that judgement had decided --
+so two committees in one chain could rule against each other on overlapping ground and the next run
+would merge the second unattended. Every later committee is told instead how many judgements the
+chain has already had and which directory holds the latest of them, named as a sibling of its own
+directory rather than by absolute path: the plan-chain arbiter launch is the longest the driver
+builds, and an absolute path there costs more of the 2000-character ceiling than the sentence has.
+A needs-evidence handoff counts as a judgement here exactly as a verdict does.
+
 **Escalation is not forbidden in a plan chain, and forbidding it would not work.** An escalation is
 the orchestrator's finding that the work has stopped being implementation and become a decision that
 changes what to build -- which is evidence a committee is now warranted, not evidence it is not. And
@@ -237,6 +276,16 @@ a non-empty `intentNonce`. Finally, `adoption-intent.md` must exist, its `Projec
 project derived from the directory, and its readable `Nonce:` must equal the marker nonce. A run
 directory that already references the judgement is refused with `adopted_judgement_already_used`.
 The adopted judgement is iteration 1 of `--max-judgements`.
+
+That reference scan reads a run's own record and skips the two files the driver copies into a run
+verbatim from text it did not author: `source-plan.md` and `asked-questions.md`. The scan is a
+substring search for names as short as `j007-verdict.md`, so without the exclusion a plan containing
+the ordinary sentence "Implement the split described in j007-verdict.md." made a later, legitimate
+`--from-judgement judgement-007` fail, naming a run that implemented nothing of the sort -- and there
+was no remedy inside the tool, because the scan is permanent and the run record is append-only.
+Naming the verdict a plan came from is the most likely sentence in a plan. Neither excluded file
+ever says what a run implemented, so the check loses nothing: a run that really did implement a
+judgement records it in `source-verdict.md`, which is still scanned, and by hash as well as by name.
 
 `--from-plan <absolute-file>` is checked far more thinly, on purpose. The file must be absolute,
 exist, be a file, be readable, and be non-empty: `plan_not_absolute`, `plan_missing`,
@@ -298,7 +347,14 @@ Nothing here waits for a human, so the brakes are structural.
   spend one without the driver running a committee, so a chain can reach the cap having opened fewer
   judgements than the number names. The flag keeps that name because Route A's recorded continuation
   command, this file, and the plugin's start vector all use it; the finish message says how many
-  judgements were actually opened, so the log does not repeat the flag's claim.
+  judgements the driver actually ran, so the log does not repeat the flag's claim. It counted the
+  adopted one too at first, which made it repeat the claim exactly on Route A -- "reached the
+  3-iteration cap after 3 judgement(s)" against two arbiter stages -- so an adoption is named
+  separately instead of counted, and the message under-reports nothing either:
+
+  ```text
+  reached the 3-iteration cap after 2 judgement(s); judgement-007 was adopted, not opened by this chain
+  ```
 - **In a plan chain the repeat brake is calibrated slightly differently, and fails closed.** The
   matcher errs toward "same" because a false match costs one orchestrator decision while a false
   miss costs a whole judgement. That trade assumes the recorded question was already answered by a

@@ -253,6 +253,19 @@ There is deliberately **no third directory tree**. A chain is reconstructed from
 - a judgement's D1 names the escalation file it was seeded by
 - all are append-only and none is edited after writing
 
+Every `source-plan.md` in one chain holds the same bytes: the ones hashed when the chain started,
+which are the ones its chain log and outcome record describe. The driver holds them rather than
+re-reading the caller's file at each run, because the artifacts are the record — two files of the
+same name holding different text, with the recorded hash matching only one of them, is not a chain
+anyone can reconstruct. A caller who edits the file while the chain runs gets a warning in the chain
+log; the chain finishes on what it was started with.
+
+Two files in a run directory are the driver's verbatim copies of text it did not author —
+`source-plan.md` and `asked-questions.md` — and they are inputs to a run, never its record of what
+it implemented. Anything that reads a run to decide what it did must skip them: the adoption
+already-used scan does, because a plan naming the verdict it came from is not a run that implemented
+that verdict.
+
 So `j001 → r001 → escalation-001 → j002 → r002` is walkable from either end, and the cap is a
 count over that walk. A chain started from a plan walks `plan → r001 → escalation-001 → j001 → r002`:
 the run numbering runs ahead of the judgement numbering, because the first run precedes the first

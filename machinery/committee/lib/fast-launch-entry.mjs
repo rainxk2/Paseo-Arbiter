@@ -493,6 +493,24 @@ function validatePayload(payload) {
   return { ...payload, ...providerModel, initialPrompt: prompt };
 }
 
+/**
+ * The daemon's createAgent takes labels as a record, and rejects an array with a pretty-printed
+ * `"expected": "record"` issue — observed live, and the origin of the field report where the whole
+ * rejection reduced to "[". The runners pass the `k=v` array shape the CLI's repeated `--label`
+ * flags took; this converts exactly as the CLI did. A record passes through untouched.
+ */
+function toLabelRecord(labels) {
+  if (!Array.isArray(labels)) return labels;
+  const record = {};
+  for (const label of labels) {
+    const text = String(label);
+    const eq = text.indexOf("=");
+    if (eq > 0) record[text.slice(0, eq)] = text.slice(eq + 1);
+    else if (text) record[text] = "";
+  }
+  return record;
+}
+
 function createAgentOptions(payload, workspace) {
   const options = {
     provider: payload.provider,
@@ -513,7 +531,7 @@ function createAgentOptions(payload, workspace) {
       ? { thinkingOptionId: payload.thinkingOptionId ?? payload.thinking }
       : {},
     ...(payload.env !== undefined ? { env: payload.env } : {}),
-    ...(payload.labels !== undefined ? { labels: payload.labels } : {}),
+    ...(payload.labels !== undefined ? { labels: toLabelRecord(payload.labels) } : {}),
     ...(payload.images !== undefined ? { images: payload.images } : {}),
     ...(payload.outputSchema !== undefined ? { outputSchema: payload.outputSchema } : {}),
   };

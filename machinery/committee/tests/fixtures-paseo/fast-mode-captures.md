@@ -12,8 +12,11 @@ node machinery/committee/tests/.live-feature-launch.mjs codex gpt-5.6-luna <temp
 node machinery/committee/tests/.live-feature-launch.mjs copilot copilot <temporary-output>
 ```
 
-The bridge launcher was invoked with `node machinery/committee/tests/.live-fast-launch.mjs
-claude claude-opus-5`; its stdout is preserved in `bridge-run-success.txt`. The existing CLI
+`bridge-run-success.txt` was recaptured on 2026-08-26 from a real NON-FAST launch through the
+bridge (`launchFastAgent` with `fast: false`, provider claude, model claude-opus-5), after the
+bridge began carrying every launch: the result now includes `workspaceId` and `created`, because
+the bridge emits no "Created workspace" preamble and reports the identity in the JSON instead.
+The throwaway agent and its workspace were archived immediately after capture. The existing CLI
 comparison fixture was captured with `paseo run --json` and the models negative fixture with:
 
 ```text

@@ -1194,6 +1194,71 @@ section("bridge stdout keeps paseo run --json's object shape, plus the workspace
   check(!!(bridge && bridge.agentId && bridge.status && bridge.provider && bridge.cwd && typeof bridge.title === "string"), "bridge fixture parses as a complete run result");
 }
 
+section("createFastAgent — runner label arrays reach the daemon as the record it demands");
+{
+  // Found live: daemon.createAgent rejects an array with `"expected": "record"` at path ["labels"]
+  // — a pretty-printed rejection whose first line is "[", which is the exact message the operator's
+  // field report reduced to. The CLI turned repeated `--label k=v` flags into a record; the bridge
+  // must do the same with the `k=v` arrays every runner passes.
+  let createOptions = null;
+  const client = {
+    async createAgent(options) {
+      createOptions = options;
+      return { id: "agent-labeled", status: "running", provider: options.provider, cwd: options.cwd, title: "L" };
+    },
+    async close() {},
+  };
+  const result = await FAST_ENTRY.createFastAgent(
+    {
+      fast: false,
+      provider: "claude",
+      cwd: "C:\\caller",
+      initialPrompt: "labelled launch",
+      workspace: "wks-existing",
+      labels: ["repo=Arbiter", "judgement=j003", "nonce=abc-123", "bare"],
+      envForWorkspace: {},
+    },
+    {
+      client,
+      internals: {
+        resolveExistingRunWorkspace: async (_client, id) => ({ id, cwd: "C:\\existing" }),
+        buildWorkspaceSource: () => ({ kind: "directory", path: "C:\\caller" }),
+      },
+    },
+  );
+  eq(result.agentId, "agent-labeled", "the labelled create succeeds");
+  check(
+    !!createOptions && !Array.isArray(createOptions.labels) && typeof createOptions.labels === "object",
+    "the create request carries labels as a record, never an array",
+    JSON.stringify(createOptions && createOptions.labels),
+  );
+  eq(createOptions && createOptions.labels.repo, "Arbiter", "a k=v label becomes a record entry");
+  eq(createOptions && createOptions.labels.nonce, "abc-123", "a value containing hyphens survives");
+  eq(createOptions && createOptions.labels.bare, "", "a bare label becomes an empty-valued key");
+
+  // A caller that already hands a record passes through untouched.
+  createOptions = null;
+  await FAST_ENTRY.createFastAgent(
+    {
+      fast: false,
+      provider: "claude",
+      cwd: "C:\\caller",
+      initialPrompt: "record labels",
+      workspace: "wks-existing",
+      labels: { already: "record" },
+      envForWorkspace: {},
+    },
+    {
+      client,
+      internals: {
+        resolveExistingRunWorkspace: async (_client, id) => ({ id, cwd: "C:\\existing" }),
+        buildWorkspaceSource: () => ({ kind: "directory", path: "C:\\caller" }),
+      },
+    },
+  );
+  eq(createOptions && createOptions.labels.already, "record", "record-shaped labels pass through unchanged");
+}
+
 section("createFastAgent ??creation carries fast and cleans a failed new workspace");
 {
   let createOptions = null;

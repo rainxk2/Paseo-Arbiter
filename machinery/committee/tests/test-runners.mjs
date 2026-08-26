@@ -1249,8 +1249,14 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
   check(!/\"fast\"\s*:/.test(disclosureText), "disclosure does not add a fast config field");
   rmSync(disclosureDir, { recursive: true, force: true });
 
-  const rolesExample = JSON.parse(readFileSync(path.join(TEST_ROOTS.committeeHome, "config", "roles.example.json"), "utf8"));
-  const seatsExample = JSON.parse(readFileSync(path.join(TEST_ROOTS.committeeHome, "config", "seats.example.json"), "utf8"));
+  // The repository keeps example configs under committee/config/; a deployed home flattens them
+  // to ~/.committee/ per the DEPLOY.md map. Resolve whichever layout this suite is running in.
+  const examplePath = (name) => {
+    const repoShape = path.join(TEST_ROOTS.committeeHome, "config", name);
+    return existsSync(repoShape) ? repoShape : path.join(TEST_ROOTS.committeeHome, name);
+  };
+  const rolesExample = JSON.parse(readFileSync(examplePath("roles.example.json"), "utf8"));
+  const seatsExample = JSON.parse(readFileSync(examplePath("seats.example.json"), "utf8"));
   check(!Object.prototype.hasOwnProperty.call(rolesExample.finder, "fast"), "roles example keeps fast absent under Option A");
   check(!Object.prototype.hasOwnProperty.call(rolesExample.reviewer, "independentFast"), "roles example keeps independentFast absent under Option A");
   check(!Object.prototype.hasOwnProperty.call(seatsExample.c1, "fast"), "seats example keeps fast absent under Option A");

@@ -17,6 +17,15 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.resolve(HERE, "../../../committee-plugin/committee.server.ts");
 const CLIENT = path.resolve(HERE, "../../../committee-plugin/main.client.tsx");
 
+// The plugin has no deployed copy: Paseo runs it straight from the repository directory, so a
+// deployed test tree (~/.committee/tests) has no sibling committee-plugin/ to exercise. Skip in
+// that layout the same way the runner suite skips its plugin-vector checks, rather than crashing
+// on a path that is only ever present beside DEPLOY.md.
+if (!existsSync(SERVER) || !existsSync(CLIENT)) {
+  console.log("SKIP  plugin settings checks (no committee-plugin source in deployed layout)");
+  process.exit(0);
+}
+
 let failures = 0;
 const check = (ok, label, detail = "") => {
   if (!ok) failures++;

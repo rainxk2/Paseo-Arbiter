@@ -35,7 +35,7 @@ const LIB = path.join(process.env.COMMITTEE_HOME || path.join(homedir(), ".commi
 const T = await import(pathToFileURL(LIB).href);
 const {
   resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
-  lastJsonObject, readAgentState, inspectAgent, sleep, parseDuration,
+  lastJsonObject, readAgentState, inspectAgent, sleep, parseDuration, parseJsonArray,
   makeProgressWatcher, IDLE_GRACE_MS, PERMISSION_GRACE_MS, findAgentByLabels, staggerSameProvider,
   assertFastMode,
 } = T;
@@ -142,7 +142,38 @@ function nextNumberedDir(parent, prefix) {
 
 // ---------------------------------------------------------------- driver agents
 
-async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDone }) {
+// How often the driver may re-ask paseo for a stage's nested agents while that stage sits idle
+// with a quiet directory, and how much longer than the idle grace it then waits once the answer
+// is "nothing is running". The extra margin exists because a role that dies without writing its
+// output is discovered by its own runner only after the same idle grace; a driver failing the
+// stage on that identical clock would race the runner's recovery and re-create the misread this
+// probe removes.
+const INNER_PROBE_MIN_INTERVAL_MS = 60 * 1000;
+const INNER_DEAD_EXTRA_MS = 5 * 60 * 1000;
+
+/**
+ * Answers whether any member or role of a stage is still working, by the labels the nested
+ * runners put on their agents (`repo`/`judgement` for seats, `project`/`run` for roles). The
+ * driver's own stage agents carry `chain`/`stage` and never those pairs, so the probe cannot
+ * match the stage it is watching. `true` means something nested is live, `false` means the
+ * listing was readable and nothing matching is running, and `null` means the question could not
+ * be answered — callers must treat `null` as live, because a probe outage that fails a healthy
+ * chain is exactly the misread this probe exists to prevent.
+ */
+export async function anyInnerAgentAlive(labels, { run = runPaseo } = {}) {
+  if (!Array.isArray(labels) || labels.length === 0) return null;
+  const labelArgs = labels.flatMap((label) => ["--label", label]);
+  const res = await run(["ls", "-g", ...labelArgs, "--json"], { timeoutMs: 30000 });
+  if (!res || res.timedOut === true || res.reason === "launch_timeout" || res.code !== 0) return null;
+  const rows = parseJsonArray(res.out || "");
+  if (!rows) return null;
+  return rows.some((row) => {
+    const status = String(row && row.status ? row.status : "").toLowerCase();
+    return status === "running" || status === "initializing" || status === "permission";
+  });
+}
+
+async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDone, innerLabels }) {
   const args = ["run", "--provider", cfg.provider];
   if (cfg.model) args.push("--model", cfg.model);
   if (cfg.thinking) args.push("--thinking", cfg.thinking);
@@ -249,6 +280,10 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
   const watcher = makeProgressWatcher(cwd);
   let errors = 0;
   let permissionSince = null;
+  // Last moment the stage showed evidence of life: a directory change, a non-idle status, or a
+  // nested agent still working. Only the idle-and-quiet state stops refreshing it.
+  let lastLifeMs = Date.now();
+  let lastInnerProbeMs = 0;
   while (Date.now() < deadlineMs) {
     if (isDone()) return { ok: true, agentId };
     const { status, error } = readAgentState(await inspectAgent(agentId));
@@ -265,8 +300,24 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
       permissionSince = null;
     }
     if (status === "idle" && watcher.sinceChange() > IDLE_GRACE_MS) {
-      await sleep(3000);
-      return isDone() ? { ok: true, agentId } : { ok: false, reason: "idle_without_terminal_file", agentId };
+      // Idle past the quiet grace is still not death while nested work is live: run-003's
+      // orchestrator was idle, correctly, for the whole of a finder that worked in a worktree
+      // and touched nothing in the run directory, and the driver failed a run that went on to
+      // ship. Ask for the stage's own members or roles before giving up.
+      if (!innerLabels) {
+        await sleep(3000);
+        return isDone() ? { ok: true, agentId } : { ok: false, reason: "idle_without_terminal_file", agentId };
+      }
+      if (Date.now() - lastInnerProbeMs >= INNER_PROBE_MIN_INTERVAL_MS) {
+        lastInnerProbeMs = Date.now();
+        if ((await anyInnerAgentAlive(innerLabels)) !== false) lastLifeMs = Date.now();
+      }
+      if (Date.now() - lastLifeMs > IDLE_GRACE_MS + INNER_DEAD_EXTRA_MS) {
+        await sleep(3000);
+        return isDone() ? { ok: true, agentId } : { ok: false, reason: "idle_without_terminal_file", agentId };
+      }
+    } else {
+      lastLifeMs = Date.now();
     }
     if (error) {
       // `paseo inspect` answers for a missing agent with a valid `{"error":...}` object, so a check
@@ -1044,6 +1095,9 @@ export async function runChain(o, { runStage = runDriver } = {}) {
         title: `Loop Arbiter J${String(jn).padStart(3, "0")}`,
         timeout: o.judgementTimeout,
         cfg: cfg.arbiter,
+        // The seat labels spawn-round.mjs puts on members; the stage agent itself carries
+        // chain/stage and can never match its own probe.
+        innerLabels: [`repo=${project}`, `judgement=${jidOf(jn)}`],
         isDone: () => committeeTerminal(jdir, jn) !== null && committeeReady(jdir, jn).ok,
       });
     }
@@ -1100,6 +1154,9 @@ export async function runChain(o, { runStage = runDriver } = {}) {
       title: `Loop Orchestrator R${String(rn).padStart(3, "0")}`,
       timeout: o.runTimeout,
       cfg: cfg.orchestrator,
+      // The dispatch labels run-role.mjs puts on roles; the stage agent itself carries
+      // chain/stage and can never match its own probe.
+      innerLabels: [`project=${project}`, `run=r${String(rn).padStart(3, "0")}`],
       isDone: () => orchestrationOutcome(rdir) !== null,
     });
     const outcome = orchestrationOutcome(rdir);

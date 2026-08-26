@@ -258,7 +258,16 @@ fallback shape supplies `fast: false`; a present non-boolean is rejected after t
   to wait for it, and is idle -- correctly -- for the whole round. Reading idle as "stopped without
   producing anything" failed a live chain seventy-five seconds in, while the judgement it gave up on
   went on to complete a full verdict. Idle only counts alongside a stage directory that has stopped
-  changing, because a file appearing is what progress actually looks like.
+  changing, because a file appearing is what progress actually looks like. A quiet directory alone
+  is still not enough: a role works in a worktree and touches nothing in the run directory until it
+  finishes, which is how run-003 was failed thirteen minutes into a run that went on to ship. So
+  before declaring an idle, quiet stage dead, the driver asks `paseo ls` for the stage's own nested
+  agents by the labels the runners put on them (`repo`/`judgement` for seats, `project`/`run` for
+  roles -- read-only, never a duplicate-launch sweep); anything running keeps the stage alive, an
+  unanswerable listing counts as alive, and only a readable listing with nothing running, held for
+  the idle grace plus an extra margin, ends the stage. The margin exists because a role that dies
+  without output is discovered by its own runner on the same idle-grace clock, and that recovery
+  must win the race.
 - **Every role runs non-interactively.** The loop config uses `bypassPermissions`, and the committee
   and orchestration role configs use modes that do not prompt. The per-stage auto-approver was
   removed because a stalled approver could silently halt a run.

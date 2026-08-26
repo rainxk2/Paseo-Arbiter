@@ -1360,5 +1360,72 @@ section("fast mode: strict config boundaries, bridge threading, and disclosure")
   }
 }
 
+// ---------------------------------------------------------------- loop: idle stages with live nested work
+
+section("loop — an idle stage with live nested work is not dead");
+{
+  const s = src("arbiter-loop/loop-run.mjs");
+  const driverBody = lift(s, "runDriver");
+  check(
+    /anyInnerAgentAlive\(innerLabels\)/.test(driverBody),
+    "runDriver consults the nested-agent probe before failing an idle, quiet stage",
+  );
+  check(
+    /IDLE_GRACE_MS \+ INNER_DEAD_EXTRA_MS/.test(driverBody),
+    "  and a dead probe answer waits an extra margin beyond the runner's own idle grace",
+  );
+  check(
+    /innerLabels: \[`repo=\$\{project\}`, `judgement=\$\{jidOf\(jn\)\}`\]/.test(s),
+    "the arbiter stage probes members by the seat runner's repo/judgement labels",
+  );
+  check(
+    /innerLabels: \[`project=\$\{project\}`, `run=r\$\{String\(rn\)\.padStart\(3, "0"\)\}`\]/.test(s),
+    "the orchestrator stage probes roles by the role runner's project/run labels",
+  );
+
+  // The probe's three answers, against captured `paseo ls --json` output rather than invented
+  // shapes: running rows are live, an empty listing is not, and an unanswerable listing is
+  // unknown — which the driver must treat as live, never as dead.
+  const lsTwo = readFileSync(path.join(TEST_ROOTS.tests, "fixtures-paseo", "ls-two.json"), "utf8");
+  const lsEmpty = readFileSync(path.join(TEST_ROOTS.tests, "fixtures-paseo", "ls-empty.json"), "utf8");
+  const probe = (out, code = 0) =>
+    DRIVER.anyInnerAgentAlive(["project=Fixture", "run=r001"], {
+      run: async () => ({ code, out, err: "" }),
+    });
+  eq(await probe(lsTwo), true, "running agents in the listing read as live");
+  eq(await probe(lsEmpty), false, "an empty listing reads as nothing live");
+  eq(await probe("", 1), null, "a failed listing reads as unknown, never as dead");
+  eq(await probe("not json"), null, "an unparsable listing reads as unknown");
+  eq(
+    await probe(JSON.stringify([{ id: "x", status: "idle" }, { id: "y", status: "closed" }])),
+    false,
+    "idle or closed nested agents alone do not count as live",
+  );
+  eq(
+    await DRIVER.anyInnerAgentAlive([], { run: async () => ({ code: 0, out: lsEmpty, err: "" }) }),
+    null,
+    "no labels means the question cannot be asked, which is unknown",
+  );
+  {
+    let sentArgs = null;
+    await DRIVER.anyInnerAgentAlive(["repo=Fixture", "judgement=j001"], {
+      run: async (args) => {
+        sentArgs = args;
+        return { code: 0, out: lsEmpty, err: "" };
+      },
+    });
+    check(
+      Array.isArray(sentArgs) &&
+        sentArgs[0] === "ls" &&
+        sentArgs.includes("-g") &&
+        sentArgs.includes("--json") &&
+        sentArgs.join(" ").includes("--label repo=Fixture") &&
+        sentArgs.join(" ").includes("--label judgement=j001"),
+      "the probe is a global, label-ANDed, json listing",
+      JSON.stringify(sentArgs),
+    );
+  }
+}
+
 console.log(`\n${failures === 0 ? `all ${checks} runner checks passed` : `${failures} of ${checks} check(s) failed`}`);
 process.exit(failures === 0 ? 0 : 1);

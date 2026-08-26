@@ -249,12 +249,31 @@ machinery failure or a human who chooses to step in — not for an imperfect inp
 There is deliberately **no third directory tree**. A chain is reconstructed from the artifacts:
 
 - an orchestration run's `source-verdict.md` names the judgement it came from
+- a run that came from no judgement carries `source-plan.md` instead, naming the plan it started from
 - a judgement's D1 names the escalation file it was seeded by
-- both are append-only and neither is edited after writing
+- all are append-only and none is edited after writing
+
+Every `source-plan.md` in one chain holds the same bytes: the ones hashed when the chain started,
+which are the ones its chain log and outcome record describe. The driver holds them rather than
+re-reading the caller's file at each run, because the artifacts are the record — two files of the
+same name holding different text, with the recorded hash matching only one of them, is not a chain
+anyone can reconstruct. A caller who edits the file while the chain runs gets a warning in the
+chain log at the point of detection, before the next stage launches; the chain finishes on what it
+was started with, and the committee of such a chain is pointed at the frozen copy, never the live
+file.
+
+Two files in a run directory are the driver's verbatim copies of text it did not author —
+`source-plan.md` and `asked-questions.md` — and they are inputs to a run, never its record of what
+it implemented. Anything that reads a run to decide what it did must skip them: the adoption
+already-used scan does, because a plan naming the verdict it came from is not a run that implemented
+that verdict.
 
 So `j001 → r001 → escalation-001 → j002 → r002` is walkable from either end, and the cap is a
-count over that walk. A separate chain database would be a fourth thing to keep consistent with the
-three that already exist.
+count over that walk. A chain started from a plan walks `plan → r001 → escalation-001 → j001 → r002`:
+the run numbering runs ahead of the judgement numbering, because the first run precedes the first
+judgement. Nothing in the code cares — runs and judgements are numbered independently — but a reader
+who assumes `jNNN` always precedes `rNNN` will read that tree backwards. A separate chain database
+would be a fourth thing to keep consistent with the three that already exist.
 
 ## Directory layout
 
@@ -267,6 +286,7 @@ three that already exist.
 <Documents>/Orchestration/<repo>/run-001/        ← facts and code
   run.md
   source-verdict.md            names judgement-001
+  source-plan.md               a plan-started run: names no judgement, because there is none
   findings/f001-<slug>.md
   tasks/t001/{brief,result,blocker,review-1,review-2}.md
   decisions.md
@@ -282,9 +302,9 @@ three that already exist.
 Both trees sit outside the worktree, so history survives worktree deletion and the repository
 cleanliness gate needs no exception.
 
-## The chain's two entry routes
+## The chain's three entry routes
 
-There are two ways into a chain, and the first judgement has different ownership in each:
+There are three ways into a chain, and iteration 1 has different ownership in each:
 
 ### Route A: an invoking conversation owns judgement 1
 
@@ -326,6 +346,21 @@ judgement. The rule is: *the driver arbitrates the first judgement unless someon
 The driver has no resume operation. A completed session-owned judgement is continued only by the
 explicit `--from-judgement <absolute-dir>` adoption path.
 
+### Route C: a plan, and no first judgement
+
+`--from-plan <absolute-file>` starts a chain whose iteration 1 is an orchestration run on the
+caller's plan, with no committee before it. The committee is deferred, not skipped: the first
+escalation opens the chain's first judgement, which judges the escalated question with the frozen
+plan copy as standing context. The plan is validated once — absolute, existing, a readable
+non-empty file — and read once; its bytes are carried, its SHA-256 recorded, and every run's
+`source-plan.md` is written from that buffer before the stage launches. `--from-plan` conflicts by
+name with `--problem` and with `--from-judgement`: all three name iteration 1's input. A plan start
+spends iteration 1 of `--max-judgements`, exactly as an adopted judgement does.
+
+Route C is **CLI/skill-invoked only**. The Start tab does not offer it: a plugin button passing a
+flag that older deployed drivers lack would start nothing but a `bad_argument` refusal, and a test
+pins the plugin start vector to carry no `--from-plan`.
+
 ## Adoption validation and driver safety
 
 The driver validates adoption before detaching. The supplied path must be absolute, exist as a
@@ -358,6 +393,7 @@ Code already owns that name for its recurring-interval skill.
 node loop-run.mjs --problem <file> --repo <path> [--project <name>]
                   [--max-judgements 3] [--judgement-timeout 60m] [--run-timeout 90m]
 node loop-run.mjs --detach --from-judgement <absolute-dir> --problem <file> --repo <path> [--project <name>]
+node loop-run.mjs --detach --from-plan <absolute-file> --repo <path> [--project <name>]
 ```
 
 It spawns two kinds of agent and reads files between them: an **arbiter** following the committee
@@ -378,7 +414,9 @@ What it enforces directly:
   which reads the escalation file rather than trusting the orchestrator; the prompt half is advice,
   and it is advice a path can carry and an argument vector cannot — a question is agent-authored
   prose, and `%` or `undefined` in it refused the whole stage launch while it was interpolated.
-- **The judgement cap**, three by default.
+- **The iteration cap**, three by default. An adopted judgement and a plan start each spend an
+  iteration without a driver-run committee; the finish message counts the judgements the driver
+  actually ran.
 - **Nobody is watching.** Both prompts say so explicitly. A guide that permits asking the user will
   otherwise stall a run that has no user.
 

@@ -16,9 +16,9 @@ orchestration makes it real; an escalation sends a question that turned out to b
 to the committee. It runs to completion with **nobody in the middle** -- no approval gate on a
 merge, an escalation, or a decision.
 
-## Two entry routes
+## Three entry routes
 
-A chain has two supported starting routes. They meet at the same driver after the first judgement.
+A chain has three supported starting routes. They meet at the same driver after iteration 1.
 
 ### Route A: the invoking conversation owns the first judgement
 
@@ -98,6 +98,66 @@ the first judgement and spawns its Arbiter. There is no invoking conversation to
 already supplies `--project`, so the conversation environment scrub is not involved. The rule is:
 *the driver arbitrates the first judgement unless someone hands it one.*
 
+The tab starts problem chains only. Route C below is **CLI/skill-invoked only — there is no plugin
+button for it, deliberately**: a button that passes a flag older deployed drivers do not have is a
+button whose only effect on that driver is `bad_argument`, and the operator does not use that
+surface. A test pins the plugin start vector to carry no `--from-plan`.
+
+### Route C: a plan with nothing to judge
+
+```text
+node LOOP --detach --from-plan <absolute file> --repo <repo path> [--project <project>]
+```
+
+Some work has nothing to decide. A plan already worked out, a decision already taken elsewhere,
+mechanical work with no fork in it -- there is no question for a committee, and running one anyway
+spends a judgement's wall-clock time being told what the caller already knew. Before this route
+existed the way around that was to run `/orchestration` in your own chat, which is precisely where
+the configured `orchestrator` slot in `loop.json` has no effect: the invoking session *is* the
+Orchestrator, and it never reads the file. The missing entrance and the ignored slot fed each other.
+Closing this one is what makes that slot reachable for plan-shaped work.
+
+`--from-plan` **replaces** `--problem` rather than accompanying it. Passing both is refused with
+`plan_and_problem_conflict`, and passing it with `--from-judgement` is refused with
+`plan_and_judgement_conflict` -- through `main()` and through `runChain` alike. All three name
+iteration 1's input, and quietly preferring one of them is how a flag comes to accept a value and
+change nothing -- the same shape as the bug this route was added to fix.
+
+The driver copies the plan to `run-NNN/source-plan.md` itself, **before the orchestrator launches**
+-- the same launch-time discipline the brake list has, through the same writer, with the same
+contained failure (`run_inputs_unwritable` ends the chain through the ordinary finish, never a
+stack trace) -- and does so for every run of the chain rather than only the first. The driver
+writes it rather than asking the orchestrator to, because a chain that never had a verdict has
+nothing else on disk saying what it was about: a run directory left empty by a stage that died
+early would be unreconstructable. The name is load-bearing -- a run that came from no judgement
+must not carry a file named for a verdict that does not exist.
+
+**Every copy is the bytes the chain was hashed from**, held from validation, not a fresh read of the
+caller's path at each iteration. A chain runs on the plan it was started with: that is what the
+chain log's `sha256=` and the outcome record's `plan` link describe, and the artifacts are how a
+chain is reconstructed. Re-reading shipped work nobody recorded -- a plan edited between run 1 and
+run 2 left two files named `source-plan.md` holding different text, with the recorded hash matching
+only the first and the chain reporting `shipped`. Refusing instead was the other option and is
+worse: the chain's own merge can rewrite a plan that lives inside the repository, so a re-hash gate
+would kill chains for doing their job, hours in, after run 1 had already merged. If the caller's
+file has diverged, the chain log says so as a warning **at the point of detection, before the stage
+that follows** -- a warning logged after the stage is a warning nobody could have acted on -- and
+the chain continues:
+
+```text
+warning: the plan file at <path> has changed since the chain started (sha256 <now>); run 2 carries the bytes the chain was hashed from (sha256 <frozen>)
+```
+
+`is no longer readable` takes the place of `has changed` when the file has been moved, renamed, or
+locked. That read is contained: a plan that disappeared mid-chain used to throw `ENOENT` straight
+out of the driver, ending the chain log at the last judgement with no `chain end:` line, no links,
+no outcome record, and an empty run directory that had already consumed its run number.
+
+**A plan start spends iteration 1**, exactly as an adopted Route-A judgement does. So with
+`--max-judgements N`, a plan chain allows at most N orchestration runs and at most N-1 judgements.
+`--max-judgements 1` with `--from-plan` therefore means *run the plan, and never open a committee*:
+an escalation lands on the cap and stops the chain. Pass at least 2 to let it reach one.
+
 ## What the driver does, and what it does not
 
 `loop-run.mjs` spawns two kinds of agent and reads files between them. It makes **no judgements**:
@@ -108,6 +168,7 @@ and it decides that from files on disk -- never from what an agent says about it
 node LOOP --problem <file> --repo <path> [--project <name>]
           [--max-judgements 3] [--judgement-timeout 60m] [--run-timeout 90m]
 node LOOP --detach --from-judgement <absolute-dir> --problem <file> --repo <path> [--project <name>]
+node LOOP --detach --from-plan <absolute-file> --repo <path> [--project <name>]
 ```
 
 `LOOP` is whichever exists: `~/.claude/skills/arbiter-loop/loop-run.mjs` or the same path under
@@ -162,6 +223,55 @@ skill and the verdict path, and waits for exactly one `outcome.md`. Then:
 escalation file seeds it, and its new Arbiter writes its own D1 rather than inheriting the
 orchestrator's framing.
 
+### Escalating out of a chain that has judged nothing
+
+**In a plan chain the escalation is the problem, not the seed.** A judgement opened in a chain
+started with `--from-plan` receives the escalation file as *the problem to judge*, with the plan
+named only as standing context and an explicit instruction to judge the question and not the plan.
+
+The ordinary reopen framing does the opposite: it puts the standing problem file first and demotes
+the escalation to evidence. That is correct when the problem file has already been judged once and
+produced the verdict being implemented, because the standing frame holds and the escalation refines
+it. In a plan chain nothing has been judged, and a plan is a document written for an implementer --
+"here is what to build". Hand it to a committee as the problem and the committee judges whether to
+build it. Worst case it returns a verdict contradicting the plan the caller passed `--from-plan`
+precisely to declare settled, and the next run implements and merges that unattended. The failure
+mode we chose instead is the visible one: a chain can forget part of a plan, which shows up as work
+that did not happen, rather than shipping work nobody asked for.
+
+**The context the committee is given is the frozen copy, never the caller's live path.** The prompt
+names the latest run's `source-plan.md` -- the bytes every run implements -- not the file the
+caller passed. Seeding the committee with the live path meant that after a mid-chain edit the
+committee read the drifted text while the implementation implemented the frozen one: the driver had
+decided which bytes were authoritative and then sent the committee to the ones it rejected.
+
+**Only the first committee a plan chain opens is told it is the first.** "No committee has judged
+this chain" is true exactly once, and the old branch said it to every committee a plan chain
+opened, because the sentence was gated on the plan alone. At judgement 2 the arbiter was told the
+chain was unjudged while judgement-001 sat beside it, and was never told what that judgement had
+decided -- so two committees in one chain could rule against each other on overlapping ground and
+the next run would merge the second unattended. Every later committee is told instead how many
+judgements the chain has already had and which directory holds the latest of them, named as a
+sibling of its own directory rather than by absolute path: the plan-chain arbiter prompt is the
+longest the driver builds, and it is measured against its per-stage budget in `test-runners.mjs` --
+the sentence has a fixed cost however many committees the chain opens. A needs-evidence handoff
+counts as a judgement here exactly as a verdict does.
+
+**Escalation is not forbidden in a plan chain, and forbidding it would not work.** An escalation is
+the orchestrator's finding that the work has stopped being implementation and become a decision that
+changes what to build -- which is evidence a committee is now warranted, not evidence it is not. And
+the orchestration skill already says to proceed on the orchestrator's own judgement when a verdict is
+missing or unclear, so an orchestrator told it may never escalate does not stop; it decides the
+design question itself and merges it. That converts a visible stop into a silent quality regression
+on exactly the cases reserved for a judge. A plan start therefore **defers** the committee rather
+than skipping it: the first escalation opens the chain's first judgement, and from there the chain
+is ordinary. A caller who really does want "no committee, ever" gets it as a setting --
+`--max-judgements 1`.
+
+Run 2 of a plan chain is told, alongside its verdict, that the plan is still the standing work and
+that the verdict settles one question inside it rather than the whole of it. Without that clause the
+run implements the answer to the escalated question and drops the rest of what the caller asked for.
+
 ### Adoption validation and readiness recovery
 
 `--from-judgement <absolute-dir>` is the only continuation entry; the driver has no resume logic.
@@ -173,6 +283,28 @@ a non-empty `intentNonce`. Finally, `adoption-intent.md` must exist, its `Projec
 project derived from the directory, and its readable `Nonce:` must equal the marker nonce. A run
 directory that already references the judgement is refused with `adopted_judgement_already_used`.
 The adopted judgement is iteration 1 of `--max-judgements`.
+
+That reference scan reads a run's own record and skips the two files the driver copies into a run
+verbatim from text it did not author: `source-plan.md` and `asked-questions.md`. The scan is a
+substring search for names as short as `j007-verdict.md`, so without the exclusion a plan containing
+the ordinary sentence "Implement the split described in j007-verdict.md." made a later, legitimate
+`--from-judgement judgement-007` fail, naming a run that implemented nothing of the sort -- and
+there was no remedy inside the tool, because the scan is permanent and the run record is
+append-only. Naming the verdict a plan came from is the most likely sentence in a plan. Neither
+excluded file ever says what a run implemented, so the check loses nothing: a run that really did
+implement a judgement records it in `source-verdict.md`, which is still scanned, and by hash as
+well as by name.
+
+`--from-plan <absolute-file>` is checked far more thinly, on purpose. The file must be absolute,
+exist, be a file, be readable, and be non-empty: `plan_not_absolute`, `plan_missing`,
+`plan_not_file`, `plan_unreadable`, `plan_empty`, and `plan_unsafe` for a path the entry-time
+character validation refuses. There is **no marker, no nonce, and no already-used check.** Adoption
+needs all three because a finalized judgement is numbered state *inside* a chain, so two chains
+claiming iteration 1 of the same judgement is a duplicate orchestrator on decided work. A plan is
+caller-supplied input, like `--problem`, which has never had a reuse check -- re-running a plan
+after a chain failed is the normal way to retry it. Because nothing else on disk binds a plan, the
+driver reads it exactly once at validation, records its SHA-256 in the chain log and in the outcome
+record's `plan` link, and writes every `source-plan.md` from that carried buffer.
 
 For a driver-run committee stage, readiness requires the terminal and marker together. If the stage
 has failed after leaving its terminal, the driver re-polls for the marker for a bounded 30-second
@@ -223,7 +355,25 @@ Nothing here waits for a human, so the brakes are structural.
 - **Question matching errs toward "same".** Two questions match on loose word overlap, not exact
   text. A false match costs one orchestrator decision; a false miss costs a whole judgement and
   risks the ping-pong the brake exists to prevent.
-- **A judgement cap**, three by default. Reaching it stops the chain.
+- **An iteration cap**, three by default. Reaching it stops the chain. `--max-judgements` counts
+  iterations rather than judgements: an adopted Route-A judgement and a Route-C plan start each
+  spend one without the driver running a committee, so a chain can reach the cap having opened
+  fewer judgements than the number names. The flag keeps that name because Route A's recorded
+  continuation command, this file, and the plugin's start vector all use it; the finish message
+  says how many judgements the driver actually ran, so the log does not repeat the flag's claim.
+  It counted the adopted one too at first, which made it repeat the claim exactly on Route A --
+  "reached the 3-iteration cap after 3 judgement(s)" against two arbiter stages -- so an adoption
+  is named separately instead of counted, and the message under-reports nothing either:
+
+  ```text
+  reached the 3-iteration cap after 2 judgement(s); judgement-007 was adopted, not opened by this chain
+  ```
+- **In a plan chain the repeat brake is calibrated slightly differently, and fails closed.** The
+  matcher errs toward "same" because a false match costs one orchestrator decision while a false
+  miss costs a whole judgement. That trade assumes the recorded question was already answered by a
+  committee. The first question recorded in a plan chain was answered by nothing at the time it
+  entered the list, so a plan chain is marginally likelier to stop on a false match. Stopping is
+  the safe direction, but it is a different calibration and worth knowing before reading a log.
 - **Most forks never escalate at all.** The orchestration skill decides technology choices, naming,
   decomposition, and anything else that does not change what the verdict asked for.
 
@@ -235,13 +385,20 @@ Nothing here waits for a human, so the brakes are structural.
   j001-ready.json           readiness marker after terminal and disclosure
 <Documents>/Committee/<project>/chain-YYYY-MM-DD.md -- every step, appended as it happens
 <Documents>/Orchestration/<project>/run-001/ -- facts and code
+  source-plan.md            Route C only: the plan the chain started from, copied by the driver
+                            from the validated bytes, before the stage launches, in every run
   asked-questions.md        written by the driver before the stage launches, when the chain
                             has already escalated something; absent on the first run
 ```
 
 The chain is reconstructed from the artifacts: a run's `source-verdict.md` names the judgement it
-came from, and a judgement seeded by an escalation names that file. The chain log is for a human
-reading afterwards, not a source of truth.
+came from, a run that came from no judgement carries `source-plan.md` instead, and a judgement
+seeded by an escalation names that file. A Route-C chain that never escalates therefore leaves
+`Committee/<project>/` holding a chain log and no judgement directories at all; that absence is
+itself the record. The outcome record of a plan chain begins with a `plan` link -- the caller's
+path, the SHA-256 of the validated bytes, and `no-verdict` -- so the chain is walkable even after
+the caller's file changes or disappears. The chain log is for a human reading afterwards, not a
+source of truth.
 
 ## Configuration
 
@@ -369,6 +526,15 @@ real `runChain` with stubbed stages: an escalation opens a second judgement, the
 seeded with the escalation file and told to write its own D1, a repeated question is refused, a
 genuinely different one is allowed, the judgement cap stops the chain, and the log records it all.
 Only the two agent spawns are stubbed; every decision the driver makes is production code.
+
+**Route C is verified the same way**, including the decisions easiest to get wrong: a plan start
+ships without opening a judgement and spends iteration 1; an escalation opens the chain's first
+committee with the *escalation* in the problem position and the FROZEN copy -- not the caller's
+live path -- as context (both asserted negatively, because either can silently regress to the plan
+or to the live file); the frozen bytes survive a mid-chain edit with the drift on record before the
+committee that follows it; and a deleted plan degrades to a named finish. The plan-chain launches
+are measured against their own per-stage prompt budgets in `test-runners.mjs`, and the conflicts
+are refused through both `runChain` and the CLI entry point.
 
 No live chain has escalated yet, and that is the system working rather than a gap: the committee
 settled every question it was given, including one whose problem statement made a false claim about

@@ -271,8 +271,10 @@ fallback shape supplies `fast: false`; a present non-boolean is rejected after t
   `fast_mode_capability_unanswerable`, `fast_bridge_*`, `fast_creation_rejected`,
   `fast_workspace_incompatible`, `paseo_cli_missing`, or `paseo_runtime_*`; it never silently
   downgrades to an ordinary launch. A false or absent flag stays on the ordinary path.
-- **Every argument is guarded** by the shared transport before any spawn: no newlines, no `%` on
-  Windows, nothing over the command-line budget.
+- **Every ordinary-launch argument is guarded** by the shared transport before any spawn: no
+  newlines, no `%` on Windows, nothing over the command-line budget. On the fast path, the prompt is
+  handed to the bridge in a payload file, so prompt text crosses neither a shell nor the command
+  line.
 - **Nested runners never share a label set.** The driver's agents carry `chain`/`stage`; committee
   members carry `judgement`/`seat`/`round`; orchestration roles carry `run`/`role`/`task`. An outer
   runner's label sweep must never find an inner runner's agent, or it will refuse its own launch as a

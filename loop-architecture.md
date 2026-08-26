@@ -370,10 +370,14 @@ What it enforces directly:
 - **A committee stage is finished only when two files pass.** The driver requires exactly one
   terminal file and the matching `jNNN-ready.json` marker; an orchestration stage requires its
   `outcome.md`.
-- **The repeat-question brake.** It passes the orchestrator every question already escalated in
-  this chain. If the orchestrator escalates one of them anyway, the driver refuses to spend a
-  judgement on it and stops. Matching is loose word overlap and deliberately errs toward "same": a
-  false match costs one orchestrator decision, a false miss costs a whole judgement.
+- **The repeat-question brake.** Before each run it writes every question already escalated in this
+  chain to `run-NNN/asked-questions.md` and names that path in the orchestrator's prompt. If the
+  orchestrator escalates one of them anyway, the driver refuses to spend a judgement on it and
+  stops. Matching is loose word overlap and deliberately errs toward "same": a false match costs one
+  orchestrator decision, a false miss costs a whole judgement. The enforcing half is that refusal,
+  which reads the escalation file rather than trusting the orchestrator; the prompt half is advice,
+  and it is advice a path can carry and an argument vector cannot — a question is agent-authored
+  prose, and `%` or `undefined` in it refused the whole stage launch while it was interpolated.
 - **The judgement cap**, three by default.
 - **Nobody is watching.** Both prompts say so explicitly. A guide that permits asking the user will
   otherwise stall a run that has no user.

@@ -25,9 +25,7 @@ function extract(name) {
 
 const escalationQuestion = new Function(
   "existsSync", "readdirSync", "readFileSync", "path",
-  // renderQuestionShellSafe comes with it: escalationQuestion renders the question's percent signs
-  // before capping it, so lifting one without the other tests something the driver does not do.
-  `${extract("renderQuestionShellSafe")}; ${extract("escalationQuestion")}; return escalationQuestion;`,
+  `${extract("escalationQuestion")}; return escalationQuestion;`,
 )(existsSync, readdirSync, readFileSync, path);
 
 const alreadyAsked = new Function(

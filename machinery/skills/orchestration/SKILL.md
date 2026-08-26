@@ -201,9 +201,12 @@ Also do not escalate a missing fact — that is a finder query — or a flaky te
 ### One escalation per question, per chain
 
 **The same question never goes to the committee twice.** Before escalating, read the chain's
-earlier escalations. If this question, or a materially identical one, has already been sent, do not
-send it again. Decide it yourself, record it in `decisions.md` with a note that it was a repeat, and
-proceed.
+earlier escalations. When you were launched by the loop driver and your prompt names an
+`asked-questions.md`, read that file: it is the complete list, written by the driver before your run
+started. If this question, or a materially identical one, has already been sent, do not send it
+again. Decide it yourself, record it in `decisions.md` with a note that it was a repeat, and
+proceed. The driver checks this against the escalation file you write, so escalating a repeat does
+not merely waste a judgement — it stops the chain.
 
 A committee that has already answered a question will answer it the same way; asking again is the
 ping-pong that makes a loop infinite, and it is the round-count failure one scale up.

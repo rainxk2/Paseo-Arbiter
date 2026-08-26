@@ -206,11 +206,20 @@ timer; after finalization, its adopted continuation and any reopened judgements 
 
 Nothing here waits for a human, so the brakes are structural.
 
-- **The same question never goes to the committee twice.** The driver passes the orchestrator every
-  question already escalated in this chain and tells it to decide those itself. If the orchestrator
-  escalates one anyway, the driver refuses to open a judgement for it and stops. A committee that
-  has already answered a question will answer it the same way; asking again spends a judgement and
-  returns to the same place.
+- **The same question never goes to the committee twice.** Before each run the driver writes every
+  question already escalated in this chain to `run-NNN/asked-questions.md`, and the orchestrator's
+  prompt names that path and tells it to decide those itself. If the orchestrator escalates one
+  anyway, the driver refuses to open a judgement for it and stops. A committee that has already
+  answered a question will answer it the same way; asking again spends a judgement and returns to
+  the same place.
+- **The list travels as a file, and that is not a downgrade.** The half of this brake that is
+  guaranteed has always been the driver's own refusal, which reads the escalation file the
+  orchestrator wrote and never depended on the orchestrator having read anything. The prompt half
+  was always advice. What changed is that the advice is now deliverable: a question is
+  agent-authored free text, and interpolating it into an argument vector meant one `%` refused the
+  whole stage launch on Windows and one `undefined` refused it everywhere, under a reason naming a
+  driver bug that does not exist. A path costs the same whether the list holds one question or
+  fifty, and the questions reach the file byte for byte.
 - **Question matching errs toward "same".** Two questions match on loose word overlap, not exact
   text. A false match costs one orchestrator decision; a false miss costs a whole judgement and
   risks the ping-pong the brake exists to prevent.
@@ -226,6 +235,8 @@ Nothing here waits for a human, so the brakes are structural.
   j001-ready.json           readiness marker after terminal and disclosure
 <Documents>/Committee/<project>/chain-YYYY-MM-DD.md -- every step, appended as it happens
 <Documents>/Orchestration/<project>/run-001/ -- facts and code
+  asked-questions.md        written by the driver before the stage launches, when the chain
+                            has already escalated something; absent on the first run
 ```
 
 The chain is reconstructed from the artifacts: a run's `source-verdict.md` names the judgement it

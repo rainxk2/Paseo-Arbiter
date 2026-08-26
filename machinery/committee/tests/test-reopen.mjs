@@ -22,6 +22,9 @@ const docs = path.join(os.tmpdir(), "committee-test-docs");
 process.env.COMMITTEE_DOCS = docs;
 
 const { runChain } = await import(pathToFileURL(TEST_ROOTS.driver).href);
+// The real guards, not a description of them. The brake-delivery block below runs the prompt the
+// driver actually built through the two gates that stand in front of every stage launch.
+const TRANSPORT = await import(pathToFileURL(TEST_ROOTS.transport).href);
 
 const PROJECT = "ReopenTest";
 const judgeRoot = path.join(docs, "Committee", PROJECT);
@@ -371,6 +374,95 @@ await expectAdoptionRefusal("missing nonce fails closed", { includeNonce: false 
   const text = logs.length ? readFileSync(path.join(judgeRoot, logs[0]), "utf8") : "";
   check(/escalated:/.test(text), "the log names the escalated question");
   check(/judgement j002 opened/.test(text), "and records the second judgement opening");
+}
+
+// 6. The brake is delivered as a file in the run directory, not as text on the command line.
+//
+// The list is the one place in this system where AGENT-AUTHORED FREE TEXT was interpolated into a
+// command line, and both of the guards standing in front of a stage launch were written for
+// machine-generated strings:
+//
+//   * assertShellSafe refuses ANY '%' in ANY argument on win32, before the length check and naming
+//     the whole vector rather than the argument that carried it. "The cache hit rate sits near 40%"
+//     killed the stage.
+//   * assertPromptSane — which is not win32-only — refuses /\bNaN\b|\bundefined\b|\[object Object\]/
+//     anywhere in the prompt, under the reason `prompt_interpolation_broken`. A question about what
+//     a finder should do when it returns `undefined` therefore refused the launch and named a driver
+//     interpolation bug that does not exist, destroying the diagnosis the guard exists to buy.
+//
+// So the question below is deliberately built out of every shape that used to be fatal, and it is
+// asserted VERBATIM in the file: the point of moving it off the command line is that nothing has to
+// be rewritten to survive the trip, and a brake list whose words were altered is worse than an
+// advisory one — the orchestrator would be comparing its next question against text nobody wrote.
+const HOSTILE_QUESTION =
+  "## Question\n\nThe cache hit rate sits near 40% after the change and `i % 2` still picks the " +
+  "shard; should %TEMP% be honoured when the finder returns undefined for a missing brief, or is " +
+  "NaN the better sentinel there?\n";
+{
+  const { out, seen } = await scenario("the brake travels as a file", [
+    { outcome: "escalated", question: HOSTILE_QUESTION },
+    { outcome: "shipped" },
+  ]);
+  const orchestrators = seen.filter((s) => s.kind === "orchestrator");
+  check(orchestrators.length === 2, "the hostile question reopened and reached a second run", `${orchestrators.length} run(s)`);
+  const second = orchestrators[orchestrators.length - 1];
+  const askedFile = path.join(second.cwd, "asked-questions.md");
+
+  check(existsSync(askedFile), "the driver wrote asked-questions.md into the run directory", askedFile);
+  const askedText = existsSync(askedFile) ? readFileSync(askedFile, "utf8") : "";
+  for (const fragment of ["40% after the change", "i % 2", "%TEMP%", "returns undefined", "NaN the better sentinel"]) {
+    check(askedText.includes(fragment), `  and the question reached it verbatim: ${JSON.stringify(fragment)}`);
+  }
+
+  // The brake's whole purpose: the orchestrator must be told where the list is.
+  check(second.prompt.includes(askedFile), "the second orchestrator is told the absolute path of that list");
+  check(/escalat/i.test(second.prompt), "  and told what the list is for");
+
+  // ...and none of the question is in the prompt any more.
+  check(!second.prompt.includes("cache hit rate"), "no part of the question text reaches the prompt");
+  check(!second.prompt.includes("%"), "no percent sign from an agent's sentence reaches the command line");
+  check(
+    TRANSPORT.assertPromptSane(second.prompt, [second.cwd]).ok,
+    "the prompt passes the sanity gate that runs before every launch",
+    TRANSPORT.assertPromptSane(second.prompt, [second.cwd]).reason || "",
+  );
+  check(
+    TRANSPORT.assertShellSafe("C:\\p\\paseo.cmd", ["--cwd", second.cwd, "--json", second.prompt]).ok,
+    "and the argument vector carrying it passes the shell guard",
+    TRANSPORT.assertShellSafe("C:\\p\\paseo.cmd", ["--cwd", second.cwd, "--json", second.prompt]).reason || "",
+  );
+  check(out.status === "shipped", "and the chain still shipped", out.status);
+}
+
+// 7. The brake still brakes, and the file grows while the prompt does not.
+{
+  const { out, seen } = await scenario("two questions, then a repeat", [
+    { outcome: "escalated", question: ESCALATION_A },
+    { outcome: "escalated", question: ESCALATION_B },
+    { outcome: "escalated", question: ESCALATION_A.replace("Should the retry budget live in", "Where should the retry budget live —") },
+  ]);
+  const orchestrators = seen.filter((s) => s.kind === "orchestrator");
+  check(orchestrators.length === 3, "two distinct questions reopened twice", `${orchestrators.length} run(s)`);
+  const files = orchestrators.map((o) => path.join(o.cwd, "asked-questions.md"));
+  check(!existsSync(files[0]), "the first run has no list: nothing has been asked yet");
+  const one = existsSync(files[1]) ? readFileSync(files[1], "utf8") : "";
+  const two = existsSync(files[2]) ? readFileSync(files[2], "utf8") : "";
+  check(/retry budget/.test(one) && !/cache be invalidated/.test(one), "the second run's list holds the first question only");
+  check(/retry budget/.test(two) && /cache be invalidated/.test(two), "the third run's list holds both");
+  check(two.length > one.length, "the list on disk grows with the chain", `${one.length} then ${two.length}`);
+
+  // The property that keeps the ceiling reachable, asserted on the real prompts the driver built:
+  // the file grew and the prompt did not.
+  const promptGrowth = orchestrators[2].prompt.length - orchestrators[1].prompt.length;
+  const pathGrowth = files[2].length - files[1].length;
+  check(
+    promptGrowth === pathGrowth,
+    "the prompt grows only by the run directory's own name, never by the questions",
+    `prompt +${promptGrowth}, path +${pathGrowth}`,
+  );
+
+  // And the driver's own refusal — the half of the brake that was never advisory — still fires.
+  check(out.status === "stopped" && /already answered/.test(out.message), "the repeat still stops the chain", out.message);
 }
 
 rmSync(tmp, { recursive: true, force: true });

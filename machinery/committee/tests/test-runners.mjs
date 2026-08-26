@@ -1018,7 +1018,6 @@ section("loop — the escalated question and the repeat brake");
   const stopwords = s.slice(s.indexOf("const QUESTION_STOPWORDS"), s.indexOf("]);", s.indexOf("const QUESTION_STOPWORDS")) + 3);
   const body = [
     stopwords,
-    lift(s, "renderQuestionShellSafe"),
     lift(s, "escalationQuestion"),
     lift(s, "stem"),
     lift(s, "questionWords"),
@@ -1067,38 +1066,45 @@ section("loop — the escalated question and the repeat brake");
 
 // ---------------------------------------------------------------- loop: stage launch length
 
-// The driver's stage prompts are the longest thing this system puts on a command line, and the only
-// ones that grow with the chain: each escalation appends a question — capped by the driver, at the
-// length READ out of it below — to the next orchestrator prompt. Nothing measured them before, and
-// with the old 2000-character ceiling a single escalation was already enough to refuse the next
-// launch as command_line_too_long — a chain dying at its last stage, hours in, over the length of a
-// sentence.
+// The driver's stage prompts are the longest thing this system puts on a command line. One of them
+// used to grow with the chain: each escalation appended a whole capped question to the next
+// orchestrator prompt, and with the old 2000-character ceiling a single escalation was already
+// enough to refuse the next launch as command_line_too_long — a chain dying at its last stage, hours
+// in, over the length of a sentence. Nothing measured them before this section existed.
+//
+// That growth is gone. The brake list travels as a file in the run directory and the prompt names
+// its path, so the launch carries one absolute filename and a count whether the chain has asked one
+// question or fifty. What is measured here therefore changed shape: the orchestrator now HAS a worst
+// case, and it is budgeted rather than only bounded by the ceiling.
 //
 // BOTH non-fast driver stage launches are measured here. The first version of this section budgeted
 // only the orchestrator, and the arbiter — the longer of the two — was never measured at all: it
 // exceeded that budget by 294 characters on the day the budget was written, unnoticed, because
 // nothing looked. Adding 200 characters to arbiterPrompt left all five suites green.
 //
-// Four separate things are asserted and they must not be collapsed:
+// Five separate things are asserted and they must not be collapsed:
 //
-//   * each chain-length launch fits under the transport ceiling — the guard that decides whether the
-//     stage can start at all;
-//   * each stage's base launch fits its OWN budget, a tighter number owned by this test;
-//   * the per-question worst case is read out of the driver, never chosen here;
-//   * an ordinary percent sign in an escalated question still launches the next stage.
+//   * each launch fits under the transport ceiling — the guard that decides whether the stage can
+//     start at all;
+//   * each stage's launch fits its OWN budget, a tighter number owned by this test, with the
+//     orchestrator budgeted twice: once bare and once carrying the brake;
+//   * the question cap is read out of the driver, never chosen here;
+//   * the brake costs the same at one question and at fifty;
+//   * every prompt shape the driver can build survives assertPromptSane, including the shapes where
+//     an absent value would otherwise be interpolated.
 //
 // The budgets are PER STAGE rather than one shared number, and that is a decision, not an accident
 // of measurement. The arbiter prompt is legitimately the longer of the two: it carries the ready
 // marker contract, a field-by-field JSON specification that has to be exact, and the escalation seed
 // sentence on every reopened chain. A single shared budget would have to be set at the arbiter's
 // figure, which would hand the orchestrator roughly 480 characters of room to grow into unnoticed —
-// the exact failure a budget tighter than the ceiling exists to catch. Raising either budget is a
+// the exact failure a budget tighter than the ceiling exists to catch. Raising any of them is a
 // decision too, the same rule as PROMPT_BUDGET above and for the same reason.
 //
 // No slack figure is written into this comment. The previous one said a 1433-character launch had
 // 4567 characters of slack while the fixture it annotated measured 1453, in the branch whose whole
 // thesis is measured-not-assumed. Every number below is printed by the check that measured it.
-section("loop — both stage launches fit the ceiling, and each base prompt fits its own budget");
+section("loop — both stage launches fit the ceiling, and each prompt fits its own budget");
 {
   const s = src("arbiter-loop/loop-run.mjs");
   const orchestratorPrompt = new Function(`${lift(s, "orchestratorPrompt")}; return orchestratorPrompt;`)();
@@ -1147,16 +1153,20 @@ section("loop — both stage launches fit the ceiling, and each base prompt fits
       "--json", prompt,
     ]);
 
-  // The per-question worst case is READ from the driver, never chosen here. The previous fixture
+  // The per-question cap is READ from the driver, never chosen here. The previous fixture
   // hard-coded 400 under a comment asserting that escalationQuestion() slices to 400 — true then,
   // but nothing checked it. Changing that slice to 800 left all 303 runner checks green while the
   // real cost per round doubled and real headroom fell from ten rounds to five.
+  //
+  // What the cap bounds changed with the brake. It used to bound a command line; it now bounds the
+  // file the driver writes and the line it appends to the chain log. It is still read rather than
+  // assumed, because a cap that quietly stops capping is the same defect wherever the text lands.
   const escalationQuestion = new Function(
     "existsSync",
     "readdirSync",
     "readFileSync",
     "path",
-    [lift(s, "renderQuestionShellSafe"), lift(s, "escalationQuestion"), "return escalationQuestion;"].join("\n"),
+    [lift(s, "escalationQuestion"), "return escalationQuestion;"].join("\n"),
   )(existsSync, readdirSync, readFileSync, path);
   const capDir = path.join(os.tmpdir(), "runner-test-question-cap");
   rmSync(capDir, { recursive: true, force: true });
@@ -1169,7 +1179,10 @@ section("loop — both stage launches fit the ceiling, and each base prompt fits
     `and the cap has not grown past the 400 characters this section's headroom is derived from (${QUESTION_MAX})`,
   );
 
-  const askedOf = (n) => Array.from({ length: n }, (_, i) => `q${i}`.padEnd(QUESTION_MAX, "x"));
+  // The brake list travels as a path in the run directory the orchestrator is already launched into,
+  // so the launch carries one absolute filename and a count — never the questions.
+  const ASKED_FILE = `${runDir(PROJECT)}\\asked-questions.md`;
+  const askedFileFor = (project) => `${runDir(project)}\\asked-questions.md`;
   const orchestratorWith = (n, project = PROJECT) =>
     orchestratorLaunch(
       project,
@@ -1178,7 +1191,8 @@ section("loop — both stage launches fit the ceiling, and each base prompt fits
         runNo: 14,
         repo: REPO_PATH,
         verdictFile: `${DOCS}\\Committee\\${project}\\judgement-003\\j003-verdict.md`,
-        askedQuestions: askedOf(n),
+        askedFile: n > 0 ? askedFileFor(project) : null,
+        askedCount: n,
       }),
     );
   const arbiterWith = (seeded, project = PROJECT) =>
@@ -1201,15 +1215,28 @@ section("loop — both stage launches fit the ceiling, and each base prompt fits
   // meaning anything for the stage it was originally written for. So: a budget each, each roughly
   // 100-200 characters above its measured launch — tight enough that any material sentence added to
   // either prompt fails here rather than at a launch hours into a chain.
+  //
+  // The orchestrator has TWO, and that is the same argument applied to itself. Its brake-carrying
+  // launch is now a fixed shape — a path and a count — so for the first time it HAS a worst case
+  // that can be budgeted at all; while the questions were inlined it grew without bound and only the
+  // base could be pinned. Budgeting only the base would now budget the easy path, which is exactly
+  // the objection this section already makes to the unseeded arbiter. Budgeting only the worst case
+  // would hand the base 400-odd characters of unnoticed room. Both, then.
   const ORCHESTRATOR_LAUNCH_BUDGET = 1600;
+  const ORCHESTRATOR_BRAKE_BUDGET = 2000;
   const ARBITER_LAUNCH_BUDGET = 2000;
   const orchestratorBase = orchestratorWith(0);
+  const orchestratorBraked = orchestratorWith(1);
   // Seeded is the arbiter's real worst case: every chain that reopens after an escalation launches
   // its arbiter with the seed sentence, so budgeting the unseeded one would budget the easy path.
   const arbiterBase = arbiterWith(true);
   check(
     orchestratorBase <= ORCHESTRATOR_LAUNCH_BUDGET,
     `base orchestrator launch fits its own budget (${orchestratorBase}/${ORCHESTRATOR_LAUNCH_BUDGET})`,
+  );
+  check(
+    orchestratorBraked <= ORCHESTRATOR_BRAKE_BUDGET,
+    `orchestrator launch carrying the brake fits its own budget (${orchestratorBraked}/${ORCHESTRATOR_BRAKE_BUDGET})`,
   );
   check(
     arbiterBase <= ARBITER_LAUNCH_BUDGET,
@@ -1232,22 +1259,35 @@ section("loop — both stage launches fit the ceiling, and each base prompt fits
     );
   }
 
-  // ...and proof that the assertion above is not vacuous. These same launches were refused by the
-  // ceiling this branch replaced, which is the entire reason the number moved. If a future change
-  // shrinks the prompt enough that one asked question fits in 2000 again, this fails and the
-  // regression case above should be re-derived rather than quietly kept.
-  const OLD_CEILING = 2000;
+  // The property that made the ceiling reachable in the first place is gone, and this is where that
+  // is recorded as a measurement rather than as a claim. Each further asked question used to add a
+  // whole capped question to the launch; it now adds nothing. Two questions and fifty produce the
+  // same prompt but for the digits of the count.
+  const brakeOne = orchestratorWith(1);
+  const brakeMany = orchestratorWith(50);
   check(
-    orchestratorWith(1) > OLD_CEILING,
-    `one asked question did not fit the old ${OLD_CEILING} ceiling (${orchestratorWith(1)})`,
+    brakeMany - brakeOne <= 2,
+    `the brake list costs the same at 1 question and at 50 (${brakeOne} then ${brakeMany})`,
+  );
+  // Stated apart from the path it names, because that path's length belongs to the run directory
+  // rather than to this design — the same sentence costs more under a deeper Documents root, and
+  // that says nothing about the brake.
+  const brakeProse = brakeOne - orchestratorBase - ASKED_FILE.length;
+  check(
+    brakeProse < QUESTION_MAX,
+    `and the brake's own words cost less than one capped question (${brakeProse} vs ${QUESTION_MAX})`,
   );
 
-  // The SECOND command_line_too_long failure that was waiting on main, which the branch that raised
-  // the ceiling never diagnosed: main had two, not one. This one involves no escalated question at
-  // all. Every chain that reopens after an escalation launches its next arbiter with a seed
-  // sentence naming the escalation file, and that alone crossed the old ceiling at a project name
-  // no longer than a descriptive one. The crossing point is SEARCHED FOR rather than chosen, so
-  // this records a measurement instead of a fixture flattering itself.
+  // Non-vacuity for the raised ceiling now rests HERE rather than on the orchestrator. That is a
+  // real change and it is stated plainly: the orchestrator's overflow was cured at its source — the
+  // questions are not on the command line at all — so a fixture claiming "one asked question did not
+  // fit 2000" would no longer be measuring anything the driver does. This second overflow is
+  // untouched by that fix and still real. It involves no escalated question: every chain that
+  // reopens after an escalation launches its next arbiter with a seed sentence naming the escalation
+  // file, and that alone crossed the old ceiling at a project name no longer than a descriptive one.
+  // The crossing point is SEARCHED FOR rather than chosen, so this records a measurement instead of
+  // a fixture flattering itself.
+  const OLD_CEILING = 2000;
   const seededCrossover = (() => {
     for (let n = 1; n <= 200; n++) if (arbiterWith(true, "p".repeat(n)) > OLD_CEILING) return n;
     return null;
@@ -1265,90 +1305,68 @@ section("loop — both stage launches fit the ceiling, and each base prompt fits
     );
   }
 
-  // The growth rate is the thing that makes the ceiling reachable, so pin it — against the cap read
-  // from the driver, not against a number repeated here.
-  const perQuestion = orchestratorWith(3) - orchestratorWith(2);
-  check(
-    perQuestion >= QUESTION_MAX && perQuestion <= QUESTION_MAX + 20,
-    `each further asked question costs about one capped question (${perQuestion}, cap ${QUESTION_MAX})`,
-  );
-
-  // The headroom the new ceiling actually buys, stated as a test so it cannot silently evaporate.
-  const rounds = (() => {
-    let n = 0;
-    while (orchestratorWith(n + 1) <= TRANSPORT.MAX_COMMAND_LINE && n < 50) n++;
-    return n;
-  })();
-  check(rounds >= 8, `the ceiling admits at least 8 escalation rounds (admits ${rounds})`);
-
-  // A percent sign in ordinary prose. The headline claim above — a chain that escalates several
-  // times can still launch — was established only for percent-free text, because the fixture feeds
-  // padded "q0"s that can never contain one. assertShellSafe refuses ANY '%' in ANY argument on
-  // Windows, before the length check and without naming which argument carried it, so one percent
-  // sign in an agent-written question refused the whole stage launch. On main that branch of
-  // orchestratorPrompt was unreachable on Windows — a single question already measured over 2000,
-  // so the launch was refused for length first — and raising the ceiling made it live.
+  // A question written the way agents write. The headline claim above was established only for
+  // percent-free, prose-free text, because the fixture feeds a count and a path that can never
+  // contain one. Both guards standing in front of a stage launch were written for machine-generated
+  // strings, and ordinary prose trips both:
   //
-  // The driver now renders the percent instead of refusing the launch or dropping the question, so
-  // the real question is driven through the real guard here.
-  writeFileSync(
-    path.join(capDir, "escalation-002.md"),
-    "# Escalation\n\n## Question\n\nThe cache hit rate sits near 40% after the change; " +
-      "should we keep the LRU or move to ARC?\n",
-  );
-  const percentQuestion = escalationQuestion(capDir);
-  check(!percentQuestion.includes("%"), "an escalated question carries no percent sign onto the command line", percentQuestion);
-  check(/40 percent after the change/.test(percentQuestion), "  and the quantity it stated survives in words");
-  check(
-    /cache hit rate/.test(percentQuestion) && /move to ARC\?$/.test(percentQuestion),
-    "  and the rest of the sentence is untouched",
-    percentQuestion,
-  );
+  //   * assertShellSafe refuses ANY '%' in ANY argument on win32, before the length check;
+  //   * assertPromptSane refuses /\bNaN\b|\bundefined\b|\[object Object\]/ anywhere in the prompt —
+  //     not win32-only — under `prompt_interpolation_broken`, a reason that names a driver
+  //     interpolation bug that does not exist.
+  //
+  // So the question below carries every shape that was fatal, is driven through the REAL driver
+  // function that reads it, and the prompt built for the next stage is driven through the REAL
+  // guards. The assertion is that the question is untouched and the launch is unaffected, which is
+  // only true because the two never meet.
+  const HOSTILE =
+    "The cache hit rate sits near 40% after the change and `i % 2` still picks the shard; " +
+    "should %TEMP% be honoured when the finder returns undefined for a missing brief, " +
+    "or is NaN the better sentinel there?";
+  writeFileSync(path.join(capDir, "escalation-002.md"), `# Escalation\n\n## Question\n\n${HOSTILE}\n`);
+  const hostileQuestion = escalationQuestion(capDir);
+  eq(hostileQuestion, HOSTILE, "the driver hands the escalated question on byte for byte");
 
-  // Not one sentence. A rendering that only handled "<digit>%" would pass the case above and still
-  // put a percent on the command line for every shape below, which is the same class of anecdotal
-  // fixture as the padded "q0"s that hid this in the first place.
-  for (const raw of [
-    "Throughput improved by 40%.",
-    "Is 50%-60% acceptable, or (at 99%) too tight?",
-    "Should %TEMP% be honoured when the role runner resolves a brief path?",
-    "%",
-  ]) {
-    writeFileSync(path.join(capDir, "escalation-003.md"), `# Escalation\n\n## Question\n\n${raw}\n`);
-    const rendered = escalationQuestion(capDir);
-    check(!rendered.includes("%"), `  no percent survives ${JSON.stringify(raw)}`, rendered);
-  }
-
-  const percentPrompt = orchestratorPrompt({
+  const braked = orchestratorPrompt({
     dir: runDir(PROJECT),
     runNo: 14,
     repo: REPO_PATH,
     verdictFile: `${DOCS}\\Committee\\${PROJECT}\\judgement-003\\j003-verdict.md`,
-    askedQuestions: [percentQuestion],
+    askedFile: ASKED_FILE,
+    askedCount: 1,
   });
-  const percentArgs = [
+  check(braked.includes(ASKED_FILE), "the braked prompt names the list's absolute path");
+  check(!braked.includes("cache hit rate"), "and carries none of the question it stands for");
+  const brakedArgs = [
     "run", "--provider", "claude", "--model", "claude-opus-5",
     "--thinking", "high", "--mode", "bypassPermissions",
     "-d", "--cwd", runDir(PROJECT), "--title", "Loop Orchestrator R014",
     "--label", `chain=${PROJECT}`, "--label", "stage=orchestrator", "--label", "run=r014",
-    "--json", percentPrompt,
+    "--json", braked,
   ];
-  eq(
-    TRANSPORT.assertShellSafe(CLI, percentArgs).ok,
-    true,
-    "a stage launch carrying that question passes the real transport guard",
-  );
-  if (process.platform === "win32") {
-    // Non-vacuity, and only meaningful where the percent rule applies: the same launch built from
-    // the raw sentence is refused, and refused for the whole vector rather than for the question.
-    const rawArgs = percentArgs.slice();
-    rawArgs[rawArgs.length - 1] = percentPrompt.replace("40 percent", "40%");
-    eq(
-      TRANSPORT.assertShellSafe(CLI, rawArgs).reason,
-      "argument_contains_percent",
-      "  and the unrendered sentence would still be refused, which is what makes that a real check",
-    );
+  eq(TRANSPORT.assertShellSafe(CLI, brakedArgs).ok, true, "a braked stage launch passes the real transport shell guard");
+
+  // Guard (b) applies to the WHOLE prompt, so every shape the driver can build is driven through it
+  // — including the two that interpolate an absent value. `askedFile: null` with a count of 0 must
+  // not leave a literal "null" or "undefined" anywhere, and the same for a seedless arbiter.
+  const sane = [
+    ["orchestrator, no brake", orchestratorPrompt({ dir: runDir(PROJECT), runNo: 14, repo: REPO_PATH, verdictFile: `${DOCS}\\v.md`, askedFile: null, askedCount: 0 }), runDir(PROJECT)],
+    ["orchestrator, brake", braked, runDir(PROJECT)],
+    ["orchestrator, brake with a large count", orchestratorPrompt({ dir: runDir(PROJECT), runNo: 14, repo: REPO_PATH, verdictFile: `${DOCS}\\v.md`, askedFile: ASKED_FILE, askedCount: 50 }), runDir(PROJECT)],
+    ["arbiter, unseeded", arbiterPrompt({ dir: judgementDir(PROJECT), n: 3, problemFile: PROBLEM, repo: REPO_PATH, seed: null }), judgementDir(PROJECT)],
+    ["arbiter, seeded", arbiterPrompt({ dir: judgementDir(PROJECT), n: 3, problemFile: PROBLEM, repo: REPO_PATH, seed: `${runDir(PROJECT)}\\escalation-001.md` }), judgementDir(PROJECT)],
+  ];
+  for (const [label, prompt, cwd] of sane) {
+    const verdict = TRANSPORT.assertPromptSane(prompt, [cwd]);
+    check(verdict.ok, `${label}: survives the prompt sanity gate`, verdict.reason || "");
+    check(!/\bnull\b/.test(prompt), `${label}: interpolates no absent value`);
   }
+
+  // The brake sentence must be absent, not merely empty, when nothing has been asked: an
+  // orchestrator told to read a file the driver never wrote would go looking for it.
+  const unbraked = sane[0][1];
+  check(!unbraked.includes("asked-questions.md"), "a first run is never sent after a list that does not exist");
+
   rmSync(capDir, { recursive: true, force: true });
 }
 

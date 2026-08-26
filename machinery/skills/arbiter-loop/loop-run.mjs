@@ -775,7 +775,10 @@ function parseLeftovers(outcome) {
   return { ok: true, count: parsed.tasks.length };
 }
 
-function orchestratorPrompt({ dir, runNo, repo, verdictFile, askedQuestions }) {
+// `askedFile` is named for the file the prompt actually interpolates, and `askedCount` is a number
+// rather than the list itself, so there is no parameter here that can carry agent-authored text onto
+// a command line by accident.
+function orchestratorPrompt({ dir, runNo, repo, verdictFile, askedFile = null, askedCount = 0 }) {
   const parts = [
     "Use the orchestration skill and follow it exactly. You are the Orchestrator.",
     `Run directory: ${dir}. Run number: ${runNo}. Repository: ${repo}.`,
@@ -788,45 +791,44 @@ function orchestratorPrompt({ dir, runNo, repo, verdictFile, askedQuestions }) {
     "a bare lowercase line, no heading, no bold, no backticks — where <value> is one of shipped,",
     "escalated, failed-procedural, stopped. Write any prettier restatement below it, not instead of it.",
   ];
-  if (askedQuestions.length > 0) {
-    // The chain brake, delivered as data. The orchestrator enforces it; the driver only supplies
-    // the list and refuses to open a judgement for a repeat.
+  if (askedFile && askedCount > 0) {
+    // The chain brake, delivered as a path rather than as text — the same shape rolePrompt already
+    // uses for a brief, and for the same reason.
+    //
+    // The questions used to be interpolated here at full length, and every one of them is
+    // AGENT-AUTHORED FREE TEXT: the only such text this system has ever put on a command line. Two
+    // guards written for machine-generated strings stand in front of the launch, and ordinary prose
+    // trips both. assertShellSafe refuses ANY '%' in ANY argument on win32 — before the length check
+    // and naming the whole vector rather than the argument that carried it — so "the cache hit rate
+    // sits near 40%" refused the entire stage. assertPromptSane, which is not win32-only, refuses
+    // /\bNaN\b|\bundefined\b|\[object Object\]/ anywhere in the prompt under the reason
+    // `prompt_interpolation_broken` — so a question about a finder that returns `undefined` refused
+    // the stage AND named a driver interpolation bug that does not exist, destroying the diagnosis
+    // that guard exists to buy. Both were latent while the ceiling was 2000, because a single
+    // question already measured over it and the length check refused first.
+    //
+    // Sanitizing was tried and is not the answer. Rendering '%' as the word "percent" turns `i % 2`
+    // into "i percent 2", `%TEMP%` into "percent TEMP percent" and `50%%` into "50 percent percent",
+    // in a codebase whose subject IS cmd.exe percent expansion — so the escalation questions most
+    // likely to matter are exactly the ones it corrupts, and a brake list whose words were altered
+    // is worse than no list: the orchestrator compares its next question against text nobody wrote.
+    //
+    // A path costs the same whether the list holds one question or fifty, and the questions reach
+    // the file byte for byte.
     parts.push(
-      "These questions have already been sent to the committee in this chain and must NOT be escalated again:",
-      askedQuestions.map((q, i) => `(${i + 1}) ${q}`).join(" "),
-      "If you reach one of them again, decide it yourself, record it in decisions.md as a repeat, and continue.",
+      `Before escalating anything, read ${askedFile}: the ${askedCount} question(s) this chain has already sent to the committee, in full.`,
+      "Do not escalate any of them again: decide it yourself, record the repeat in decisions.md, and continue.",
+      "That is enforced from the escalation file you write, not from this sentence — a repeat stops the chain.",
     );
   }
   parts.push("Do not ask the user anything: nobody is watching. Decide, record the decision, and continue.");
   return parts.join(" ");
 }
 
-// The escalated question is the one thing on a stage command line that nobody here wrote: it is
-// agent-authored free text, lifted out of escalation-*.md and interpolated into the next
-// orchestrator prompt. One ordinary character in it is fatal. assertShellSafe refuses ANY '%' in ANY
-// argument on Windows — before the length check, and naming the whole vector rather than the
-// argument that carried it — because cmd.exe expands `%VAR%` and quoting does not stop it. So a
-// question reading "the cache hit rate sits near 40% after the change" refused the entire stage
-// launch, and the chain died on a percent sign in a sentence.
-//
-// This was unreachable while the ceiling was 2000: a single question already measured over 2000, so
-// the launch was refused for length first and the percent never got a turn. Raising the ceiling made
-// the branch live, which is a cost the raise brought with it rather than one it found.
-//
-// Rendered, not refused and not dropped. Refusing throws away the whole stage over one character.
-// Dropping throws away the question, which is the entire reason the next stage exists. "40 percent"
-// says exactly what "40%" said, and the escalation file itself is never rewritten — it is preserved
-// and seeded forward, so the agent's own words survive verbatim where they were written. The
-// rendering runs before the length cap, so the cap still bounds what reaches the command line.
-function renderQuestionShellSafe(text) {
-  const s = String(text);
-  return s.replace(/%/g, (_match, at) => {
-    const before = at > 0 ? s[at - 1] : " ";
-    const after = at + 1 < s.length ? s[at + 1] : " ";
-    return `${/\s/.test(before) ? "" : " "}percent${/[\s.,;:!?)\]]/.test(after) ? "" : " "}`;
-  });
-}
-
+// The escalated question is agent-authored free text, lifted out of escalation-*.md. It reaches the
+// next orchestrator through a file (see orchestratorPrompt) and never through an argument vector, so
+// nothing here rewrites it: the words the agent wrote are the words the next agent reads, and the
+// words `alreadyAsked` compares. The cap below bounds the file and the chain log, not a command line.
 function escalationQuestion(dir) {
   const files = existsSync(dir)
     ? readdirSync(dir).filter((f) => /^escalation-\d+\.md$/.test(f)).sort()
@@ -837,7 +839,7 @@ function escalationQuestion(dir) {
   const m = /##\s*Question\s*\n+([\s\S]*?)(\n##|\n*$)/i.exec(text);
   const raw = m ? m[1] : text;
   const joined = raw.split("\n").map((l) => l.trim()).filter(Boolean).join(" ");
-  return renderQuestionShellSafe(joined).slice(0, 400) || null;
+  return joined.slice(0, 400) || null;
 }
 
 // Two questions are the same when they ask about the same thing, which no string comparison settles
@@ -1166,12 +1168,31 @@ export async function runChain(o, { runStage = runDriver } = {}) {
     // ---- orchestration
     const { dir: rdir, n: rn } = nextNumberedDir(runRoot, "run");
     log(chainLog, `run ${rn} opened at ${rdir}`);
+    // The brake list is written to disk before the stage launches, by the driver rather than by the
+    // agent — the same discipline as every other decision here: trust files, not what an agent
+    // reports about itself. Each run gets its own copy, so a human reading run-NNN afterwards sees
+    // exactly what that orchestrator was told, and no run has to reach into an earlier run's
+    // directory to find out.
+    let askedFile = null;
+    if (asked.length > 0) {
+      askedFile = path.join(rdir, "asked-questions.md");
+      writeFileSync(
+        askedFile,
+        "# Questions already sent to the committee in this chain\n\n" +
+          "Do not escalate any of these again. If you reach one, decide it yourself and record it in\n" +
+          "decisions.md as a repeat. Escalating one anyway stops the chain.\n\n" +
+          asked.map((q, i) => `${i + 1}. ${q}`).join("\n\n") +
+          "\n",
+      );
+      log(chainLog, `run ${rn} carries the ${asked.length}-question brake list at ${askedFile}`);
+    }
     const rprompt = orchestratorPrompt({
       dir: rdir,
       runNo: rn,
       repo: o.repo,
       verdictFile: terminal.path,
-      askedQuestions: asked,
+      askedFile,
+      askedCount: asked.length,
     });
     const rres = await runStage({
       kind: "orchestrator",

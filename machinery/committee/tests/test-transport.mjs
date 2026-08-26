@@ -595,26 +595,43 @@ section("assertShellSafe");
       "command_line_too_long",
       "an over-long line is rejected",
     );
-    // The ceiling is measured on the *quoted* form; a backslash-heavy path grows under quoting.
+    // The ceiling is measured on the *quoted* form, and quoting can add more than its two quotes:
+    // winQuote doubles a trailing backslash run so the closing quote is not escaped by it. That is
+    // the real inflation, and a directory path — `--cwd C:\...\run-014\` — is where it shows up.
+    // Both shapes are asserted, because comparing them is what proves escaping happened; measuring
+    // one path alone would pass against a winQuote that had stopped escaping entirely.
     const HEAVY = "C:\\a\\b\\c\\d\\e\\f\\g\\h\\i\\j\\k\\l\\m\\n\\o\\p\\q\\r\\s\\t";
-    const quotedWidth = T.winQuote(HEAVY).length + 1; // + the joining space
-    check(quotedWidth > HEAVY.length, `quoting inflates a backslash path (${HEAVY.length} → ${T.winQuote(HEAVY).length})`);
-    const many = Array.from({ length: Math.ceil(OVER / quotedWidth) }, () => HEAVY);
+    const HEAVY_DIR = `${HEAVY}\\`;
+    eq(T.winQuote(HEAVY).length - HEAVY.length, 2, "an ordinary path grows by exactly its two quotes");
+    eq(
+      T.winQuote(HEAVY_DIR).length - HEAVY_DIR.length,
+      3,
+      "a trailing backslash is doubled, so the same path costs one more",
+    );
+    const quotedWidth = T.winQuote(HEAVY_DIR).length + 1; // + the joining space
+    const many = Array.from({ length: Math.ceil(OVER / quotedWidth) }, () => HEAVY_DIR);
     eq(T.assertShellSafe(cli, many).reason, "command_line_too_long", "many quoted paths trip the ceiling");
 
     // The refusals above pass for a ceiling of any size, including one accidentally set to zero.
     // This is the case that pins the ceiling from below: a vector just under it must be accepted,
     // so the constant has to be a real budget rather than merely a small number.
     const fixed = T.winQuote(cli).length + 1 + T.winQuote("run").length + 1;
-    const justUnder = "x".repeat(T.MAX_COMMAND_LINE - fixed - 2);
-    const underLine = [T.winQuote(cli), T.winQuote("run"), T.winQuote(justUnder)].join(" ");
-    eq(underLine.length, T.MAX_COMMAND_LINE, "fixture sits exactly on the ceiling");
-    eq(T.assertShellSafe(cli, ["run", justUnder]).ok, true, "a vector exactly on the ceiling is accepted");
-    eq(
-      T.assertShellSafe(cli, ["run", `${justUnder}x`]).reason,
-      "command_line_too_long",
-      "one character over the ceiling is refused",
-    );
+    const room = T.MAX_COMMAND_LINE - fixed - 2; // - 2 for the payload's own quotes
+    // Checked rather than assumed: a ceiling too small to hold even `paseo.cmd run <one argument>`
+    // must report that as a named failure, not throw out of String.repeat and abandon the rest of
+    // the suite.
+    check(room > 0, `the ceiling has room for a minimal vector (${T.MAX_COMMAND_LINE} vs ${fixed + 2} of overhead)`);
+    if (room > 0) {
+      const justUnder = "x".repeat(room);
+      const underLine = [T.winQuote(cli), T.winQuote("run"), T.winQuote(justUnder)].join(" ");
+      eq(underLine.length, T.MAX_COMMAND_LINE, "fixture sits exactly on the ceiling");
+      eq(T.assertShellSafe(cli, ["run", justUnder]).ok, true, "a vector exactly on the ceiling is accepted");
+      eq(
+        T.assertShellSafe(cli, ["run", `${justUnder}x`]).reason,
+        "command_line_too_long",
+        "one character over the ceiling is refused",
+      );
+    }
   } else {
     eq(pct.ok, true, "a percent is allowed off Windows, where it is not a metacharacter");
   }

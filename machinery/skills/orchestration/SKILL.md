@@ -457,12 +457,21 @@ than the review it is checking, and the runner enforces that rather than the orc
 Each role in `~/.committee/roles.json` may set `fast` to a boolean; absent means off. The reviewer
 also has `independentFast`, which is read separately for the provider-swapped cross-review and never
 inherits `reviewer.fast`. A present non-boolean in `fast` or `independentFast` is refused before
-reservation or launch as `roles_config_invalid`. Fast mode is created through the bridge only when
-the resolved value is exactly `true`; the ordinary `paseo run` path is unchanged otherwise. Named
-fast refusals include `fast_mode_unsupported`, `fast_mode_unsupported_provider`,
-`fast_mode_unsupported_model`, `fast_mode_capability_unanswerable`, `fast_bridge_*`,
-`fast_creation_rejected`, `fast_workspace_incompatible`, and runtime refusal names such as
-`paseo_cli_missing` and `paseo_runtime_*`.
+reservation or launch as `roles_config_invalid`.
+
+Every role — fast or not — launches through the payload-file bridge: the role prompt travels in a
+payload file and never crosses a shell or a command line, and `fast` rides the payload as a feature
+flag on the create request rather than choosing a launch path. The old launch refusals
+`argument_contains_newline`, `argument_contains_percent`, and `command_line_too_long` no longer
+occur for launches; they still guard the CLI vectors that remain (inspect, workspace ls/archive). A
+bridge failure is a named failure with no silent fallback to the CLI, so any role can refuse with
+`fast_bridge_*`, `fast_creation_rejected`, `fast_workspace_*`, `fast_payload_invalid`,
+`paseo_cli_missing`, or `paseo_runtime_*` — the `fast_` prefix on those reasons is a
+wire-compatibility artifact, not a sign the role was configured fast. A role with `fast: true` can
+additionally refuse with `fast_mode_unsupported`, `fast_mode_unsupported_provider`,
+`fast_mode_unsupported_model`, or `fast_mode_capability_unanswerable`; the capability probe runs
+only for fast roles. The bridge returns the workspace identity in its result, so implementer
+worktree launches record `.workspace.json` without parsing any CLI preamble.
 
 ## Rules carried over from the committee
 

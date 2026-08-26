@@ -399,8 +399,16 @@ foundation, and the rules below are the residue of live failures — they are no
 - **Working directory, reviews, diff, and cleanliness are the boundary.** Agents run in the
   configured working directory, and those structural checks constrain what reaches the repository;
   there is no allow-list or approver granting individual tool requests.
-- **Quote every argument.** `shell: true` concatenates without escaping; a bare judgement id once
-  arrived as an entire member prompt. Consequently prompts stay single-line.
+- **Launches never cross a command line.** Every launch — fast or not — rides the payload-file
+  bridge: the prompt travels in a mode-0600 payload file, the bridge child is spawned shell:false
+  through Paseo's own runtime, and the daemon creates the agent in-process. The CLI launch path was
+  retired as the root cause of a family of failures: `shell: true` concatenation once delivered a
+  bare judgement id as an entire member prompt, a real dispatch was refused at 2056 characters, and
+  a '%' in ordinary prose refused a whole stage. The remaining CLI vectors (inspect, archive,
+  workspace ls, label probes) are machine-generated, still cross cmd.exe, and stay quoted and
+  guarded — which is why a '%' or newline in a directory or project name is still refused at entry.
+  Prompts stay single-line by construction as a style invariant (greppable logs, byte-comparable
+  seats); the launch-time newline refusal that used to enforce it is retired with the CLI path.
 - **Never relaunch a worker whose output is already sealed.** A relaunch that skipped this check
   destroyed finished evidence.
 - **Restart is one action followed by a fresh look, never a timer.**
@@ -417,7 +425,7 @@ foundation, and the rules below are the residue of live failures — they are no
 | Evidence manifest | **proven** — the gate fired correctly on a real mid-judgement change and stopped j001 |
 | Cross-critique (R2) | **proven** — one member moved and named what moved it |
 | Committee failure paths | **proven** — relaunch refusal, disclosure refusal, procedural error file |
-| Argument-vector guard | **implemented and shared** — one transport both layers import, after the committee runner grew a guard the role runner silently lacked |
+| Argument-vector guard | **retired for launches, kept for CLI operations** — every launch rides the payload-file bridge; the shared guard still fronts inspect/archive/ls vectors, and the tests forbid it from ever standing in front of a launch again |
 | R3 | not run |
 | Orchestration roles | **proven** — run 001: finder → implementer → reviewer → cross-review → merge |
 | Cross-verification | **proven** — two reviews, different providers, each ran the tests itself |

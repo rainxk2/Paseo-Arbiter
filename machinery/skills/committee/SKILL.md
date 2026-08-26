@@ -137,11 +137,18 @@ bound expired; inspect `--submissions` and `--liveness` before deciding whether 
 `blocked_on_permission` means a permission request persisted through the short grace period; no
 approver will clear it, so fix the configured mode or stop and re-dispatch the seat deliberately.
 
-A fast seat can additionally refuse with `fast_mode_unsupported`,
-`fast_mode_unsupported_provider`, `fast_mode_unsupported_model`,
-`fast_mode_capability_unanswerable`, `fast_bridge_*`, `fast_creation_rejected`,
-`fast_workspace_incompatible`, or another named runtime refusal. Fast is never included as a
-configuration field in spawn results, and successful results still carry no provider or model.
+Every seat — fast or not — launches through the payload-file bridge: the member prompt travels in
+a mode-0600 payload file and never crosses a shell or a command line, so the old launch refusals
+`argument_contains_newline`, `argument_contains_percent`, and `command_line_too_long` no longer
+occur for launches (they still guard the CLI vectors that remain: inspect, archive, ls). A bridge
+failure is a named failure with no silent fallback to the CLI. Any seat can therefore refuse with
+`fast_bridge_*`, `fast_creation_rejected`, `fast_workspace_*`, `fast_payload_invalid`,
+`paseo_cli_missing`, or `paseo_runtime_*` — the `fast_` prefix on those reasons is a
+wire-compatibility artifact, not a sign the seat was configured fast. A seat with `fast: true`
+can additionally refuse with `fast_mode_unsupported`, `fast_mode_unsupported_provider`,
+`fast_mode_unsupported_model`, or `fast_mode_capability_unanswerable`; the capability probe runs
+only for fast seats. Fast is never included as a configuration field in spawn results, and
+successful results still carry no provider or model.
 
 `alreadyRunning` is a duplicate-launch refusal. Its `detail` says what blocked the launch:
 `running` means stop that named member with `--stop-round`; `permission` means stop it and repair

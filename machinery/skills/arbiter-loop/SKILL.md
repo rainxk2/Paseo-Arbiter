@@ -285,17 +285,22 @@ fallback shape supplies `fast: false`; a present non-boolean is rejected after t
 - **`paseo run` permission is a named failure.** If an agent reaches `permission` anyway, the
   transport gives it a short grace window and then records `blocked_on_permission`; the driver does
   not wait indefinitely for an approver or fence the state as healthy.
-- **Fast mode is a named, creation-time refusal.** A slot with `fast === true` uses the fast bridge
-  and requires the exact provider/model capability. It may return `fast_mode_unsupported`,
-  `fast_mode_unsupported_provider`, `fast_mode_unsupported_model`,
-  `fast_mode_capability_unanswerable`, `fast_bridge_*`, `fast_creation_rejected`,
-  `fast_workspace_incompatible`, `paseo_cli_missing`, or `paseo_runtime_*`; it never silently
-  downgrades to an ordinary launch. A false or absent flag stays on the ordinary path.
-- **Every ordinary-launch argument is guarded** by the shared transport before any spawn: no
-  newlines, no `%` on Windows, nothing over the command-line budget. On the fast path,
-  `assertPromptSane` still runs unconditionally; only the shell guard is skipped, because the prompt
-  is handed to the bridge in a payload file, so prompt text crosses neither a shell nor the command
-  line.
+- **Every launch rides the payload-file bridge.** Fast or not, a stage's prompt travels in a
+  mode-0600 payload file, the bridge child is spawned shell:false through Paseo's own runtime, and
+  the daemon creates the agent in-process; `fast` is a feature flag inside the payload, never a
+  routing decision. Prompt text crosses neither a shell nor a command line, so
+  `argument_contains_newline`, `argument_contains_percent`, and `command_line_too_long` no longer
+  occur for launches. A bridge failure is a named, creation-time refusal — `fast_bridge_*`,
+  `fast_creation_rejected`, `fast_workspace_*`, `fast_payload_invalid`, `paseo_cli_missing`,
+  `paseo_runtime_*` — and it never silently falls back to a CLI launch (the `fast_` prefix on
+  those reasons is wire compatibility, not a sign the slot was configured fast). A slot with
+  `fast === true` additionally requires the exact provider/model capability and may return
+  `fast_mode_unsupported`, `fast_mode_unsupported_provider`, `fast_mode_unsupported_model`, or
+  `fast_mode_capability_unanswerable`; the capability probe never runs for a fast-off slot.
+- **`assertPromptSane` still runs on every stage prompt** before the bridge — it guards the
+  prompts this driver builds against interpolation bugs. The command-line guard survives only on
+  the CLI vectors that still cross cmd.exe (inspect, archive, the label-ANDed `ls -g` probes),
+  which is also why directory and project names are still checked for `%` and newlines at entry.
 - **Nested runners never share a label set.** The driver's agents carry `chain`/`stage`; committee
   members carry `judgement`/`seat`/`round`; orchestration roles carry `run`/`role`/`task`. An outer
   runner's label sweep must never find an inner runner's agent, or it will refuse its own launch as a

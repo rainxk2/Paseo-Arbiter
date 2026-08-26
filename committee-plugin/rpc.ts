@@ -71,6 +71,24 @@ export const readProviderOptions = defineRpc({
   }),
 });
 
+export const FAST_CAPABILITY_STATUSES = ["supported", "unsupported", "unknown"] as const;
+export type FastCapabilityStatus = (typeof FAST_CAPABILITY_STATUSES)[number];
+
+const ProviderModelPairSchema = z.object({ provider: z.string(), model: z.string() });
+const FastCapabilitySchema = z.object({
+  provider: z.string(),
+  model: z.string(),
+  status: z.enum(FAST_CAPABILITY_STATUSES),
+  reason: z.string(),
+});
+
+/** Probes the exact provider/model pairs that the settings cards currently show. */
+export const readProviderCapabilities = defineRpc({
+  name: "committee.providers.capabilities",
+  input: z.object({ pairs: z.array(ProviderModelPairSchema) }),
+  output: z.object({ capabilities: z.array(FastCapabilitySchema) }),
+});
+
 export const SLOT_KEYS = [
   "c1",
   "c2",
@@ -93,6 +111,7 @@ const SlotSchema = z.object({
   model: z.string(),
   thinking: z.string(),
   mode: z.string(),
+  fast: z.boolean(),
 });
 
 /** Every configurable agent, grouped by what it does rather than by which file holds it. */
@@ -110,6 +129,7 @@ export const writeSettings = defineRpc({
     model: z.string(),
     thinking: z.string(),
     mode: z.string(),
+    fast: z.boolean(),
   }),
   output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
 });

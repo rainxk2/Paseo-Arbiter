@@ -13,6 +13,7 @@ import {
   listChainsImpl,
   listDirectoriesImpl,
   readArtifactImpl,
+  readProviderCapabilitiesImpl,
   readConfigsImpl,
   readProviderOptionsImpl,
   readSettingsImpl,
@@ -27,6 +28,7 @@ import {
   listChains,
   listDirectories,
   readArtifact,
+  readProviderCapabilities,
   readConfigs,
   readProviderOptions,
   readSettings,
@@ -43,6 +45,7 @@ export default function contribute(plugin: PluginContext) {
   // The provider catalogue comes from the daemon this plugin is installed on, so the handler needs
   // its `paseo` handle rather than a list compiled here.
   plugin.handle(readProviderOptions, (_input, { paseo }) => readProviderOptionsImpl(paseo));
+  plugin.handle(readProviderCapabilities, (input, { paseo }) => readProviderCapabilitiesImpl(paseo, input));
   plugin.handle(listChains, () => listChainsImpl());
   plugin.handle(deleteChain, ({ dir }) => deleteChainImpl(dir));
   plugin.handle(readArtifact, ({ path }) => readArtifactImpl(path));

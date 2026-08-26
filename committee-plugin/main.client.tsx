@@ -9,6 +9,7 @@ import {
   listChains,
   listDirectories,
   readArtifact,
+  readProviderCapabilities,
   readProviderOptions,
   readSettings,
   startLoop,
@@ -146,20 +147,22 @@ function Button({
   styles,
   ghost,
   busy,
+  disabled,
 }: {
   label: string;
   onPress: () => void;
   styles: Styles;
   ghost?: boolean;
   busy?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
-      disabled={busy}
-      style={[ghost ? styles.ghost : styles.button, busy ? { opacity: 0.5 } : null]}
+      disabled={busy || disabled}
+      style={[ghost ? styles.ghost : styles.button, busy || disabled ? { opacity: 0.5 } : null]}
     >
       <Text style={ghost ? styles.ghostText : styles.buttonText}>{busy ? "…" : label}</Text>
     </Pressable>
@@ -500,7 +503,7 @@ function StatusPill({ label, tone }: { label: string; tone: keyof typeof TONE })
   );
 }
 
-type Draft = { provider: string; model: string; thinking: string; mode: string };
+type Draft = { provider: string; model: string; thinking: string; mode: string; fast: boolean };
 type ProviderInfo = {
   id: string;
   label: string;
@@ -510,6 +513,50 @@ type ProviderInfo = {
   modes: Option[];
   models: (Option & { thinking: Option[]; defaultThinkingId: string | null })[];
 };
+
+type FastCapability = {
+  provider: string;
+  model: string;
+  status: "supported" | "unsupported" | "unknown";
+  reason: string;
+};
+
+type FastControlState = {
+  disabled: boolean;
+  danger: boolean;
+  repair: boolean;
+  message: string | null;
+  saveDisabled: boolean;
+};
+
+const FAST_UNSUPPORTED_WARNING =
+  "Fast is on in this file, but the selected model does not offer it. The runner will refuse to launch this slot. Press Turn Fast off and Save, or choose a model that offers Fast.";
+
+/** Purely derives the six Fast control states from the saved/draft value and capability result. */
+export function fastControlState(fast: boolean, capability?: FastCapability | null): FastControlState {
+  const status = capability?.status ?? "unknown";
+  if (status === "supported") {
+    return { disabled: false, danger: false, repair: false, message: null, saveDisabled: false };
+  }
+  if (status === "unsupported") {
+    return {
+      disabled: true,
+      danger: fast,
+      repair: fast,
+      message: fast ? FAST_UNSUPPORTED_WARNING : "This model does not offer Fast.",
+      saveDisabled: fast,
+    };
+  }
+  return {
+    disabled: true,
+    danger: false,
+    repair: fast,
+    message: fast
+      ? "Fast is on in this file. Availability could not be checked, so it was left as saved."
+      : "Fast availability could not be checked, so it stays off.",
+    saveDisabled: false,
+  };
+}
 
 function SlotCard({
   slot,
@@ -525,18 +572,37 @@ function SlotCard({
   onSaved: () => void;
 }) {
   const write = useRpc(writeSettings);
+  const readCapability = useRpc(readProviderCapabilities);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const cur: Draft = draft ?? slot;
 
   const provider = providers.find((p) => p.id === cur.provider);
   const model = provider?.models.find((m) => m.id === cur.model);
+  const capabilityQuery = useQuery({
+    queryKey: ["provider-capability", cur.provider, cur.model],
+    queryFn: async () => {
+      const result = await readCapability({ pairs: [{ provider: cur.provider, model: cur.model }] });
+      return (
+        result.capabilities[0] ?? {
+          provider: cur.provider,
+          model: cur.model,
+          status: "unknown" as const,
+          reason: "Fast availability could not be checked.",
+        }
+      );
+    },
+    enabled: Boolean(cur.provider && cur.model),
+    staleTime: 300_000,
+  });
+  const fastState = fastControlState(cur.fast, capabilityQuery.data);
   const dirty =
     draft !== null &&
     (draft.provider !== slot.provider ||
       draft.model !== slot.model ||
       draft.thinking !== slot.thinking ||
-      draft.mode !== slot.mode);
+      draft.mode !== slot.mode ||
+      draft.fast !== slot.fast);
 
   const save = useMutation({
     mutationFn: () => write({ key: slot.key as any, ...cur }),
@@ -562,6 +628,7 @@ function SlotCard({
       model: m?.id ?? "",
       thinking: m?.defaultThinkingId ?? "",
       mode: p?.defaultModeId ?? "",
+      fast: false,
     });
   };
 
@@ -628,8 +695,51 @@ function SlotCard({
         emptyNote={provider?.error ?? "Pick a provider first."}
       />
 
+      <View style={{ gap: 4 }}>
+        <Text style={styles.muted}>Fast mode</Text>
+        <View style={styles.row}>
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityLabel={`Fast: ${cur.fast ? "on" : "off"}${fastState.message ? `. ${fastState.message}` : ""}`}
+            accessibilityState={{ checked: cur.fast, disabled: fastState.disabled }}
+            disabled={fastState.disabled}
+            onPress={() => setDraft({ ...cur, fast: !cur.fast })}
+            style={[
+              styles.ghost,
+              {
+                borderColor: fastState.danger
+                  ? theme.colors.statusDanger
+                  : fastState.disabled
+                    ? theme.colors.foregroundMuted
+                    : theme.colors.accent,
+              },
+              fastState.disabled && !fastState.danger ? { opacity: 0.55 } : null,
+            ]}
+          >
+            <Text style={fastState.danger ? styles.danger : styles.body1}>{cur.fast ? "Fast on" : "Fast off"}</Text>
+          </Pressable>
+          {fastState.message ? (
+            <Text style={fastState.danger ? styles.danger : styles.muted}>{fastState.message}</Text>
+          ) : null}
+        </View>
+      </View>
+
       <View style={styles.row}>
-        <Button label="Save" busy={save.isPending} onPress={() => save.mutate()} styles={styles} />
+        {fastState.repair ? (
+          <Button
+            label="Turn Fast off"
+            ghost
+            onPress={() => setDraft({ ...cur, fast: false })}
+            styles={styles}
+          />
+        ) : null}
+        <Button
+          label="Save"
+          busy={save.isPending}
+          disabled={fastState.saveDisabled}
+          onPress={() => save.mutate()}
+          styles={styles}
+        />
         {dirty ? <Button label="Revert" ghost onPress={() => setDraft(null)} styles={styles} /> : null}
         <Text style={styles.muted}>{slot.file}.json</Text>
       </View>

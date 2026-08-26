@@ -1398,6 +1398,63 @@ section("every launch rides the bridge: config boundaries, payload threading, an
   check(/assertShellSafe\(resolvePaseo\(\), archiveArgs\)/.test(orchestration), "the other is workspace archive");
   check(/if \(fast === true && \(!provider \|\| !model\)\)/.test(orchestration), "the role runner's provider/model guard stays gated on fast");
 
+  // ---- the role runner's launch, driven through its seam. A mutation audit proved the regexes
+  // above are spelling-sensitive: an evasively-written `paseo run` fallback in modeRun passed every
+  // suite while the seat and loop runners' counter-driven tests caught the same mutation. The seam
+  // takes its dependencies under the MODULE names, so a fallback typed naturally inside it calls
+  // the counted double — and modeRun itself is pinned to zero direct calls of either function, so
+  // the fallback cannot simply move outside the seam.
+  {
+    const modeRunBody = lift(orchestration, "modeRun");
+    eq(modeRunBody.split("runPaseo(").length - 1, 0, "modeRun never touches runPaseo directly");
+    eq(modeRunBody.split("launchFastAgent(").length - 1, 0, "modeRun launches only through the seam");
+    check(modeRunBody.includes("performRoleLaunch("), "  which is performRoleLaunch");
+
+    const performRoleLaunch = new Function(`${lift(orchestration, "performRoleLaunch")}; return performRoleLaunch;`)();
+    const idOf = (a) => (a && a.id) || null;
+    let roleBridgeCalls = 0;
+    let roleCliCalls = 0;
+    const countingCli = async () => {
+      roleCliCalls += 1;
+      return { code: 0, out: "{}", err: "" };
+    };
+
+    const okLaunch = await performRoleLaunch({ fast: false, provider: "codex", labels: ["run=r1"] }, 60000, {
+      launchFastAgent: async () => { roleBridgeCalls += 1; return { agentId: "ag-role-1" }; },
+      findAgentByLabels: async () => { throw new Error("not consulted on success"); },
+      runPaseo: countingCli,
+      agentIdOf: idOf,
+    });
+    eq(okLaunch.agentId, "ag-role-1", "a role launch takes its agent id from the bridge result");
+    eq(roleBridgeCalls, 1, "  the bridge counter moves");
+    eq(roleCliCalls, 0, "  and the role launch never reaches paseo run");
+
+    const refusal = Object.assign(new Error("daemon said no, at length"), { reason: "fast_creation_rejected" });
+    const failed = await performRoleLaunch({ fast: false, provider: "codex", labels: ["run=r1"] }, 60000, {
+      launchFastAgent: async () => { roleBridgeCalls += 1; throw refusal; },
+      findAgentByLabels: async () => { throw new Error("a rejection is pre-creation; nothing to recover"); },
+      runPaseo: countingCli,
+      agentIdOf: idOf,
+    });
+    eq(failed.agentId, null, "a bridge refusal leaves the role without an agent");
+    eq(failed.bridgeError?.reason, "fast_creation_rejected", "  under the bridge's own reason");
+    eq(roleCliCalls, 0, "  and the role launch never falls back to paseo run");
+
+    const timeout = Object.assign(new Error("bridge bound expired"), { reason: "fast_bridge_timeout" });
+    const recovered = await performRoleLaunch({ fast: false, provider: "codex", labels: ["run=r9"] }, 1, {
+      launchFastAgent: async () => { throw timeout; },
+      findAgentByLabels: async (labels) => {
+        eq(labels?.[0], "run=r9", "  the timeout recovery searches by the dispatch's own labels");
+        return { status: "found", agent: { id: "ag-recovered" } };
+      },
+      runPaseo: countingCli,
+      agentIdOf: idOf,
+    });
+    eq(recovered.launchTimedOut, true, "a bridge timeout is a timeout, not a refusal");
+    eq(recovered.agentId, "ag-recovered", "  and the live agent is recovered by labels");
+    eq(roleCliCalls, 0, "  without the CLI launching anything");
+  }
+
   // ---- the seat runner, driven. Both halves per case: the bridge counter moves, the CLI counter
   // does not — and a bridge failure is a named failure with no CLI fallback.
   let bridgeSeatCalls = 0;

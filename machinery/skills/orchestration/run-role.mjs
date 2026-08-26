@@ -680,6 +680,43 @@ function recordAgent(file, reservation, agentId) {
 
 // ---------------------------------------------------------------- modes
 
+// The role runner's launch seam, on the seat and loop runners' precedent. The dependency
+// parameters deliberately carry the module names — launchFastAgent, findAgentByLabels, runPaseo —
+// so a fallback typed naturally inside this function resolves to the injected, counted double and
+// the both-halves test catches it. That was the exact hole a mutation audit found here: the seat
+// and loop runners had counter-driven launch tests while this runner's launch was pinned by one
+// spelling-sensitive regex, and an evasively-spelled `paseo run` fallback passed every suite.
+// runPaseo is unused on purpose: the CLI is absent from this path, and the parameter exists so a
+// reintroduced call is the counted one rather than the module's.
+async function performRoleLaunch(options, timeoutMs, { launchFastAgent, findAgentByLabels, runPaseo, agentIdOf }) {
+  void runPaseo;
+  let launched = null;
+  let bridgeError = null;
+  try {
+    launched = await launchFastAgent(options, { timeoutMs });
+  } catch (error) {
+    bridgeError = error;
+  }
+  const parsedAgentId = launched && typeof launched.agentId === "string" ? launched.agentId : null;
+  let agentId = parsedAgentId;
+  let launchTimedOut = false;
+  let recoveredReason = null;
+  if (bridgeError?.reason === "fast_bridge_timeout") {
+    // A timeout is not a pre-creation refusal: the agent may exist. Recover it by the labels the
+    // dispatch stamped before giving up, exactly as the CLI-era launch_timeout path did.
+    launchTimedOut = true;
+    let recovered;
+    try {
+      recovered = await findAgentByLabels(options.labels);
+    } catch (e) {
+      recovered = { status: "error", reason: String(e && e.message ? e.message : e) };
+    }
+    if (recovered && recovered.status === "found") agentId = agentIdOf(recovered.agent) || parsedAgentId;
+    if (recovered && recovered.reason) recoveredReason = recovered.reason;
+  }
+  return { launched, bridgeError, agentId, launchTimedOut, recoveredReason };
+}
+
 async function modeRun(o) {
   const cfg = readRolesConfig();
   const roleCfg = cfg[o.role];
@@ -817,65 +854,54 @@ async function modeRun(o) {
   // Every role launches through the payload-file bridge: the prompt never crosses a shell or a
   // command line, and `fast` rides the payload as a feature flag rather than choosing a path. A
   // bridge failure is a named failure — there is deliberately NO fallback to the CLI, because a
-  // silent fallback would reintroduce every command-line constraint unpredictably.
-  try {
-    launched = await launchFastAgent(
-      {
-        fast: fast === true,
-        provider,
-        ...(model ? { model } : {}),
-        cwd,
-        initialPrompt: prompt,
-        title,
-        labels: launchLabels,
-        ...(thinking ? { thinking } : {}),
-        ...(mode ? { mode } : {}),
-        ...(o.role === "implementer" && o.worktree
-          ? {
-              worktreeSlug: worktreeBranch,
-              newBranch: worktreeBranch,
-              newWorkspace: "worktree",
-            }
-          : o.role === "implementer" && o.attempt > 1 && recordedWorkspace
-            ? { workspace: recordedWorkspace.workspaceId }
-            : o.worktree
-              ? { newWorkspace: "worktree" }
-              : {}),
-      },
-      { timeoutMs: 60000 },
-    );
-  } catch (error) {
-    bridgeError = error;
-  }
+  // silent fallback would reintroduce every command-line constraint unpredictably. The launch
+  // itself lives in performRoleLaunch so a test can drive it with counted doubles; modeRun touches
+  // neither launchFastAgent nor runPaseo directly, and a check pins both counts at zero.
+  const launchOutcome = await performRoleLaunch(
+    {
+      fast: fast === true,
+      provider,
+      ...(model ? { model } : {}),
+      cwd,
+      initialPrompt: prompt,
+      title,
+      labels: launchLabels,
+      ...(thinking ? { thinking } : {}),
+      ...(mode ? { mode } : {}),
+      ...(o.role === "implementer" && o.worktree
+        ? {
+            worktreeSlug: worktreeBranch,
+            newBranch: worktreeBranch,
+            newWorkspace: "worktree",
+          }
+        : o.role === "implementer" && o.attempt > 1 && recordedWorkspace
+          ? { workspace: recordedWorkspace.workspaceId }
+          : o.worktree
+            ? { newWorkspace: "worktree" }
+            : {}),
+    },
+    60000,
+    { launchFastAgent, findAgentByLabels, runPaseo, agentIdOf },
+  );
+  launched = launchOutcome.launched;
+  bridgeError = launchOutcome.bridgeError;
+  launchTimedOut = launchOutcome.launchTimedOut;
   // The record helpers below read a run-result-shaped response; the bridge result is that shape.
   const res = launched
     ? { code: 0, out: JSON.stringify(launched), err: "" }
     : { code: 1, out: "", err: String(bridgeError?.message || bridgeError) };
-  const parsedAgentId = launched && typeof launched.agentId === "string" ? launched.agentId : null;
-  if (bridgeError?.reason === "fast_bridge_timeout") {
-    launchTimedOut = true;
-    let recovered;
-    try {
-      recovered = await findAgentByLabels(launchLabels);
-    } catch (e) {
-      recovered = { status: "error", reason: String(e && e.message ? e.message : e) };
-    }
-    if (recovered && recovered.status === "found") agentId = agentIdOf(recovered.agent);
-    if (!agentId) agentId = parsedAgentId;
-    if (!agentId) {
-      releaseReservation(agentFile, reservationNonce);
-      return withReworkWarning({
-        result: "failure",
-        reason: bridgeError.reason,
-        role: o.role,
-        task: o.task,
-        output: out,
-        provider,
-        detail: bridgeError.message || (recovered && recovered.reason ? recovered.reason : "agent_not_found"),
-      });
-    }
-  } else {
-    agentId = parsedAgentId;
+  agentId = launchOutcome.agentId;
+  if (launchTimedOut && !agentId) {
+    releaseReservation(agentFile, reservationNonce);
+    return withReworkWarning({
+      result: "failure",
+      reason: bridgeError.reason,
+      role: o.role,
+      task: o.task,
+      output: out,
+      provider,
+      detail: (bridgeError.message || launchOutcome.recoveredReason || "agent_not_found").slice(0, 400),
+    });
   }
   if (bridgeError && !agentId) {
     releaseReservation(agentFile, reservationNonce);
@@ -886,7 +912,7 @@ async function modeRun(o) {
       task: o.task,
       output: out,
       provider,
-      detail: bridgeError.message || String(bridgeError),
+      detail: String(bridgeError.message || bridgeError).slice(0, 400),
     });
   }
   if (agentId) {

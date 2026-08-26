@@ -246,10 +246,12 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
     const detail = recovery
       ? `${recovery.status}${recovery.reason ? `:${recovery.reason}` : ""}`
       : "not_attempted";
-    return { ok: false, reason: bridgeError.reason, detail: bridgeError.message || detail, agentId: null };
+    // Sliced like every failure detail: the codec fix makes daemon rejections arrive whole and
+    // multi-line, and an unbounded one would flow into the JSON result the Arbiter reads.
+    return { ok: false, reason: bridgeError.reason, detail: String(bridgeError.message || detail).slice(0, 400), agentId: null };
   }
   if (bridgeError && !agentId) {
-    return { ok: false, reason: bridgeError.reason || "fast_bridge_failed", detail: bridgeError.message || String(bridgeError) };
+    return { ok: false, reason: bridgeError.reason || "fast_bridge_failed", detail: String(bridgeError.message || bridgeError).slice(0, 400) };
   }
   if (!agentId) {
     return { ok: false, reason: "agent_id_missing" };

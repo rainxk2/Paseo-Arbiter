@@ -679,13 +679,26 @@ function resolveLoopRunner(): string | null {
  * Detached on purpose: a chain runs for tens of minutes and must outlive both this RPC and the
  * plugin subprocess. Progress is read back from the filesystem by `listChainsImpl`, which is the
  * same way every other part of this system learns what happened.
+ *
+ * Two entrances, because the chain has two. `kind: "problem"` is the original: a committee judges it
+ * first. `kind: "plan"` starts the driver at orchestration with `--from-plan`, for work that has
+ * nothing left to decide. Without it this surface could only ever start the slow one, which left the
+ * plan route reachable from a command line and nowhere else — and the panel's own Orchestrator card
+ * says "Chains only", pointing at chains this tab could not start.
+ *
+ * `spawn` is injectable for one reason: the alternative way to test which flag is passed is to let a
+ * real detached driver start, and that is a real chain.
  */
-export function startLoopImpl(input: {
-  problem: string;
-  repo: string;
-  project: string;
-  maxJudgements: number;
-}) {
+export function startLoopImpl(
+  input: {
+    problem: string;
+    repo: string;
+    project: string;
+    maxJudgements: number;
+    kind?: "problem" | "plan";
+  },
+  deps: { spawn: typeof spawn } = { spawn },
+) {
   const runner = resolveLoopRunner();
   if (!runner) {
     return { ok: false, error: "loop-run.mjs not found in any provider skill home", project: input.project, problemPath: "", logPath: "", pid: null };
@@ -701,7 +714,11 @@ export function startLoopImpl(input: {
     return { ok: false, error: `repository path contains a character the command line cannot carry: ${repo}`, project: input.project, problemPath: "", logPath: "", pid: null };
   }
 
-  const dir = path.join(committeeHome(), "problems");
+  // A plan is stored beside the problems rather than among them. The two are read by different
+  // flags and mean different things to the driver, and a directory listing is the only place a
+  // person can later tell which entrance a chain used.
+  const plan = input.kind === "plan";
+  const dir = path.join(committeeHome(), plan ? "plans" : "problems");
   mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const problemPath = path.join(dir, `${input.project}-${stamp}.md`);
@@ -713,11 +730,14 @@ export function startLoopImpl(input: {
   const logPath = problemPath.replace(/\.md$/, ".log");
   const logFd = openSync(logPath, "a");
 
-  const child = spawn(
+  const child = deps.spawn(
     process.execPath,
     [
       runner,
-      "--problem", problemPath,
+      // Exactly one of these. The driver refuses both together with `plan_and_problem_conflict`,
+      // because all of them name iteration 1's input and quietly preferring one is how a flag comes
+      // to accept a value and change nothing.
+      ...(plan ? ["--from-plan", problemPath] : ["--problem", problemPath]),
       "--repo", repo,
       "--project", input.project,
       "--max-judgements", String(input.maxJudgements),

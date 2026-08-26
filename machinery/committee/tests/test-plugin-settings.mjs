@@ -4,6 +4,7 @@
 import { stripTypeScriptTypes } from "node:module";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -41,9 +42,8 @@ const previousHome = process.env.COMMITTEE_HOME;
 const home = mkdtempSync(path.join(os.tmpdir(), "committee-plugin-settings-"));
 process.env.COMMITTEE_HOME = home;
 
-const { fastCapabilityFromResponse, readProviderCapabilitiesImpl, readSettingsImpl, writeSettingsImpl } = await import(
-  pathToFileURL(SERVER).href,
-);
+const { fastCapabilityFromResponse, readProviderCapabilitiesImpl, readSettingsImpl, startLoopImpl, writeSettingsImpl } =
+  await import(pathToFileURL(SERVER).href);
 
 function writeJson(name, value) {
   writeFileSync(path.join(home, `${name}.json`), JSON.stringify(value, null, 2) + "\n");
@@ -181,6 +181,66 @@ try {
     writeSettingsImpl(slotInput("orchestrator", false));
     const written = readJson("loop").orchestrator;
     check(!Object.prototype.hasOwnProperty.call(written, "scope"), "scope is never written into loop.json", JSON.stringify(written));
+  }
+
+  // The Start tab is the only surface a person who is not in a terminal can start a chain from, and
+  // it could only ever start the slow one: the vector hardcoded `--problem`, so the panel that now
+  // says "Chains only" pointed at chains you could not start from a plan. The plan route existed
+  // exactly to skip a committee there is nothing for, and it was reachable from a command line only.
+  //
+  // The spawn is injected rather than left to fire: this asserts the exact argument vector, and a
+  // real detached child would also be a real chain.
+  {
+    const runner = path.join(home, "loop-run.mjs");
+    writeFileSync(runner, "// never executed: the spawn is injected below\n");
+    const repo = path.join(home, "repo");
+    mkdirSync(repo, { recursive: true });
+    const previousRunner = process.env.COMMITTEE_LOOP_RUNNER;
+    process.env.COMMITTEE_LOOP_RUNNER = runner;
+    const spawned = [];
+    const spawn = (exe, args) => {
+      spawned.push({ exe, args });
+      return { pid: 4242, unref() {} };
+    };
+    try {
+      const problemText = "The scheduler is one function and nobody can test it.";
+      const asProblem = startLoopImpl({ problem: problemText, repo, project: "PanelTest", maxJudgements: 2 }, { spawn });
+      eq(asProblem.ok, true, "the panel can still start a problem chain");
+      check(spawned[0].args.includes("--problem"), "a problem chain is started with --problem", JSON.stringify(spawned[0].args));
+      check(!spawned[0].args.includes("--from-plan"), "and never with --from-plan");
+      eq(
+        spawned[0].args[spawned[0].args.indexOf("--problem") + 1],
+        asProblem.problemPath,
+        "the flag names the file the panel just wrote",
+      );
+      check(readFileSync(asProblem.problemPath, "utf8").startsWith(problemText), "which holds the text that was typed");
+      check(asProblem.problemPath.includes(`${path.sep}problems${path.sep}`), "a problem is stored under problems/", asProblem.problemPath);
+
+      const planText = "Move the retry budget into the scheduler and delete the per-worker copy.";
+      const asPlan = startLoopImpl({ problem: planText, repo, project: "PanelTest", maxJudgements: 2, kind: "plan" }, { spawn });
+      eq(asPlan.ok, true, "and it can start a plan chain");
+      check(spawned[1].args.includes("--from-plan"), "a plan chain is started with --from-plan", JSON.stringify(spawned[1].args));
+      check(!spawned[1].args.includes("--problem"), "and never with --problem, which the driver refuses alongside it");
+      eq(
+        spawned[1].args[spawned[1].args.indexOf("--from-plan") + 1],
+        asPlan.problemPath,
+        "the plan flag names the file the panel just wrote",
+      );
+      check(readFileSync(asPlan.problemPath, "utf8").startsWith(planText), "which holds the plan that was typed");
+      check(asPlan.problemPath.includes(`${path.sep}plans${path.sep}`), "a plan is stored under plans/, beside the problems", asPlan.problemPath);
+      check(asPlan.logPath.endsWith(".log") && asPlan.logPath !== asProblem.logPath, "and each start gets its own log");
+      eq(spawned[1].args[spawned[1].args.indexOf("--max-judgements") + 1], "2", "the cap still travels with a plan chain");
+      check(!spawned[1].args.includes("--from-judgement"), "neither entrance ever passes an adoption flag");
+    } finally {
+      if (previousRunner === undefined) delete process.env.COMMITTEE_LOOP_RUNNER;
+      else process.env.COMMITTEE_LOOP_RUNNER = previousRunner;
+    }
+
+    // The panel has to offer the choice, not just be able to carry it: the client is the surface the
+    // reported bug was reported against.
+    const startTab = readFileSync(CLIENT, "utf8");
+    check(/kind:\s*"plan"|kind\s*===\s*"plan"/.test(startTab), "the Start tab knows the two entrances apart");
+    check(/start\(\{[^}]*kind[^}]*\}\)/.test(startTab), "and sends the chosen one to the server", startTab.slice(startTab.indexOf("start({"), startTab.indexOf("start({") + 120));
   }
 
   const calls = [];

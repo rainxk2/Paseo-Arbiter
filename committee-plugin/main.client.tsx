@@ -915,8 +915,37 @@ function DirectoryPicker({
 
 // ---------------------------------------------------------------- start
 
+/**
+ * The two entrances a chain has, as the panel offers them.
+ *
+ * A problem is judged first; a plan has nothing left to judge and goes straight to orchestration.
+ * Both are one text box because they are one thing to the driver — iteration 1's input document —
+ * and it accepts exactly one of them.
+ */
+const START_KINDS = [
+  {
+    id: "problem" as const,
+    label: "Problem",
+    intro:
+      "The committee judges the problem, orchestration implements the verdict, and an escalation sends the work back to the committee when a question turns out to be a decision. Nothing waits for you.",
+    note: "Prose, for a colleague who has not seen the code: what is wrong, what you want, what you already know. It becomes the Arbiter's input.",
+    placeholder: "`slugify()` keeps punctuation, so titles produce unusable URL segments…",
+    cap: "How many times the committee may be opened before the chain stops. Escalation is rare, so most chains use one.",
+  },
+  {
+    id: "plan" as const,
+    label: "Plan",
+    intro:
+      "Nothing judges a plan: orchestration implements it directly, which is the point — there is no fork in the work for a committee to settle. The first escalation still opens one. Nothing waits for you.",
+    note: "What to build, for an implementer who has not seen the code. No committee reads it, so anything left undecided is decided by the Orchestrator and recorded.",
+    placeholder: "Move the retry budget into the scheduler and delete the per-worker copy…",
+    cap: "How many iterations the chain may spend. A plan start spends the first one itself, so 1 means no committee ever opens and the first escalation stops the chain.",
+  },
+];
+
 function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginTheme; onStarted: () => void }) {
   const start = useRpc(startLoop);
+  const [kind, setKind] = useState<"problem" | "plan">("problem");
   const [problem, setProblem] = useState("");
   const [repo, setRepo] = useState("");
   const [project, setProject] = useState("");
@@ -924,9 +953,10 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
   const [browsing, setBrowsing] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [logPath, setLogPath] = useState<string | null>(null);
+  const chosen = START_KINDS.find((k) => k.id === kind) ?? START_KINDS[0];
 
   const run = useMutation({
-    mutationFn: () => start({ problem, repo, project, maxJudgements }),
+    mutationFn: () => start({ problem, repo, project, maxJudgements, kind }),
     onSuccess: (res) => {
       setResult(res.ok ? `started — watch it in Chains under "${res.project}"` : (res.error ?? "failed"));
       setLogPath(res.ok ? res.logPath : null);
@@ -943,24 +973,30 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
   return (
     <View style={{ gap: 12 }}>
       <Text style={styles.h1}>Start a chain</Text>
-      <Text style={styles.muted}>
-        The committee judges the problem, orchestration implements the verdict, and an escalation
-        sends the work back to the committee when a question turns out to be a decision. Nothing
-        waits for you.
-      </Text>
+      <Text style={styles.muted}>{chosen.intro}</Text>
 
       <View style={styles.card}>
-        <Text style={styles.h2}>Problem</Text>
-        <Text style={styles.muted}>
-          Prose, for a colleague who has not seen the code: what is wrong, what you want, what you
-          already know. It becomes the Arbiter's input.
-        </Text>
+        <Text style={styles.h2}>Start from</Text>
+        <View style={styles.row}>
+          {START_KINDS.map((k) => (
+            <Pressable
+              key={k.id}
+              accessibilityRole="button"
+              accessibilityLabel={`Start from a ${k.label.toLowerCase()}`}
+              onPress={() => setKind(k.id)}
+              style={[styles.tab, kind === k.id ? styles.tabOn : styles.ghost]}
+            >
+              <Text style={kind === k.id ? styles.tabTextOn : styles.ghostText}>{k.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <Text style={styles.muted}>{chosen.note}</Text>
         <TextInput
-          accessibilityLabel="Problem statement"
+          accessibilityLabel={kind === "plan" ? "Plan" : "Problem statement"}
           multiline
           value={problem}
           onChangeText={setProblem}
-          placeholder="`slugify()` keeps punctuation, so titles produce unusable URL segments…"
+          placeholder={chosen.placeholder}
           placeholderTextColor={theme.colors.foregroundMuted}
           style={[styles.input, { minHeight: 160 }]}
         />
@@ -1011,10 +1047,7 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
           autoCorrect={false}
         />
         <Text style={styles.h2}>Judgement cap</Text>
-        <Text style={styles.muted}>
-          How many times the committee may be opened before the chain stops. Escalation is rare, so
-          most chains use one.
-        </Text>
+        <Text style={styles.muted}>{chosen.cap}</Text>
         <View style={styles.row}>
           {[1, 2, 3].map((n) => (
             <Pressable
@@ -1034,7 +1067,11 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
         <Button
           label="Start chain"
           busy={run.isPending}
-          onPress={() => (ready ? run.mutate() : setResult("Fill in the problem, repository, and project first."))}
+          onPress={() =>
+            ready
+              ? run.mutate()
+              : setResult(`Fill in the ${chosen.label.toLowerCase()}, repository, and project first.`)
+          }
           styles={styles}
         />
         {result ? (

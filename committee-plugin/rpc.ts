@@ -226,7 +226,14 @@ export const listDirectories = defineRpc({
 export const startLoop = defineRpc({
   name: "committee.loop.start",
   input: z.object({
+    // The chain's one input document, whichever entrance it is. `kind` says which: a problem is
+    // judged by a committee first, a plan is implemented directly and defers the committee until an
+    // escalation. They are one field because the driver accepts exactly one of `--problem` and
+    // `--from-plan` and refuses both together.
     problem: z.string().min(20),
+    // Defaulted, so a client older than this server keeps starting problem chains rather than
+    // failing to parse.
+    kind: z.enum(["problem", "plan"]).default("problem"),
     repo: z.string().min(1),
     project: z.string().min(1),
     maxJudgements: z.number().int().min(1).max(5).default(2),

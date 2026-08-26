@@ -1138,7 +1138,13 @@ section("loop ??detached environment, inherited transport environment, and entry
     const startVector = pluginSource.slice(start, end);
     const flags = [...startVector.matchAll(/"(--[a-z-]+)"/g)].map((match) => match[1]);
     const same = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
-    same(flags, ["--problem", "--repo", "--project", "--max-judgements"], "plugin start vector has exactly four chain flags");
+    // Both entrances, and exactly one of them per launch — which one is chosen is asserted against
+    // the real implementation in test-plugin-settings.mjs, with the spawn injected.
+    same(
+      [...new Set(flags)].sort(),
+      ["--from-plan", "--max-judgements", "--problem", "--project", "--repo"],
+      "plugin start vector offers both chain entrances and the three flags they share",
+    );
     check(!startVector.includes("--from-judgement"), "plugin start vector has no adoption flag");
   }
 

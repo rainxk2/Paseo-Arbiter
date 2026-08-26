@@ -298,9 +298,13 @@ fallback shape supplies `fast: false`; a present non-boolean is rejected after t
   `fast_mode_unsupported`, `fast_mode_unsupported_provider`, `fast_mode_unsupported_model`, or
   `fast_mode_capability_unanswerable`; the capability probe never runs for a fast-off slot.
 - **`assertPromptSane` still runs on every stage prompt** before the bridge — it guards the
-  prompts this driver builds against interpolation bugs. The command-line guard survives only on
-  the CLI vectors that still cross cmd.exe (inspect, archive, the label-ANDed `ls -g` probes),
-  which is also why directory and project names are still checked for `%` and newlines at entry.
+  prompts this driver builds against interpolation bugs. The command-line guard is gone from this
+  driver entirely: its remaining CLI vectors (inspect, archive, the label-ANDed `ls -g` probes)
+  carry only machine-generated arguments — agent ids, fixed verbs, labels this driver itself
+  stamps — quoted by the transport. What protects them is entry-time validation: directory and
+  project names are checked for `%` and newlines before any vector is built, so nothing
+  caller-shaped reaches cmd.exe unchecked. (The guard function itself survives in the role
+  runner, at its two sites.)
 - **Nested runners never share a label set.** The driver's agents carry `chain`/`stage`; committee
   members carry `judgement`/`seat`/`round`; orchestration roles carry `run`/`role`/`task`. An outer
   runner's label sweep must never find an inner runner's agent, or it will refuse its own launch as a

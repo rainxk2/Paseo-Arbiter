@@ -497,7 +497,11 @@ function validatePayload(payload) {
  * The daemon's createAgent takes labels as a record, and rejects an array with a pretty-printed
  * `"expected": "record"` issue — observed live, and the origin of the field report where the whole
  * rejection reduced to "[". The runners pass the `k=v` array shape the CLI's repeated `--label`
- * flags took; this converts exactly as the CLI did. A record passes through untouched.
+ * flags took; this converts the well-formed `k=v` case exactly as the CLI did, and a record passes
+ * through untouched. Malformed labels diverge deliberately: the CLI refused a bare `label` with
+ * INVALID_LABEL and mapped `=v` to an empty key, while this maps them to empty-valued and
+ * literal-keyed entries — unreachable from the runners, whose labels are all machine-built `k=v`,
+ * and a transport test pins the divergence so it is a recorded choice rather than an accident.
  */
 function toLabelRecord(labels) {
   if (!Array.isArray(labels)) return labels;

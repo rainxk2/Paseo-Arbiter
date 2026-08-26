@@ -129,18 +129,24 @@ Read the spawn result before doing anything else with the round:
 ```
 
 Per-seat `status` is one of `submitted`, `alreadySubmitted`, `stub_only`, `no_evidence`, `timeout`,
-`incomplete`, `launch_timeout`, `blocked_on_permission`, `spawn_failed`, `member_skill_missing`,
+`incomplete`, `fast_bridge_timeout`, `blocked_on_permission`, `spawn_failed`, `member_skill_missing`,
 `alreadyRunning`, or (in archive modes) `alreadyArchived`. Nothing in this object names a provider
 or a model. `alreadySubmitted` means that seat had already sealed its evidence for the round and
-was left untouched: it is complete, not live, and not dead. `launch_timeout` means the launcher
-bound expired; inspect `--submissions` and `--liveness` before deciding whether to retry.
+was left untouched: it is complete, not live, and not dead. `fast_bridge_timeout` means the launch
+bridge's bound expired — which is NOT a pre-creation refusal: the agent may exist, and the runner
+tries to recover it by the labels the dispatch stamped, so the result can carry a live `agentId`.
+Inspect `--submissions` and `--liveness` before deciding whether to retry.
 `blocked_on_permission` means a permission request persisted through the short grace period; no
 approver will clear it, so fix the configured mode or stop and re-dispatch the seat deliberately.
 
 Every seat — fast or not — launches through the payload-file bridge: the member prompt travels in
 a mode-0600 payload file and never crosses a shell or a command line, so the old launch refusals
 `argument_contains_newline`, `argument_contains_percent`, and `command_line_too_long` no longer
-occur for launches (they still guard the CLI vectors that remain: inspect, archive, ls). A bridge
+occur for launches. This runner's remaining CLI vectors (inspect, archive, ls) carry only
+machine-generated arguments — agent ids and fixed verbs — and are quoted by the transport; the
+argument guard itself survives in the role runner, at its two sites where caller-shaped values
+still cross cmd.exe, and directory/judgement paths are checked for `%` and newlines at entry
+before any CLI call is built. A bridge
 failure is a named failure with no silent fallback to the CLI. Any seat can therefore refuse with
 `fast_bridge_*`, `fast_creation_rejected`, `fast_workspace_*`, `fast_payload_invalid`,
 `paseo_cli_missing`, or `paseo_runtime_*` — the `fast_` prefix on those reasons is a

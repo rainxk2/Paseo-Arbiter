@@ -405,8 +405,10 @@ foundation, and the rules below are the residue of live failures — they are no
   retired as the root cause of a family of failures: `shell: true` concatenation once delivered a
   bare judgement id as an entire member prompt, a real dispatch was refused at 2056 characters, and
   a '%' in ordinary prose refused a whole stage. The remaining CLI vectors (inspect, archive,
-  workspace ls, label probes) are machine-generated, still cross cmd.exe, and stay quoted and
-  guarded — which is why a '%' or newline in a directory or project name is still refused at entry.
+  workspace ls, label probes) are machine-generated, still cross cmd.exe, and stay quoted by the
+  transport; the argument guard itself now stands at exactly two sites, both in the role runner,
+  where caller-shaped values still reach a vector. Everywhere else the protection is at entry:
+  a '%' or newline in a directory or project name is refused before any vector is built.
   Prompts stay single-line by construction as a style invariant (greppable logs, byte-comparable
   seats); the launch-time newline refusal that used to enforce it is retired with the CLI path.
 - **Never relaunch a worker whose output is already sealed.** A relaunch that skipped this check

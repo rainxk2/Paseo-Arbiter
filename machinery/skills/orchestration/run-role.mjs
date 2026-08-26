@@ -374,17 +374,12 @@ function rolePrompt({ role, dir, brief, out, task, worktree, repo }) {
     );
   }
 
-  if (role === "implementer") {
-    // Never name the repository path here. An agent given an absolute path into another checkout
-    // follows it in preference to its own working directory, which silently defeats the worktree
-    // isolation — observed once, with the main checkout edited and the worktree left clean.
-    parts.push(
-      "Your current working directory is your own git worktree. Work only there.",
-      "Never edit a file through an absolute path into another checkout of the same repository," +
-        " even one named in your brief: that would write outside your worktree and collide with" +
-        " other implementers.",
-    );
-  }
+  // The implementer is deliberately told neither the repository path nor the worktree rule here.
+  // The rule — work only in your own worktree, never edit through an absolute path into another
+  // checkout — is stated in the orchestration-role skill's implementer section, word for word. It
+  // was stated in both places until the duplication cost 269 characters of a command line capped
+  // near 2000 and a real dispatch refused at 2056. The path omission is still enforced by test.
+
 
   // A reviewer that is not told where the work is reviews the main checkout, finds no diff, and
   // rejects a correct change. That happened in a live run: the review said "the requested behavior
@@ -399,14 +394,22 @@ function rolePrompt({ role, dir, brief, out, task, worktree, repo }) {
   }
 
   parts.push(`Read your brief at ${brief} and write your result to ${out}, then its .done sentinel.`);
-  parts.push(
-    role === "implementer"
-      ? "You may edit code in your worktree. Do not edit anything under the run directory except your own result file." +
-        " Commit your change on your worktree's branch before writing that result file, and name the commit in it:" +
-        " the Orchestrator merges the branch and never edits a file, so an uncommitted change is one it cannot take."
-      : "This is read-only work: do not edit the repository or any working file.",
-  );
-  parts.push("Do not read the orchestration skill; it is the Orchestrator's guide, not yours.");
+  // Three rules below were each written after a live failure and each has a test asserting it
+  // reaches the prompt, so they stay stated here rather than only in the skill: an implementer
+  // once edited the main checkout while its worktree stayed empty, and once left a correct change
+  // unstaged so the merge took nothing. The skill's implementer section carries the reasoning; the
+  // prompt carries only the rule, because the whole prompt is one command-line argument capped
+  // near 2000 characters and the prose cost more than a third of it.
+  if (role === "implementer") {
+    parts.push(
+      "Work only in your own git worktree. Never edit through an absolute path into another" +
+        " checkout, even one your brief names. Commit your change on your branch before you write" +
+        " your result file, and name the commit in it: the Orchestrator merges the branch and" +
+        " never edits, so an uncommitted change is one it cannot take.",
+    );
+  } else {
+    parts.push("This is read-only work: do not edit the repository or any working file.");
+  }
   return parts.join(" ");
 }
 

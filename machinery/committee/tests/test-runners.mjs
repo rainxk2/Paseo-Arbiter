@@ -153,6 +153,31 @@ section("orchestration — each role is told where its work is");
   // Observed on a verification run — a correct, tested change sat unstaged and the branch was
   // unmoved. Neither the skill nor the prompt had ever asked for a commit.
   check(/commit your change/i.test(impl), "the implementer is told to commit before finishing");
+
+  // The whole prompt travels as one command-line argument, and the runner has no other way to send
+  // it: `paseo run` takes the prompt positionally, with no file or stdin option. A real dispatch
+  // refused at 2056 characters after one rule was added, and the orchestrator had to invent a
+  // short-path directory alias mid-run to get back under. Budget the prompt against realistic
+  // paths so the next addition fails here, where it is cheap, instead of at launch, where it is
+  // not. Raising this number is a decision, not a fix — the room it buys is not free.
+  const PROMPT_BUDGET = 1200;
+  const LONG_RUN = String.raw`C:\Users\Someone\Documents\Orchestration\Arbiter\run-014`;
+  const longBase = {
+    dir: LONG_RUN,
+    brief: LONG_RUN + String.raw`\tasks\t007\rework-2.md`,
+    out: LONG_RUN + String.raw`\tasks\t007\result-a3.md`,
+    task: "t007",
+  };
+  for (const role of ["finder", "implementer", "reviewer"]) {
+    const p = rolePrompt({
+      ...longBase,
+      role,
+      worktree: role === "reviewer" ? String.raw`C:\Users\Someone\.paseo\worktrees\wt31k718\r014-t007` : null,
+      repo: role === "finder" ? String.raw`C:\Users\Someone\Documents\Arbiter` : null,
+    });
+    check(p.length <= PROMPT_BUDGET, `${role}: prompt fits its command-line budget (${p.length}/${PROMPT_BUDGET})`);
+  }
+
   check(!/commit your change/i.test(rolePrompt({ ...base, role: "reviewer" })), "read-only roles are not");
 }
 

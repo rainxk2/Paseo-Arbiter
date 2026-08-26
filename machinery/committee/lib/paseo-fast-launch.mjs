@@ -5,10 +5,13 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { FAST_LAUNCH_ERROR } from "./fast-launch-protocol.mjs";
 import { parseJsonObject, resolvePaseoRuntime, TransportError } from "./paseo-transport.mjs";
 
 export const FAST_ENTRY_FILENAME = "fast-launch-entry.mjs";
-export const FAST_BRIDGE_ERROR_PREFIX = "FAST_LAUNCH_ERROR";
+export { FAST_LAUNCH_ERROR };
+// Keep the old export name for callers that imported the marker before it was shared.
+export const FAST_BRIDGE_ERROR_PREFIX = FAST_LAUNCH_ERROR;
 
 export class FastLaunchError extends TransportError {
   constructor(reason, message, options = {}) {
@@ -51,9 +54,9 @@ export function createFastLaunchPayload(options, runtime, entryPath) {
   };
 }
 
-function parseBridgeFailure(stderr) {
+export function parseBridgeFailure(stderr) {
   const text = String(stderr || "");
-  const match = text.match(new RegExp(`${FAST_BRIDGE_ERROR_PREFIX}\\t([^\\t\\r\\n]+)\\t([^\\r\\n]*)`));
+  const match = text.match(new RegExp(`${FAST_LAUNCH_ERROR}\\t([^\\t\\r\\n]+)\\t([^\\r\\n]*)`));
   if (!match) return null;
   return { reason: match[1], message: match[2] || "Fast launch bridge failed" };
 }

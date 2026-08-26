@@ -332,8 +332,8 @@ section("fast capability decision table");
   );
   eq(
     FAST_ENTRY.decideFastCapability(unsupportedModel, "claude", "claude-fable-5").reason,
-    "fast_mode_unsupported_model",
-    "a listed Claude model without fast_mode is refused as an unsupported model",
+    "fast_mode_unsupported",
+    "a feature response without fast_mode is refused without asserting a model-level cause",
   );
   eq(
     FAST_ENTRY.decideFastCapability(unsupportedProvider, "copilot", "copilot").reason,
@@ -344,6 +344,21 @@ section("fast capability decision table");
     FAST_ENTRY.decideFastCapability({ provider: "claude", error: null }, "claude", "claude-opus-5").reason,
     "fast_mode_capability_unanswerable",
     "a missing feature field is an unanswerable capability",
+  );
+  eq(
+    FAST_ENTRY.decideFastCapability({ provider: "claude", error: "temporary model service timeout" }, "claude", "claude-opus-5").reason,
+    "fast_mode_capability_unanswerable",
+    "a transient error mentioning model stays unanswerable",
+  );
+  eq(
+    FAST_ENTRY.decideFastCapability({ provider: "claude", error: "Unknown model: claude-fable-5" }, "claude", "claude-fable-5").reason,
+    "fast_mode_unsupported_model",
+    "an explicit unknown-model error keeps the model refusal",
+  );
+  eq(
+    FAST_ENTRY.decideFastCapability({ provider: "claude", error: "temporary model service timeout" }, "claude", "claude-opus-5").status,
+    "unknown",
+    "an unanswerable error reports unknown status",
   );
   check(
     models.every((entry) => !Object.prototype.hasOwnProperty.call(entry, "features") &&
@@ -366,7 +381,7 @@ section("fast capability decision table");
   } catch (error) {
     failed = error;
   }
-  eq(failed && failed.reason, "fast_mode_unsupported_model", "the bridge preserves the unsupported-model reason");
+  eq(failed && failed.reason, "fast_mode_unsupported", "the bridge preserves the neutral unsupported reason");
   eq(featureCalls, 1, "capability is probed through the bridge connection");
 }
 
@@ -442,10 +457,11 @@ section("fast workspace parity ??explicit, caller-scoped, and new worktree branc
     fakeClient,
     { workspace: "wks-explicit" },
     "C:\\caller",
-    { env: {}, ...helpers },
+    { env: { PASEO_AGENT_ID: "agent-caller" }, ...helpers },
   );
   eq(explicit.id, "wks-explicit", "explicit workspace id is reused");
   eq(explicit.cwd, "C:\\existing\\wks-explicit", "explicit workspace uses the CLI helper's cwd");
+  eq(explicit.callerAgentId, "agent-caller", "explicit workspace retains callerAgentId for createAgent");
 
   const caller = await FAST_ENTRY.resolveRunWorkspace(
     fakeClient,
@@ -460,22 +476,24 @@ section("fast workspace parity ??explicit, caller-scoped, and new worktree branc
     fakeClient,
     {},
     "C:\\caller",
-    { env: { PASEO_WORKSPACE_ID: "wks-ambient" }, ...helpers },
+    { env: { PASEO_WORKSPACE_ID: "wks-ambient" }, callerAgentId: "agent-caller", ...helpers },
   );
   eq(ambient.id, "wks-ambient", "ambient workspace id follows the CLI precedence");
+  eq(ambient.callerAgentId, "agent-caller", "ambient workspace retains callerAgentId for createAgent");
   eq(existingCalls, 2, "both existing-workspace branches reuse the exported resolver");
 
   const created = await FAST_ENTRY.resolveRunWorkspace(
     fakeClient,
     { newWorkspace: "worktree", worktreeSlug: "r003-t001", newBranch: "r003-t001" },
     "C:\\caller",
-    { env: {}, ...helpers },
+    { env: { PASEO_AGENT_ID: "agent-caller" }, ...helpers },
   );
   eq(created.id, "wks-new", "new workspace branch returns the daemon workspace id");
   eq(created.created, true, "new workspace branch marks cleanup ownership");
   eq(builtOptions.isolation, "worktree", "worktree isolation reaches buildWorkspaceSource");
   eq(builtOptions.worktreeSlug, "r003-t001", "worktree slug reaches buildWorkspaceSource");
   eq(builtOptions.newBranch, "r003-t001", "new branch reaches buildWorkspaceSource");
+  eq(created.callerAgentId, "agent-caller", "new worktree workspace retains callerAgentId for createAgent");
 }
 
 // ---------------------------------------------------------------- readAgentState
@@ -581,6 +599,7 @@ section("launchFastAgent ??the prompt travels only in the payload file");
   const dir = path.join(os.tmpdir(), `fast-launch-test-${process.pid}-${Date.now()}`);
   mkdirSync(dir, { recursive: true });
   const prompt = "secret prompt with spaces and % metacharacters";
+  const runtime = { exe: "C:\\Paseo\\Paseo.exe", runner: "C:\\Paseo\\runner.js", asar: "C:\\Paseo\\app.asar" };
   let vector = null;
   let payload = null;
   const fakeSpawn = (_exe, args, options) => {
@@ -615,14 +634,17 @@ section("launchFastAgent ??the prompt travels only in the payload file");
         title: "Fast test",
       },
       {
-        resolveRuntime: () => ({ exe: "C:\\Paseo\\Paseo.exe", runner: "C:\\Paseo\\runner.js", asar: "C:\\Paseo\\app.asar" }),
+        resolveRuntime: () => runtime,
         entryPath: "C:\\committee\\fast-launch-entry.mjs",
         payloadDirectory: dir,
         spawn: fakeSpawn,
       },
     );
     check(!!vector, "fast launcher invokes a child");
+    eq(vector && vector.args[0], runtime.runner, "the bridge receives Paseo's node entrypoint runner");
+    eq(vector && vector.args[1], "node-script", "the bridge uses node-script mode");
     eq(vector && vector.options.shell, false, "fast bridge spawn never uses a shell");
+    eq(vector && vector.options.env?.ELECTRON_RUN_AS_NODE, "1", "the bridge enables Electron's Node mode");
     check(vector && !vector.args.includes(prompt), "the prompt is absent from spawn argv");
     eq(payload && payload.initialPrompt, prompt, "the payload file carries the complete prompt");
     eq(result.agentId, "fast-test-agent", "the launcher parses the bridge result");
@@ -630,6 +652,44 @@ section("launchFastAgent ??the prompt travels only in the payload file");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+section("shared bridge failure marker round-trips a named refusal");
+{
+  const refusalMarker = `${FAST_LAUNCH.FAST_LAUNCH_ERROR}\tfast_mode_unsupported\tcapability refused for this pair\n`;
+  const parsedMarker = FAST_LAUNCH.parseBridgeFailure(refusalMarker);
+  eq(parsedMarker && parsedMarker.reason, "fast_mode_unsupported", "the shared marker parses a named refusal");
+  eq(parsedMarker && parsedMarker.message, "capability refused for this pair", "the refusal message survives parsing");
+
+  const dir = path.join(os.tmpdir(), `fast-launch-refusal-${process.pid}-${Date.now()}`);
+  mkdirSync(dir, { recursive: true });
+  const refusalSpawn = () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    queueMicrotask(() => {
+      child.stderr.emit("data", refusalMarker);
+      child.emit("close", 1);
+    });
+    return child;
+  };
+  let refusalError = null;
+  try {
+    await FAST_LAUNCH.launchFastAgent(
+      { fast: true, provider: "claude", model: "claude-fable-5", cwd: "C:\\probe", prompt: "refuse" },
+      {
+        resolveRuntime: () => ({ exe: "C:\\Paseo\\Paseo.exe", runner: "C:\\Paseo\\runner.js", asar: "C:\\Paseo\\app.asar" }),
+        entryPath: "C:\\committee\\fast-launch-entry.mjs",
+        payloadDirectory: dir,
+        spawn: refusalSpawn,
+      },
+    );
+  } catch (caught) {
+    refusalError = caught;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  eq(refusalError && refusalError.reason, "fast_mode_unsupported", "launcher preserves the parsed named refusal end-to-end");
 }
 
 section("fast-off is opt-in and never resolves or probes the bridge");
@@ -681,14 +741,15 @@ section("createFastAgent ??creation carries fast and cleans a failed new workspa
   };
   let error = null;
   try {
-    await FAST_ENTRY.createFastAgent(
+    await withEnvironment({ PASEO_AGENT_ID: "agent-caller" }, () => FAST_ENTRY.createFastAgent(
       {
         fast: true,
         provider: "claude",
         model: "claude-opus-5",
         cwd: "C:\\caller",
         initialPrompt: "create this fast",
-        newWorkspace: "local",
+        newWorkspace: "worktree",
+        worktreeSlug: "r003-t001",
         envForWorkspace: {},
       },
       {
@@ -698,13 +759,14 @@ section("createFastAgent ??creation carries fast and cleans a failed new workspa
           buildWorkspaceSource: () => ({ kind: "directory", path: "C:\\caller" }),
         },
       },
-    );
+    ));
   } catch (caught) {
     error = caught;
   }
   eq(error && error.reason, "fast_creation_rejected", "a daemon create rejection has a named reason");
   eq(createOptions && createOptions.initialPrompt, "create this fast", "initial prompt is in the create request");
   eq(createOptions && createOptions.featureValues?.fast_mode, true, "fast mode is in the same create request");
+  eq(createOptions && createOptions.callerAgentId, "agent-caller", "the worktree create request carries callerAgentId");
   eq(archived, "wks-failed", "a workspace created by a failed launch is archived");
   eq(closed, true, "the daemon connection closes after a failed launch");
 }

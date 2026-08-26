@@ -7,9 +7,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { FAST_LAUNCH_ERROR } from "./fast-launch-protocol.mjs";
 
 export const FAST_FEATURE_ID = "fast_mode";
-export const FAST_LAUNCH_ERROR_PREFIX = "FAST_LAUNCH_ERROR";
+export { FAST_LAUNCH_ERROR };
+// Keep the old export name for callers that imported the marker before it was shared.
+export const FAST_LAUNCH_ERROR_PREFIX = FAST_LAUNCH_ERROR;
 
 export class FastLaunchEntryError extends Error {
   constructor(reason, message, options = {}) {
@@ -56,19 +59,24 @@ function capabilityPayload(response) {
 }
 
 function textLooksLikeModelFailure(text) {
-  return /\bmodel\b|unknown model|invalid model|model.+(?:not found|unsupported|unavailable)/i.test(text);
+  const normalized = String(text).trim();
+  return /^(?:unknown|invalid)\s+model\b/i.test(normalized) ||
+    /^model\b.*\b(?:not found|does not exist|is invalid|does not support fast(?: mode)?)\b/i.test(normalized);
 }
 
 function textLooksLikeProviderFailure(text) {
-  return /\bprovider\b|provider.+(?:not found|unsupported|unavailable|disabled|configured)/i.test(text);
+  const normalized = String(text).trim();
+  return /^(?:unknown\s+provider\b|no client registered for provider\b|provider\b.*\b(?:is not available|is unavailable|is disabled|not found)\b)/i.test(normalized);
 }
 
 /**
  * Decide whether a real listProviderFeatures payload permits fast mode.
  *
- * A successful feature list without `fast_mode` is the model-level negative case. An explicit
- * provider error is kept separate so callers can explain a provider that never implements Fast.
- * Missing or malformed capability data is unanswerable.
+ * A successful feature list without `fast_mode` proves that this provider/model pair cannot be
+ * launched with Fast, but one response cannot tell whether the provider has no Fast feature at all
+ * or this particular model lacks it. Keep that refusal neutral rather than claiming a model-level
+ * cause. Explicit provider errors remain separate, while malformed or otherwise unanswerable data
+ * stays unknown.
  */
 export function decideFastCapability(response, providerOrOptions, modelArgument) {
   const options = providerOrOptions && typeof providerOrOptions === "object"
@@ -94,7 +102,7 @@ export function decideFastCapability(response, providerOrOptions, modelArgument)
         : "fast_mode_capability_unanswerable";
     return {
       ok: false,
-      status: "unsupported",
+      status: reason === "fast_mode_capability_unanswerable" ? "unknown" : "unsupported",
       reason,
       detail: error,
       provider: providerModel.provider,
@@ -128,8 +136,8 @@ export function decideFastCapability(response, providerOrOptions, modelArgument)
   return {
     ok: false,
     status: "unsupported",
-    reason: "fast_mode_unsupported_model",
-    detail: `Model ${providerModel.model || "<missing>"} exposes no ${FAST_FEATURE_ID} feature`,
+    reason: "fast_mode_unsupported",
+    detail: `Fast mode is unavailable for ${providerModel.provider || "<missing>"}/${providerModel.model || "<missing>"}; capability response contained no ${FAST_FEATURE_ID} feature`,
     provider: providerModel.provider,
     model: providerModel.model,
   };
@@ -217,14 +225,16 @@ export function buildRunWorkspaceSource(options, cwd, buildWorkspaceSource) {
   }
 }
 
-function requireWorkspace(value, cwd, reason) {
+function requireWorkspace(value, cwd, reason, callerAgentId) {
   if (!value || typeof value !== "object" || !nonEmptyString(value.cwd)) {
     throw new FastLaunchEntryError(reason, "The installed CLI returned an unusable run workspace");
   }
   return {
     ...(value.id !== undefined ? { id: value.id } : {}),
     cwd: value.cwd || cwd,
-    ...(value.callerAgentId ? { callerAgentId: value.callerAgentId } : {}),
+    ...(value.callerAgentId || callerAgentId
+      ? { callerAgentId: value.callerAgentId || callerAgentId }
+      : {}),
     ...(value.created === true ? { created: true } : {}),
   };
 }
@@ -239,7 +249,7 @@ export async function resolveRunWorkspace(
   client,
   options = {},
   cwd,
-  { env = process.env, resolveExistingRunWorkspace, buildWorkspaceSource } = {},
+  { env = process.env, callerAgentId: callerAgentIdOverride, resolveExistingRunWorkspace, buildWorkspaceSource } = {},
 ) {
   if (!client || typeof client !== "object") {
     throw new FastLaunchEntryError("fast_bridge_client_api_missing", "The daemon client is unavailable");
@@ -260,11 +270,18 @@ export async function resolveRunWorkspace(
     );
   }
 
+  const callerAgentId = clean(callerAgentIdOverride ?? options.callerAgentId ?? env?.PASEO_AGENT_ID);
+  const callerScopedAgentId = clean(env?.PASEO_AGENT_ID);
   const newWorkspace = resolveNewWorkspaceKind(options);
   const explicit = newWorkspace ? undefined : clean(options.workspace);
   if (explicit) {
     try {
-      return requireWorkspace(await resolveExistingRunWorkspace(client, explicit), cwd, "fast_workspace_incompatible");
+      return requireWorkspace(
+        await resolveExistingRunWorkspace(client, explicit),
+        cwd,
+        "fast_workspace_incompatible",
+        callerAgentId,
+      );
     } catch (error) {
       if (error instanceof FastLaunchEntryError) throw error;
       throw new FastLaunchEntryError(
@@ -275,9 +292,8 @@ export async function resolveRunWorkspace(
     }
   }
 
-  const callerAgentId = clean(env?.PASEO_AGENT_ID);
-  if (!newWorkspace && callerAgentId) {
-    return { cwd, callerAgentId };
+  if (!newWorkspace && callerScopedAgentId) {
+    return { cwd, callerAgentId: callerAgentId || callerScopedAgentId };
   }
 
   const ambientWorkspaceId = newWorkspace ? undefined : clean(env?.PASEO_WORKSPACE_ID);
@@ -287,6 +303,7 @@ export async function resolveRunWorkspace(
         await resolveExistingRunWorkspace(client, ambientWorkspaceId),
         cwd,
         "fast_workspace_incompatible",
+        callerAgentId,
       );
     } catch (error) {
       if (error instanceof FastLaunchEntryError) throw error;
@@ -329,6 +346,7 @@ export async function resolveRunWorkspace(
     },
     cwd,
     "fast_workspace_create_failed",
+    callerAgentId,
   );
 }
 
@@ -538,6 +556,11 @@ export async function createFastAgent(payload, { internals, client } = {}) {
   }
 
   let workspace = null;
+  // Resolve parentage once, independently from workspace placement. The CLI passes this caller on
+  // every create branch; `envForWorkspace` remains an injectable workspace-resolution environment.
+  const callerAgentId = clean(
+    valid.callerAgentId ?? process.env.PASEO_AGENT_ID ?? valid.envForWorkspace?.PASEO_AGENT_ID,
+  );
   try {
     await probeFastCapability(daemon, valid);
     workspace = await resolveRunWorkspace(
@@ -546,6 +569,7 @@ export async function createFastAgent(payload, { internals, client } = {}) {
       valid.cwd,
       {
         env: valid.envForWorkspace ?? process.env,
+        callerAgentId,
         resolveExistingRunWorkspace: loaded.resolveExistingRunWorkspace,
         buildWorkspaceSource: loaded.buildWorkspaceSource,
       },
@@ -601,7 +625,7 @@ function isDirectEntry() {
 if (isDirectEntry()) {
   void main().catch((error) => {
     const reason = error?.reason || "fast_bridge_failed";
-    process.stderr.write(`${FAST_LAUNCH_ERROR_PREFIX}\t${reason}\t${errorMessage(error)}\n`);
+    process.stderr.write(`${FAST_LAUNCH_ERROR}\t${reason}\t${errorMessage(error)}\n`);
     process.exitCode = 1;
   });
 }

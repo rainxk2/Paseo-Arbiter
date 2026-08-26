@@ -377,8 +377,10 @@ function rolePrompt({ role, dir, brief, out, task, worktree, repo }) {
   // The implementer is deliberately told neither the repository path nor the worktree rule here.
   // The rule — work only in your own worktree, never edit through an absolute path into another
   // checkout — is stated in the orchestration-role skill's implementer section, word for word. It
-  // was stated in both places until the duplication cost 269 characters of a command line capped
-  // near 2000 and a real dispatch refused at 2056. The path omission is still enforced by test.
+  // was stated in both places until the duplication cost 269 characters of a command line that was
+  // then capped at 2000, and a real dispatch refused at 2056. The cap is 6000 now, but the omission
+  // is kept on its own merits and is still enforced by test: role prompts are budgeted well under
+  // the transport ceiling, and the shortest correct prompt is the one that survives the next rule.
 
 
   // A reviewer that is not told where the work is reviews the main checkout, finds no diff, and
@@ -398,8 +400,9 @@ function rolePrompt({ role, dir, brief, out, task, worktree, repo }) {
   // reaches the prompt, so they stay stated here rather than only in the skill: an implementer
   // once edited the main checkout while its worktree stayed empty, and once left a correct change
   // unstaged so the merge took nothing. The skill's implementer section carries the reasoning; the
-  // prompt carries only the rule, because the whole prompt is one command-line argument capped
-  // near 2000 characters and the prose cost more than a third of it.
+  // prompt carries only the rule, because the whole prompt is one command-line argument and these
+  // prompts are held to a 1200-character budget of their own, well under the transport's ceiling.
+  // The prose cost more than a third of that budget.
   if (role === "implementer") {
     parts.push(
       "Work only in your own git worktree. Never edit through an absolute path into another" +

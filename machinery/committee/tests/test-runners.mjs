@@ -157,7 +157,9 @@ section("orchestration — each role is told where its work is");
   // The whole prompt travels as one command-line argument, and the runner has no other way to send
   // it: `paseo run` takes the prompt positionally, with no file or stdin option. A real dispatch
   // refused at 2056 characters after one rule was added, and the orchestrator had to invent a
-  // short-path directory alias mid-run to get back under. Budget the prompt against realistic
+  // short-path directory alias mid-run to get back under. (That refusal was against the old
+  // 2000-character transport ceiling; the ceiling is 6000 now, but this budget is deliberately
+  // independent of it and does not move when it does.) Budget the prompt against realistic
   // paths so the next addition fails here, where it is cheap, instead of at launch, where it is
   // not. Raising this number is a decision, not a fix — the room it buys is not free.
   const PROMPT_BUDGET = 1200;
@@ -1026,6 +1028,99 @@ section("loop — the escalated question and the repeat brake");
     "an unrelated question is not",
   );
   rmSync(dir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- loop: stage launch length
+
+// The driver's stage prompts are the longest thing this system puts on a command line, and the only
+// ones that grow with the chain: each escalation appends a question, kept at up to 400 characters,
+// to the next orchestrator prompt. Nothing measured them before, and with the old 2000-character
+// ceiling a single escalation was already enough to refuse the next launch as command_line_too_long
+// — a chain dying at its last stage, hours in, over the length of a sentence.
+//
+// Two separate things are asserted here and they must not be collapsed into one:
+//
+//   * a chain-length launch fits under the transport ceiling — the guard that decides whether the
+//     stage can start at all;
+//   * the base launch fits STAGE_LAUNCH_BUDGET, a tighter number owned by this test.
+//
+// The second exists because the first stops being informative as the ceiling rises. At a 6000
+// ceiling a 1433-character launch has 4567 characters of slack, so the ceiling alone would let the
+// base prompt triple unnoticed. Raising STAGE_LAUNCH_BUDGET is a decision, not a fix — the same
+// rule as PROMPT_BUDGET above, and for the same reason.
+section("loop — a stage launch fits the ceiling, and the base prompt fits a tighter budget");
+{
+  const s = src("arbiter-loop/loop-run.mjs");
+  const orchestratorPrompt = new Function(`${lift(s, "orchestratorPrompt")}; return orchestratorPrompt;`)();
+
+  const STAGE_LAUNCH_BUDGET = 1600;
+  // Fixed, realistic, machine-independent paths: a chain directory inside a real repository, and a
+  // CLI at the shape and depth of the installed Windows shim. The measurement must not depend on
+  // whose machine runs the suite, so resolvePaseo() is deliberately not used.
+  const CLI = String.raw`C:\Users\Someone\AppData\Local\Programs\Paseo\resources\bin\paseo.cmd`;
+  const RUN = String.raw`C:\Users\Someone\Documents\Arbiter\.committee\chains\generated-project\run-014`;
+  const VERDICT = RUN.replace("run-014", String.raw`judgement-003\j003-verdict.md`);
+  const REPO_PATH = String.raw`C:\Users\Someone\Documents\Arbiter`;
+
+  // Mirrors runDriver's argument vector for an orchestrator stage, flag for flag.
+  const launchLength = (prompt) => {
+    const args = [
+      "run", "--provider", "claude", "--model", "claude-opus-5",
+      "--thinking", "high", "--mode", "bypassPermissions",
+      "-d", "--cwd", RUN, "--title", "Loop Orchestrator R014",
+      "--label", "chain=generated-project", "--label", "stage=orchestrator", "--label", "run=r014",
+      "--json", prompt,
+    ];
+    return [TRANSPORT.winQuote(CLI), ...args.map(TRANSPORT.winQuote)].join(" ").length;
+  };
+  const launchWith = (n) =>
+    launchLength(
+      orchestratorPrompt({
+        dir: RUN,
+        runNo: 14,
+        repo: REPO_PATH,
+        verdictFile: VERDICT,
+        // escalationQuestion() slices every question to 400 characters; that is the worst case.
+        askedQuestions: Array.from({ length: n }, (_, i) => `q${i}`.padEnd(400, "x")),
+      }),
+    );
+
+  const base = launchWith(0);
+  check(base <= STAGE_LAUNCH_BUDGET, `base orchestrator launch fits its own budget (${base}/${STAGE_LAUNCH_BUDGET})`);
+
+  // The regression this ceiling was raised for. A chain that escalates several times must still be
+  // able to launch its next stage. Asserted against the real constant, so the guard stays live: if
+  // the prompt grows past what the ceiling allows, this fails here rather than at launch.
+  for (const n of [1, 2, 3]) {
+    const len = launchWith(n);
+    check(
+      len <= TRANSPORT.MAX_COMMAND_LINE,
+      `orchestrator launch with ${n} asked question(s) fits the ceiling (${len}/${TRANSPORT.MAX_COMMAND_LINE})`,
+    );
+  }
+
+  // ...and proof that the assertion above is not vacuous. These same launches were refused by the
+  // ceiling this branch replaced, which is the entire reason the number moved. If a future change
+  // shrinks the prompt enough that one asked question fits in 2000 again, this fails and the
+  // regression case above should be re-derived rather than quietly kept.
+  const OLD_CEILING = 2000;
+  check(launchWith(1) > OLD_CEILING, `one asked question did not fit the old ${OLD_CEILING} ceiling (${launchWith(1)})`);
+
+  // The growth rate is the thing that makes the ceiling reachable, so pin it. A question is capped
+  // at 400 characters; anything appended per-question beyond that framing is a design change.
+  const perQuestion = launchWith(3) - launchWith(2);
+  check(
+    perQuestion >= 400 && perQuestion <= 420,
+    `each further asked question costs about one question's length (${perQuestion})`,
+  );
+
+  // The headroom the new ceiling actually buys, stated as a test so it cannot silently evaporate.
+  const rounds = (() => {
+    let n = 0;
+    while (launchWith(n + 1) <= TRANSPORT.MAX_COMMAND_LINE && n < 50) n++;
+    return n;
+  })();
+  check(rounds >= 8, `the ceiling admits at least 8 escalation rounds (admits ${rounds})`);
 }
 
 // ---------------------------------------------------------------- fast mode: config boundaries, launch vectors, and blinding

@@ -116,15 +116,39 @@ export function winQuote(value) {
   return `"${s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1")}"`;
 }
 
-// Judgement 002, converged verdict: guard the whole argument vector, not the prompt alone. Moving
-// one argument into a file would still leave --model, --mode, --cwd and --title crossing cmd.exe.
-// Reject rather than extend the quoting: winQuote implements the argv rule correctly and cannot be
-// made to cover shell metacharacters.
+// Guard the whole argument vector, not the prompt alone. Moving one argument into a file would
+// still leave --model, --mode, --cwd and --title crossing cmd.exe. Reject rather than extend the
+// quoting: winQuote implements the argv rule correctly and cannot be made to cover shell
+// metacharacters.
 //
 // Newlines are rejected everywhere — a single-line prompt is a protocol invariant, not only a
 // Windows constraint. Percent expansion and the length ceiling are cmd.exe behaviours and are
 // checked on Windows only, where a POSIX path containing `%` is legitimate and ARG_MAX is millions.
-export const MAX_COMMAND_LINE = 2000; // 4x margin against cmd.exe's 8191
+
+// The wall this ceiling stands back from is 7919 characters, measured. It is NOT cmd.exe's
+// documented 8191: two expansions sit between the string measured below and the one that breaks.
+//
+//   1. `shell: true` makes Node run `cmd.exe /d /s /c "<line>"` — a fixed +39 characters.
+//   2. The Windows CLI is a .cmd whose last line re-expands `%*`, building a NEW line in which our
+//      `"<cli>" ` (68 chars) has become a 340-character prefix naming Paseo.exe, the node
+//      entrypoint runner and the CLI entry. Net +272, and invisible to the caller.
+//
+// 8191 applies to both lines and the batch line is the binding one, so in the units measured below
+// the wall is 8191 − 340 + 68 = 7919. Verified by execution against a replica shim: 7919 launches
+// with an argv identical to what was sent; 7920 dies with exit 255 "The input line is too long."
+// Nothing truncates silently — the target either runs intact or never starts — so this ceiling buys
+// a named `command_line_too_long` instead of a cryptic exit 255. It is a diagnosis feature, not a
+// corruption guard, which is the argument against paying for margin with refused launches.
+//
+// The wall moves 2 characters per character of install-path depth (the resources directory appears
+// three times in the expanded prefix and the CLI path once here) and 1:1 with vendor growth in that
+// last line. It is 7887 via the `~/.local/bin\paseo.cmd` fallback shim, which adds a `call` stage.
+//
+// 6000 leaves 1919 characters of allowance. Install-path depth cannot consume it — MAX_PATH caps
+// the whole path at 260 — and it absorbs nearly 6x growth in the shim's last line, and clears the
+// 7887 fallback. It admits ten of the driver's escalation rounds, so the next prompt that grows
+// does not land back here. Raising it is a decision, not a fix: the room it buys is not free.
+export const MAX_COMMAND_LINE = 6000;
 
 export function assertShellSafe(cli, args) {
   const preview = (s) => (s.length > 120 ? `${s.slice(0, 120)}…` : s);

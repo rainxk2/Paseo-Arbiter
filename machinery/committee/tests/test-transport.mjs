@@ -585,10 +585,36 @@ section("assertShellSafe");
   const pct = T.assertShellSafe(cli, ["run", "C:\\x%TEMP%\\y"]);
   if (process.platform === "win32") {
     eq(pct.reason, "argument_contains_percent", "a percent pair is rejected on Windows");
-    eq(T.assertShellSafe(cli, ["run", "x".repeat(2100)]).reason, "command_line_too_long", "an over-long line is rejected");
+
+    // Both refusal fixtures are derived from the ceiling, never hard-coded. They were sized for a
+    // 2000-character ceiling once; raising the constant past their fixed length would have turned
+    // them into assertions that can never fail, which is the quiet way a guard stops guarding.
+    const OVER = T.MAX_COMMAND_LINE + 100;
+    eq(
+      T.assertShellSafe(cli, ["run", "x".repeat(OVER)]).reason,
+      "command_line_too_long",
+      "an over-long line is rejected",
+    );
     // The ceiling is measured on the *quoted* form; a backslash-heavy path grows under quoting.
-    const many = Array.from({ length: 60 }, () => "C:\\a\\b\\c\\d\\e\\f\\g\\h\\i\\j\\k\\l\\m\\n\\o\\p\\q\\r\\s\\t");
+    const HEAVY = "C:\\a\\b\\c\\d\\e\\f\\g\\h\\i\\j\\k\\l\\m\\n\\o\\p\\q\\r\\s\\t";
+    const quotedWidth = T.winQuote(HEAVY).length + 1; // + the joining space
+    check(quotedWidth > HEAVY.length, `quoting inflates a backslash path (${HEAVY.length} → ${T.winQuote(HEAVY).length})`);
+    const many = Array.from({ length: Math.ceil(OVER / quotedWidth) }, () => HEAVY);
     eq(T.assertShellSafe(cli, many).reason, "command_line_too_long", "many quoted paths trip the ceiling");
+
+    // The refusals above pass for a ceiling of any size, including one accidentally set to zero.
+    // This is the case that pins the ceiling from below: a vector just under it must be accepted,
+    // so the constant has to be a real budget rather than merely a small number.
+    const fixed = T.winQuote(cli).length + 1 + T.winQuote("run").length + 1;
+    const justUnder = "x".repeat(T.MAX_COMMAND_LINE - fixed - 2);
+    const underLine = [T.winQuote(cli), T.winQuote("run"), T.winQuote(justUnder)].join(" ");
+    eq(underLine.length, T.MAX_COMMAND_LINE, "fixture sits exactly on the ceiling");
+    eq(T.assertShellSafe(cli, ["run", justUnder]).ok, true, "a vector exactly on the ceiling is accepted");
+    eq(
+      T.assertShellSafe(cli, ["run", `${justUnder}x`]).reason,
+      "command_line_too_long",
+      "one character over the ceiling is refused",
+    );
   } else {
     eq(pct.ok, true, "a percent is allowed off Windows, where it is not a metacharacter");
   }

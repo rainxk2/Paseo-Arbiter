@@ -110,7 +110,12 @@ const SlotSchema = z.object({
   // card that saves cleanly and then changes nothing has to say so where it is edited. This field
   // is not decoration: SlotSchema is a z.object, which strips unknown keys, so without it the
   // server's value would vanish on the wire and the badge would silently never render.
-  scope: z.string(),
+  //
+  // Defaulted rather than required, because the two sides can be different ages. A client newer
+  // than the daemon's installed server receives slots with no `scope` at all; required, that fails
+  // SlotSchema and the whole settings panel renders nothing. The cost of a skew has to be the badge,
+  // not the surface it explains.
+  scope: z.string().default(""),
   file: ConfigNameSchema,
   provider: z.string(),
   model: z.string(),

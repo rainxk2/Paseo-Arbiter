@@ -150,6 +150,31 @@ try {
     const rpcSource = readFileSync(path.resolve(HERE, "../../../committee-plugin/rpc.ts"), "utf8");
     const slotSchema = rpcSource.slice(rpcSource.indexOf("const SlotSchema"), rpcSource.indexOf("});", rpcSource.indexOf("const SlotSchema")));
     check(/\bscope:\s*z\.string\(\)/.test(slotSchema), "SlotSchema declares scope, so the server's value is not stripped in transit");
+    // Required, the field turns a version skew into a dead panel: a client newer than the daemon's
+    // installed server receives slots with no `scope`, SlotSchema refuses the whole payload, and the
+    // settings surface renders nothing at all rather than losing one badge.
+    check(
+      /\bscope:\s*z\.string\(\)\.default\(""\)/.test(slotSchema),
+      "and defaults it, so a server that does not send it costs a badge rather than the panel",
+      slotSchema.slice(slotSchema.indexOf("scope:"), slotSchema.indexOf("scope:") + 60),
+    );
+
+    // Both renderings of the scope were deletable in silence. `noUnusedLocals` is off, so a
+    // ScopePill nobody calls and a SCOPE_BADGE nobody reads raise nothing from typecheck, and no
+    // suite read the surface: a verifier removed the element and the sentence together and run-all
+    // and typecheck both stayed green. The badge and that sentence *are* the fix for the reported
+    // bug — a user editing a card that silently does nothing — so they are asserted against the
+    // shipped source, the same way the Fast helper below is.
+    const surface = readFileSync(CLIENT, "utf8");
+    check(/\{slot\.scope\s*\?\s*<ScopePill/.test(surface), "the scope badge is rendered for a scoped slot, not merely defined");
+    check(
+      /\{slot\.scope\s*\?\s*<Text[^>]*>\{slot\.scope\}<\/Text>/.test(surface),
+      "and the sentence that says what the badge costs is rendered beside it",
+    );
+    check(
+      /function ScopePill[\s\S]{0,600}\{SCOPE_BADGE\}/.test(surface),
+      "the badge renders the SCOPE_BADGE text rather than a second copy of it",
+    );
 
     // A new SLOTS field must stay out of the config file: writeSettingsImpl walks a fixed list of
     // names, and this is the check that says so rather than assuming it.

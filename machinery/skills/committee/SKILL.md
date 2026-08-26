@@ -59,6 +59,12 @@ judgement directory — and uses that record for later rounds and final disclosu
 diagnosing a failed round reads the judgement directory, and a pin stored there has leaked
 composition before.
 
+Each seat may also set `fast` to the boolean `true` or `false`; the key is optional and absent means
+off. The pin freezes that choice at the first spawn, so changing `seats.json` does not change a
+judgement already in progress. A present non-boolean is refused before any launch with the named
+`seats_config_invalid` result; a hand-corrupted pin is refused as `pin_fast_invalid`. Pins from
+before the flag existed treat its absence as off and are not migrated.
+
 The Arbiter model is a launcher concern, not a committee-config concern. Whatever launches the
 Arbiter decides its model. Do not build any launcher default now. An Arbiter knowing its own model
 is not a blinding violation: blinding withholds C1 and C2 from it, not its own identity. If a
@@ -130,6 +136,12 @@ was left untouched: it is complete, not live, and not dead. `launch_timeout` mea
 bound expired; inspect `--submissions` and `--liveness` before deciding whether to retry.
 `blocked_on_permission` means a permission request persisted through the short grace period; no
 approver will clear it, so fix the configured mode or stop and re-dispatch the seat deliberately.
+
+A fast seat can additionally refuse with `fast_mode_unsupported`,
+`fast_mode_unsupported_provider`, `fast_mode_unsupported_model`,
+`fast_mode_capability_unanswerable`, `fast_bridge_*`, `fast_creation_rejected`,
+`fast_workspace_incompatible`, or another named runtime refusal. Fast is never included as a
+configuration field in spawn results, and successful results still carry no provider or model.
 
 `alreadyRunning` is a duplicate-launch refusal. Its `detail` says what blocked the launch:
 `running` means stop that named member with `--stop-round`; `permission` means stop it and repair
@@ -585,10 +597,10 @@ judgement:
 node SPAWN --dir DIR --judgement 1 --disclose-seats
 ```
 
-The spawn script appends the provider, model, effort, and shared-provider result to the outcome
-file. Run it last because the Arbiter must stay blind while judging; disclosure is safe only after
-the outcome exists. The command refuses to append a second disclosure, refuses to run when no
-terminal file exists, and refuses to run when more than one exists.
+The spawn script appends the provider, model, effort, `fast on`/`fast off`, and shared-provider
+result to the outcome file. Run it last because the Arbiter must stay blind while judging;
+disclosure is safe only after the outcome exists. The command refuses to append a second disclosure,
+refuses to run when no terminal file exists, and refuses to run when more than one exists.
 
 When `DIR/adoption-intent.md` exists, write `jNNN-ready.json` immediately after disclosure. Write it
 atomically by writing a temporary file in `DIR` and renaming it. The JSON must contain exactly

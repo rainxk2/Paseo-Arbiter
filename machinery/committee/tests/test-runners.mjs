@@ -5,7 +5,8 @@
 // source by name and evaluated. That is deliberate: it tests the shipped text rather than a copy,
 // so a change to the runner is a change to what is tested here.
 
-import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { copyFileSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, appendFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import os from "node:os";
 import { IS_REPOSITORY_LAYOUT, REPO_MARKER, TEST_ROOTS, pathToFileURL } from "./test-roots.mjs";
@@ -67,6 +68,7 @@ section("committee — the member prompt is the contract with a seat");
   check(p1.includes("round-2/document-2.md"), "names the round document to read");
   check(/analysis only/i.test(p1), "states the analysis-only rule");
   check(/Do not read the committee skill/i.test(p1), "keeps the Arbiter's guide away from the member");
+  check(/paseo daemon stop/.test(p1), "member prompt carries the daemon safety rule");
 
   // The one invariant everything else serves: both seats get the same bytes but their own id.
   eq(p1.split("c1").join("SEAT"), p2.split("c2").join("SEAT"), "both seats receive byte-identical input apart from the seat id");
@@ -129,6 +131,7 @@ section("orchestration — each role is told where its work is");
     check(/\.done sentinel/.test(p), `${role}: told to seal its output`);
   }
   check(/read-only work/i.test(rolePrompt({ ...base, role: "finder" })), "the finder is told its work is read-only");
+  check(/paseo daemon stop/.test(impl), "role prompt carries the daemon safety rule");
 
   // The bug this guards, found on a verification run: the finder's cwd is the run directory, which
   // holds no source. Told nothing else it reported every requested file as absent — including one
@@ -998,6 +1001,363 @@ section("loop — the escalated question and the repeat brake");
     "an unrelated question is not",
   );
   rmSync(dir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- fast mode: config boundaries, launch vectors, and blinding
+
+section("fast mode: strict config boundaries, bridge threading, and disclosure");
+{
+  const committee = src("committee/spawn-round.mjs");
+  const orchestration = src("orchestration/run-role.mjs");
+  const loop = src("arbiter-loop/loop-run.mjs");
+  const badValues = [null, 0, 1, "false", {}, []];
+
+  for (const value of [undefined, false, true, ...badValues]) {
+    const valid = TRANSPORT.assertFastMode(value, "probe.fast").ok;
+    eq(valid, value === undefined || typeof value === "boolean", `shared fast validator handles ${JSON.stringify(value)}`);
+  }
+
+  check(committee.includes("fast: s.fast === true"), "seat pins freeze fast with a strict true check");
+  check(committee.includes("assertFastMode(pin.seats?.[seat]?.fast"), "loaded seat pins validate fast before use");
+  check(committee.includes('fail("pin_fast_invalid"'), "corrupt seat pins have a named refusal");
+  check(committee.includes("cfg.fast === true") && committee.includes("launchFastAgent"), "committee fast seats use the bridge only when enabled");
+  check(committee.includes("{ timeoutMs: LAUNCH_TIMEOUT_MS }"), "committee passes its launch timeout to the bridge");
+  check(/bits\.push\(`fast \$\{s\.fast === true/.test(committee), "seat disclosure appends strict fast on/off state");
+  check(!/\bfast\b/.test(lift(committee, "seatLabels")), "fast is not added to committee labels");
+  check(!/\bfast\b/.test(lift(committee, "memberPrompt")), "fast is not added to member prompts");
+
+  check(orchestration.includes("let fast = roleCfg.fast === true"), "ordinary role runs read fast strictly");
+  check(orchestration.includes("fast = cfg.reviewer.independentFast === true"), "swapped cross-reviews read independentFast strictly");
+  check(orchestration.includes("launchFastAgent"), "role fast runs use the bridge");
+  check(orchestration.includes("newWorkspace: \"worktree\""), "fast implementer launches preserve new-worktree semantics");
+  check(orchestration.includes("worktreeSlug:") && orchestration.includes("newBranch:"), "fast implementer launches preserve slug and branch");
+
+  let fastSeatCalls = 0;
+  let ordinarySeatCalls = 0;
+  let seatShellGuards = 0;
+  let fastSeatLaunch = null;
+  const spawnSeat = new Function(
+    "memberSkillInstalled",
+    "releaseReservation",
+    "seatLabels",
+    "memberPrompt",
+    "assertShellSafe",
+    "resolvePaseo",
+    "staggerSameProvider",
+    "parseDuration",
+    "restampReservation",
+    "runPaseo",
+    "lastJsonObject",
+    "launchFastAgent",
+    "launchTimedOut",
+    "findAgentByLabels",
+    "agentIdOf",
+    "recordAgent",
+    "submissionState",
+    "awaitSeatCompletion",
+    "LAUNCH_TIMEOUT_MS",
+    `${lift(committee, "spawnSeat")}; return spawnSeat;`,
+  )(
+    () => true,
+    () => {},
+    () => ["seat=c1"],
+    () => "member prompt",
+    () => { seatShellGuards++; return { ok: true }; },
+    () => "paseo",
+    async () => {},
+    () => 60000,
+    async () => {},
+    async () => {
+      ordinarySeatCalls++;
+      return { code: 0, out: JSON.stringify({ agentId: "ordinary-agent" }), err: "" };
+    },
+    TRANSPORT.lastJsonObject,
+    async (options, dependencies) => {
+      fastSeatCalls++;
+      fastSeatLaunch = { options, dependencies };
+      return { agentId: "fast-agent", status: "running", provider: options.provider, cwd: options.cwd, title: options.title };
+    },
+    () => false,
+    async () => { throw new Error("fast success must not recover by labels"); },
+    (value) => value && value.agentId,
+    () => {},
+    () => "submitted",
+    async () => { throw new Error("submitted evidence must not wait"); },
+    60000,
+  );
+  const fastPin = {
+    seats: { c1: { provider: "codex", model: "gpt-fast", thinking: "high", mode: "full-access", fast: true } },
+    agents: {},
+    reservations: {},
+  };
+  const fastSeatResult = await spawnSeat({
+    dir: "D:\\judgement-001",
+    judgement: 1,
+    round: 1,
+    seat: "c1",
+    pin: fastPin,
+    workspace: "wks-seat",
+    timeout: "1m",
+    nonce: "nonce",
+    labels: ["seat=c1"],
+  });
+  eq(fastSeatResult.status, "submitted", "fast seat keeps the existing completion result shape");
+  eq(fastSeatCalls, 1, "fast seat calls the bridge once");
+  eq(ordinarySeatCalls, 0, "fast seat never calls paseo run");
+  eq(seatShellGuards, 0, "fast seat does not use the ordinary CLI shell guard");
+  check(
+    fastSeatLaunch && fastSeatLaunch.options.fast === true && fastSeatLaunch.options.workspace === "wks-seat",
+    "fast seat payload carries fast and its existing workspace",
+  );
+  check(
+    fastSeatLaunch && fastSeatLaunch.options.initialPrompt === "member prompt" && fastSeatLaunch.options.labels[0] === "seat=c1",
+    "fast seat payload carries the existing prompt and labels",
+  );
+  eq(fastSeatLaunch && fastSeatLaunch.dependencies.timeoutMs, 60000, "fast seat passes its launch timeout dependency");
+
+  const ordinaryPin = { seats: { c1: { provider: "codex", model: "gpt", fast: false } }, agents: {}, reservations: {} };
+  const ordinarySeatResult = await spawnSeat({
+    dir: "D:\\judgement-001",
+    judgement: 1,
+    round: 1,
+    seat: "c1",
+    pin: ordinaryPin,
+    timeout: "1m",
+    nonce: "nonce",
+    labels: ["seat=c1"],
+  });
+  eq(ordinarySeatResult.status, "submitted", "fast-off seat keeps the ordinary completion result shape");
+  eq(ordinarySeatCalls, 1, "fast-off seat uses paseo run");
+  eq(fastSeatCalls, 1, "fast-off seat never touches the bridge");
+  eq(seatShellGuards, 1, "fast-off seat uses the ordinary CLI shell guard");
+
+  let fastDriverCalls = 0;
+  let ordinaryDriverCalls = 0;
+  let driverShellGuards = 0;
+  let fastDriverLaunch = null;
+  const runDriver = new Function(
+    "assertPromptSane",
+    "assertShellSafe",
+    "resolvePaseo",
+    "staggerSameProvider",
+    "parseDuration",
+    "launchFastAgent",
+    "runPaseo",
+    "lastJsonObject",
+    "findAgentByLabels",
+    "makeProgressWatcher",
+    "readAgentState",
+    "inspectAgent",
+    "sleep",
+    "IDLE_GRACE_MS",
+    "PERMISSION_GRACE_MS",
+    `${lift(loop, "runDriver")}; return runDriver;`,
+  )(
+    () => ({ ok: true }),
+    () => { driverShellGuards++; return { ok: true }; },
+    () => "paseo",
+    async () => {},
+    () => 60000,
+    async (options, dependencies) => {
+      fastDriverCalls++;
+      fastDriverLaunch = { options, dependencies };
+      return { agentId: "fast-driver-agent", status: "running", provider: options.provider, cwd: options.cwd, title: options.title };
+    },
+    async () => {
+      ordinaryDriverCalls++;
+      throw new Error("fast driver must not use paseo run");
+    },
+    TRANSPORT.lastJsonObject,
+    async () => { throw new Error("fast driver must not recover by labels"); },
+    () => ({ sinceChange: () => 0 }),
+    () => { throw new Error("completion should see isDone first"); },
+    async () => { throw new Error("completion should see isDone first"); },
+    async () => { throw new Error("completion should see isDone first"); },
+    () => { throw new Error("completion should see isDone first"); },
+    30000,
+    15000,
+  );
+  const fastDriverResult = await runDriver({
+    kind: "arbiter",
+    prompt: "driver prompt",
+    cwd: "D:\\stage",
+    labels: ["stage=arbiter"],
+    title: "Loop Arbiter",
+    timeout: "1m",
+    cfg: { provider: "codex", model: "gpt-fast", mode: "full-access", thinking: "high", fast: true },
+    isDone: () => true,
+  });
+  check(fastDriverResult.ok && fastDriverResult.agentId === "fast-driver-agent", "fast loop stage keeps the driver result shape");
+  eq(fastDriverCalls, 1, "fast loop stage calls the bridge once");
+  eq(ordinaryDriverCalls, 0, "fast loop stage never calls paseo run");
+  eq(driverShellGuards, 0, "fast loop stage does not use the ordinary CLI shell guard");
+  check(fastDriverLaunch && fastDriverLaunch.options.fast === true, "fast loop stage payload carries fast");
+  eq(fastDriverLaunch && fastDriverLaunch.dependencies.timeoutMs, 60000, "fast loop stage passes its launch timeout dependency");
+
+  check(loop.includes("fast: false"), "loop fallback slots explicitly default fast off");
+  check(loop.includes("function loopConfigFastError"), "loop has a post-merge fast validator");
+  check(loop.includes("launchFastAgent"), "loop driver fast stages use the bridge");
+  check(loop.includes("const fastError = loopConfigFastError(cfg)"), "loop validates fast at production runChain entry");
+  check(loop.includes("fail(fastError.reason, fastError.message)"), "loop validates fast before detach");
+
+  const loopConfigFastError = new Function(
+    "assertFastMode",
+    `${lift(loop, "loopConfigFastError")}; return loopConfigFastError;`,
+  )(TRANSPORT.assertFastMode);
+  eq(
+    loopConfigFastError({ arbiter: { fast: false }, orchestrator: { fast: undefined } }),
+    null,
+    "merged loop config accepts false and absent fast",
+  );
+  for (const value of badValues) {
+    const error = loopConfigFastError({ arbiter: { fast: value }, orchestrator: { fast: false } });
+    eq(error && error.reason, "loop_config_fast_invalid", `loop rejects ${JSON.stringify(value)} by name`);
+  }
+
+  const committeePrompt = new Function(`${lift(committee, "memberPrompt")}; return memberPrompt;`)();
+  check(!/\bfast\b/i.test(committeePrompt("D:\\j", 1, "c1")), "member prompt has no fast setting");
+
+  const disclosureDir = path.join(os.tmpdir(), `runner-test-fast-disclosure-${process.pid}`);
+  rmSync(disclosureDir, { recursive: true, force: true });
+  mkdirSync(disclosureDir, { recursive: true });
+  writeFileSync(path.join(disclosureDir, "j001-verdict.md"), "# Verdict\n");
+  const modeDisclose = new Function(
+    "SEATS",
+    "loadOrCreatePin",
+    "existsSync",
+    "path",
+    "appendFileSync",
+    "savePin",
+    `${lift(committee, "modeDisclose")}; return modeDisclose;`,
+  )(
+    ["c1", "c2"],
+    () => ({
+      disclosed: false,
+      seats: {
+        c1: { provider: "claude", model: "opus", thinking: "high", fast: true },
+        c2: { provider: "codex", model: "luna", thinking: "high" },
+      },
+    }),
+    existsSync,
+    path,
+    appendFileSync,
+    () => {},
+  );
+  const disclosure = modeDisclose({ dir: disclosureDir, judgement: 1 });
+  const disclosureText = readFileSync(path.join(disclosureDir, disclosure.file), "utf8");
+  check(disclosureText.includes("fast on") && disclosureText.includes("fast off"), "disclosure records enabled and legacy/off fast states");
+  check(!/\"fast\"\s*:/.test(disclosureText), "disclosure does not add a fast config field");
+  rmSync(disclosureDir, { recursive: true, force: true });
+
+  const rolesExample = JSON.parse(readFileSync(path.join(TEST_ROOTS.committeeHome, "config", "roles.example.json"), "utf8"));
+  const seatsExample = JSON.parse(readFileSync(path.join(TEST_ROOTS.committeeHome, "config", "seats.example.json"), "utf8"));
+  check(!Object.prototype.hasOwnProperty.call(rolesExample.finder, "fast"), "roles example keeps fast absent under Option A");
+  check(!Object.prototype.hasOwnProperty.call(rolesExample.reviewer, "independentFast"), "roles example keeps independentFast absent under Option A");
+  check(!Object.prototype.hasOwnProperty.call(seatsExample.c1, "fast"), "seats example keeps fast absent under Option A");
+  for (const [name, comment] of [["roles", rolesExample.$comment], ["seats", seatsExample.$comment]]) {
+    check(/fast/.test(comment) && /independentFast/.test(comment), `${name} example documents both fast keys`);
+    check(/boolean.*(?:not string|not a string)/i.test(comment), `${name} example documents boolean rather than string`);
+    check(/absent means off/i.test(comment), `${name} example documents absent-means-off`);
+    check(/pin freezes fast/i.test(comment), `${name} example documents pin freezing`);
+    check(/refused by name/i.test(comment), `${name} example documents named non-boolean refusal`);
+  }
+
+  // Exercise the three actual entry boundaries with temporary configs. Each child exits at its
+  // config validator, before the code that resolves or invokes Paseo. This keeps the test agent-free.
+  const root = path.join(os.tmpdir(), `runner-test-fast-config-${process.pid}-${Date.now()}`);
+  const judgementDir = path.join(root, "judgement");
+  const runDir = path.join(root, "run");
+  const problem = path.join(root, "problem.md");
+  const loopRepo = path.join(root, "repo");
+  const seatsFile = path.join(root, "seats.json");
+  const rolesFile = path.join(root, "roles.json");
+  const loopHome = path.join(root, "loop-home");
+  try {
+    mkdirSync(judgementDir, { recursive: true });
+    mkdirSync(path.join(runDir, "tasks", "t001"), { recursive: true });
+    mkdirSync(loopRepo, { recursive: true });
+    mkdirSync(path.join(loopHome, "lib"), { recursive: true });
+    writeFileSync(path.join(runDir, "tasks", "t001", "brief.md"), "# Brief\n");
+    writeFileSync(problem, "# Problem\n");
+    for (const file of ["paseo-transport.mjs", "paseo-fast-launch.mjs", "fast-launch-protocol.mjs"]) {
+      copyFileSync(path.join(TEST_ROOTS.committeeHome, "lib", file), path.join(loopHome, "lib", file));
+    }
+
+    const child = (file, args, extraEnv) => spawnSync(
+      process.execPath,
+      [file, ...args],
+      { cwd: TEST_ROOTS.tests, encoding: "utf8", env: { ...process.env, ...extraEnv } },
+    );
+    const childReason = (result) => {
+      try {
+        return JSON.parse(result.stdout.trim()).reason;
+      } catch {
+        return null;
+      }
+    };
+
+    for (const value of badValues) {
+      writeFileSync(
+        seatsFile,
+        JSON.stringify({ c1: { provider: "codex", fast: value }, c2: { provider: "claude" } }),
+      );
+      const result = child(
+        TEST_ROOTS.committeeRunner,
+        ["--dir", judgementDir, "--judgement", "1", "--round", "1"],
+        { COMMITTEE_HOME: TEST_ROOTS.committeeHome, COMMITTEE_SEATS: seatsFile },
+      );
+      eq(childReason(result), "seats_config_invalid", `committee rejects ${JSON.stringify(value)} before spawn`);
+      eq(result.status, 1, `committee ${JSON.stringify(value)} exits before spawn`);
+    }
+
+    for (const value of badValues) {
+      writeFileSync(
+        rolesFile,
+        JSON.stringify({
+          finder: { provider: "codex", fast: value },
+          implementer: { provider: "claude" },
+          reviewer: { provider: "codex" },
+        }),
+      );
+      const result = child(
+        TEST_ROOTS.orchestrationRunner,
+        ["--dir", runDir, "--run", "1", "--role", "finder", "--task", "t001", "--brief", "tasks/t001/brief.md"],
+        { COMMITTEE_HOME: TEST_ROOTS.committeeHome, ORCHESTRATION_ROLES: rolesFile },
+      );
+      eq(childReason(result), "roles_config_invalid", `orchestration rejects ${JSON.stringify(value)} before spawn`);
+      eq(result.status, 1, `orchestration ${JSON.stringify(value)} exits before spawn`);
+    }
+
+    writeFileSync(
+      rolesFile,
+      JSON.stringify({ finder: { provider: "codex" }, implementer: { provider: "claude" }, reviewer: { provider: "codex", independentFast: "false" } }),
+    );
+    const independentInvalid = child(
+      TEST_ROOTS.orchestrationRunner,
+      ["--dir", runDir, "--run", "1", "--role", "finder", "--task", "t001", "--brief", "tasks/t001/brief.md"],
+      { COMMITTEE_HOME: TEST_ROOTS.committeeHome, ORCHESTRATION_ROLES: rolesFile },
+    );
+    eq(childReason(independentInvalid), "roles_config_invalid", "orchestration validates independentFast at the same boundary");
+
+    for (const value of badValues) {
+      writeFileSync(
+        path.join(loopHome, "loop.json"),
+        JSON.stringify({
+          arbiter: { provider: "claude", model: "opus", thinking: "high", mode: "bypassPermissions", fast: value },
+          orchestrator: { provider: "claude", model: "opus", thinking: "high", mode: "bypassPermissions" },
+        }),
+      );
+      const result = child(
+        TEST_ROOTS.driver,
+        ["--problem", problem, "--repo", loopRepo],
+        { COMMITTEE_HOME: loopHome },
+      );
+      eq(childReason(result), "loop_config_fast_invalid", `loop rejects ${JSON.stringify(value)} after fallback merge`);
+      eq(result.status, 1, `loop ${JSON.stringify(value)} exits before stage spawn`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 console.log(`\n${failures === 0 ? `all ${checks} runner checks passed` : `${failures} of ${checks} check(s) failed`}`);

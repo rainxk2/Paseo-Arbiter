@@ -451,6 +451,16 @@ protect here; knowing that the implementer is a particular model is useful for t
 judgement. The one exception is `--independent`: a cross-review must come from a different provider
 than the review it is checking, and the runner enforces that rather than the orchestrator choosing.
 
+Each role in `~/.committee/roles.json` may set `fast` to a boolean; absent means off. The reviewer
+also has `independentFast`, which is read separately for the provider-swapped cross-review and never
+inherits `reviewer.fast`. A present non-boolean in `fast` or `independentFast` is refused before
+reservation or launch as `roles_config_invalid`. Fast mode is created through the bridge only when
+the resolved value is exactly `true`; the ordinary `paseo run` path is unchanged otherwise. Named
+fast refusals include `fast_mode_unsupported`, `fast_mode_unsupported_provider`,
+`fast_mode_unsupported_model`, `fast_mode_capability_unanswerable`, `fast_bridge_*`,
+`fast_creation_rejected`, `fast_workspace_incompatible`, and runtime refusal names such as
+`paseo_cli_missing` and `paseo_runtime_*`.
+
 ## Rules carried over from the committee
 
 These were paid for in live failures. They apply unchanged.

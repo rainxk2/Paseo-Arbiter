@@ -238,13 +238,16 @@ reading afterwards, not a source of truth.
 
 ```json
 {
-  "arbiter":      { "provider": "claude", "model": "claude-opus-5", "thinking": "high", "mode": "bypassPermissions" },
-  "orchestrator": { "provider": "claude", "model": "claude-opus-5", "thinking": "high", "mode": "bypassPermissions" }
+  "arbiter":      { "provider": "claude", "model": "claude-opus-5", "thinking": "high", "mode": "bypassPermissions", "fast": false },
+  "orchestrator": { "provider": "claude", "model": "claude-opus-5", "thinking": "high", "mode": "bypassPermissions", "fast": false }
 }
 ```
 
 Seats and roles are configured separately, in `~/.committee/seats.json` and `roles.json`. The loop
-does not touch either: the arbiter reads neither, and the orchestrator reads only roles.
+does not touch either: the arbiter reads neither, and the orchestrator reads only roles. `fast` is
+optional on both loop slots, must be a boolean when present, and absent means off. The merged
+fallback shape supplies `fast: false`; a present non-boolean is rejected after that merge with
+`loop_config_fast_invalid`, before detach or a stage launch.
 
 ## Rules the driver enforces itself
 
@@ -262,6 +265,12 @@ does not touch either: the arbiter reads neither, and the orchestrator reads onl
 - **`paseo run` permission is a named failure.** If an agent reaches `permission` anyway, the
   transport gives it a short grace window and then records `blocked_on_permission`; the driver does
   not wait indefinitely for an approver or fence the state as healthy.
+- **Fast mode is a named, creation-time refusal.** A slot with `fast === true` uses the fast bridge
+  and requires the exact provider/model capability. It may return `fast_mode_unsupported`,
+  `fast_mode_unsupported_provider`, `fast_mode_unsupported_model`,
+  `fast_mode_capability_unanswerable`, `fast_bridge_*`, `fast_creation_rejected`,
+  `fast_workspace_incompatible`, `paseo_cli_missing`, or `paseo_runtime_*`; it never silently
+  downgrades to an ordinary launch. A false or absent flag stays on the ordinary path.
 - **Every argument is guarded** by the shared transport before any spawn: no newlines, no `%` on
   Windows, nothing over the command-line budget.
 - **Nested runners never share a label set.** The driver's agents carry `chain`/`stage`; committee

@@ -38,8 +38,18 @@ const T = await import(pathToFileURL(LIB).href);
 const {
   resolvePaseo, runPaseo, assertShellSafe, isPathShellSafe,
   lastJsonObject, readAgentState, inspectAgent, awaitCompletion, parseDuration, staggerSameProvider,
-  SPAWN_STAGGER_MS, findAgentByLabels,
+  SPAWN_STAGGER_MS, findAgentByLabels, assertFastMode,
 } = T;
+
+async function launchFastAgent(options, dependencies) {
+  try {
+    const fast = await import(pathToFileURL(path.join(path.dirname(LIB), "paseo-fast-launch.mjs")).href);
+    return await fast.launchFastAgent(options, dependencies);
+  } catch (error) {
+    if (error && typeof error === "object" && !error.reason) error.reason = "fast_bridge_unavailable";
+    throw error;
+  }
+}
 
 const SEATS = ["c1", "c2"];
 const STUB_MARKER = "<!-- committee-member evidence stub";
@@ -70,6 +80,10 @@ function readSeatsConfig() {
       fail("seats_config_invalid", `Seat ${seat} needs a provider in ${p}.`);
     }
   }
+  for (const seat of SEATS) {
+    const fast = assertFastMode(cfg[seat].fast, `${seat}.fast`);
+    if (!fast.ok) fail("seats_config_invalid", `${p}: ${fast.reason}: ${fast.detail}`);
+  }
   return cfg;
 }
 
@@ -88,8 +102,13 @@ function loadOrCreatePin(dir, judgement) {
       const pin = JSON.parse(readFileSync(p, "utf8"));
       pin.agents ||= {};
       pin.reservations ||= {};
+      for (const seat of SEATS) {
+        const fast = assertFastMode(pin.seats?.[seat]?.fast, `pin.seats.${seat}.fast`);
+        if (!fast.ok) fail("pin_fast_invalid", `${p}: ${fast.reason}: ${fast.detail}`);
+      }
       return pin;
     } catch (e) {
+      if (e && e.reason === "pin_fast_invalid") throw e;
       fail("pin_unreadable", `${p}: ${e.message}`);
     }
   }
@@ -102,6 +121,7 @@ function loadOrCreatePin(dir, judgement) {
       model: s.model ? String(s.model).trim() : null,
       thinking: s.thinking ? String(s.thinking).trim() : null,
       mode: s.mode ? String(s.mode).trim() : null,
+      fast: s.fast === true,
     };
   }
   savePin(dir, judgement, pin);
@@ -217,6 +237,8 @@ function memberPrompt(dir, round, seat) {
     `Read round-${round}/document-${round}.md in that directory and write your evidence to ` +
     `round-${round}/${seat}/evidence${round}-${seat}.md, then its .done sentinel. ` +
     `This is analysis only: do not edit the repository, its worktree, or any working file. ` +
+    // Members run inside the daemon; a restart killed two runs before they could finish judging.
+    `Never run "paseo daemon stop" or "paseo daemon restart", and never send a shutdown RPC: you are an agent inside that daemon, so stopping it kills you before it can start again and takes down every seat in this judgement. Every other paseo command is allowed. ` +
     `Do not read the committee skill; it is the Arbiter's guide, not yours.`
   );
 }
@@ -486,6 +508,17 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
     }
     return { seat, status: "member_skill_missing" };
   }
+  if (cfg.fast === true && (!cfg.provider || !cfg.model)) {
+    try {
+      await releaseReservation({ dir, judgement, round, seat, pin, nonce });
+    } catch {
+      // The reservation expires on its own; preserve the named pre-CLI failure.
+    }
+    return {
+      seat,
+      status: "fast_mode_capability_unanswerable",
+    };
+  }
   const jid = `j${String(judgement).padStart(3, "0")}`;
   const launchLabels = labels || [...seatLabels(dir, jid, round, seat), `nonce=${nonce}`];
   const args = ["run", "--provider", cfg.provider];
@@ -500,16 +533,18 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
   for (const label of launchLabels) args.push("--label", label);
   args.push("-d", "--json", memberPrompt(dir, round, seat));
 
-  const safe = assertShellSafe(resolvePaseo(), args);
-  if (!safe.ok) {
-    // Loud and diagnosable. Delivering this silently would present as an ordinary no_evidence or
-    // timeout, which points nowhere near the cause.
-    try {
-      await releaseReservation({ dir, judgement, round, seat, pin, nonce });
-    } catch {
-      // The reservation expires on its own; preserve the named pre-CLI failure.
+  if (cfg.fast !== true) {
+    const safe = assertShellSafe(resolvePaseo(), args);
+    if (!safe.ok) {
+      // Loud and diagnosable. Delivering this silently would present as an ordinary no_evidence or
+      // timeout, which points nowhere near the cause.
+      try {
+        await releaseReservation({ dir, judgement, round, seat, pin, nonce });
+      } catch {
+        // The reservation expires on its own; preserve the named pre-CLI failure.
+      }
+      return { seat, status: safe.reason, detail: safe.detail };
     }
-    return { seat, status: safe.reason, detail: safe.detail };
   }
 
   // Both seats may share a provider, and two of its processes booting together corrupt the state
@@ -519,7 +554,40 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
   // against the member's working time.
   const deadlineMs = Date.now() + parseDuration(timeout);
   await restampReservation({ dir, judgement, round, seat, pin, nonce });
-  const res = await runPaseo(args, { timeoutMs: LAUNCH_TIMEOUT_MS });
+  let res;
+  let fastError = null;
+  if (cfg.fast === true) {
+    try {
+      const launched = await launchFastAgent(
+        {
+          fast: true,
+          provider: cfg.provider,
+          model: cfg.model,
+          cwd: dir,
+          initialPrompt: memberPrompt(dir, round, seat),
+          title: `Committee ${jid.toUpperCase()} R${round} ${seat.toUpperCase()}`,
+          labels: launchLabels,
+          ...(cfg.thinking ? { thinking: cfg.thinking } : {}),
+          ...(cfg.mode ? { mode: cfg.mode } : {}),
+          ...(workspace ? { workspace } : {}),
+        },
+        { timeoutMs: LAUNCH_TIMEOUT_MS },
+      );
+      res = { code: 0, out: JSON.stringify(launched), err: "" };
+    } catch (error) {
+      fastError = error;
+      const timedOut = error?.reason === "fast_bridge_timeout";
+      res = {
+        code: timedOut ? null : 1,
+        out: "",
+        err: String(error?.message || error),
+        reason: error?.reason || "fast_bridge_failed",
+        ...(timedOut ? { timedOut: true } : {}),
+      };
+    }
+  } else {
+    res = await runPaseo(args, { timeoutMs: LAUNCH_TIMEOUT_MS });
+  }
   const parsed = lastJsonObject(res.out);
   let agentId = parsed && typeof parsed.agentId === "string" ? parsed.agentId : null;
   if (launchTimedOut(res)) {
@@ -532,12 +600,27 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
     const recoveredId = recovery && recovery.status === "found" ? agentIdOf(recovery.agent) : null;
     if (!agentId) agentId = recoveredId;
     if (agentId) await recordAgent({ dir, judgement, round, seat, pin, agentId });
-    return { seat, status: "launch_timeout", ...(agentId ? { agentId } : {}) };
+    return {
+      seat,
+      status: fastError?.reason || "launch_timeout",
+      ...(agentId ? { agentId } : {}),
+    };
   }
   if (agentId) {
     // Record the id before any evidence wait. A second invocation must see the member as soon as the
     // background launcher has made it exist, even if this invocation later dies waiting for output.
     await recordAgent({ dir, judgement, round, seat, pin, agentId });
+  }
+  if (fastError && !agentId) {
+    try {
+      await releaseReservation({ dir, judgement, round, seat, pin, nonce });
+    } catch {
+      // The reservation expires on its own; preserve the named bridge failure.
+    }
+    return {
+      seat,
+      status: fastError.reason || "fast_bridge_failed",
+    };
   }
   if (res.code !== 0 && !agentId) {
     return { seat, status: "spawn_failed", detail: (res.err || res.out).trim().slice(0, 400) };
@@ -820,6 +903,7 @@ function modeDisclose({ dir, judgement }) {
     const bits = [s.provider];
     if (s.model) bits.push(s.model);
     if (s.thinking) bits.push(`effort ${s.thinking}`);
+    bits.push(`fast ${s.fast === true ? "on" : "off"}`);
     lines.push(`- ${seat.toUpperCase()}: ${bits.join(" / ")}`);
   }
   const shared = pin.seats.c1.provider === pin.seats.c2.provider;

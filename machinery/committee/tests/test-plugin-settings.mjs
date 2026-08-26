@@ -1,0 +1,208 @@
+// The plugin settings have a small Node-compatible server surface, so this suite exercises the
+// real TypeScript implementation directly instead of copying its file format rules into a fixture.
+
+import { stripTypeScriptTypes } from "node:module";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SERVER = path.resolve(HERE, "../../../committee-plugin/committee.server.ts");
+const CLIENT = path.resolve(HERE, "../../../committee-plugin/main.client.tsx");
+
+let failures = 0;
+const check = (ok, label, detail = "") => {
+  if (!ok) failures++;
+  console.log(`${ok ? "OK  " : "FAIL"}  ${label}${detail ? `  ??${detail}` : ""}`);
+};
+
+const eq = (actual, expected, label) =>
+  check(Object.is(actual, expected), label, `expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+
+const has = (value, part, label) => check(String(value).includes(part), label, `missing ${JSON.stringify(part)} in ${JSON.stringify(value)}`);
+
+const previousHome = process.env.COMMITTEE_HOME;
+const home = mkdtempSync(path.join(os.tmpdir(), "committee-plugin-settings-"));
+process.env.COMMITTEE_HOME = home;
+
+const { fastCapabilityFromResponse, readProviderCapabilitiesImpl, readSettingsImpl, writeSettingsImpl } = await import(
+  pathToFileURL(SERVER).href,
+);
+
+function writeJson(name, value) {
+  writeFileSync(path.join(home, `${name}.json`), JSON.stringify(value, null, 2) + "\n");
+}
+
+function readJson(name) {
+  return JSON.parse(readFileSync(path.join(home, `${name}.json`), "utf8"));
+}
+
+function slotInput(key, fast) {
+  return { key, provider: "claude", model: "opus", thinking: "high", mode: "acceptEdits", fast };
+}
+
+try {
+  writeJson("seats", {
+    c1: { provider: "claude", model: "opus", thinking: "high", mode: "acceptEdits", fast: "false" },
+    c2: { provider: "codex", model: "luna", thinking: "medium", mode: "auto", fast: true },
+  });
+  writeJson("roles", {
+    reviewer: {
+      provider: "claude",
+      model: "opus",
+      thinking: "high",
+      mode: "acceptEdits",
+      independentProvider: "codex",
+      independentModel: "luna",
+      independentThinking: "medium",
+      independentMode: "auto",
+      independentFast: "false",
+    },
+  });
+  writeJson("loop", {
+    arbiter: { provider: "claude", model: "opus", thinking: "high", mode: "acceptEdits" },
+    orchestrator: { provider: "codex", model: "luna", thinking: "medium", mode: "auto" },
+  });
+
+  const malformed = readSettingsImpl();
+  const c1 = malformed.slots.find((slot) => slot.key === "c1");
+  const independent = malformed.slots.find((slot) => slot.key === "reviewer.independent");
+  eq(c1?.fast, false, 'string "false" never reads as Fast on');
+  eq(independent?.fast, false, "non-boolean independentFast reads as off");
+  has(malformed.error, "seats.json", "non-boolean error names its file");
+  has(malformed.error, "c1", "non-boolean error names its slot");
+  has(malformed.error, "fast", "non-boolean error names its key");
+  has(malformed.error, "roles.json", "independent non-boolean error names its file");
+  has(malformed.error, "reviewer.independent", "independent non-boolean error names its slot");
+  has(malformed.error, "independentFast", "independent non-boolean error names its key");
+
+  const on = writeSettingsImpl(slotInput("c1", true));
+  eq(on.ok, true, "write Fast on succeeds");
+  eq(readJson("seats").c1.fast, true, "write Fast on stores a boolean true");
+
+  const off = writeSettingsImpl(slotInput("c1", false));
+  eq(off.ok, true, "write Fast off succeeds");
+  check(!Object.prototype.hasOwnProperty.call(readJson("seats").c1, "fast"), "write Fast off deletes the key");
+
+  const independentOn = writeSettingsImpl({
+    key: "reviewer.independent",
+    provider: "codex",
+    model: "luna",
+    thinking: "medium",
+    mode: "auto",
+    fast: true,
+  });
+  eq(independentOn.ok, true, "independent reviewer write succeeds");
+  eq(readJson("roles").reviewer.independentFast, true, "independent Fast lands on the reviewer object");
+  const independentOff = writeSettingsImpl({
+    key: "reviewer.independent",
+    provider: "codex",
+    model: "luna",
+    thinking: "medium",
+    mode: "auto",
+    fast: false,
+  });
+  eq(independentOff.ok, true, "independent reviewer Fast off succeeds");
+  check(
+    !Object.prototype.hasOwnProperty.call(readJson("roles").reviewer, "independentFast"),
+    "independent Fast off deletes independentFast",
+  );
+
+  const calls = [];
+  const fakePaseo = {
+    providers: {
+      listFeatures(request) {
+        calls.push(request);
+        if (Object.prototype.hasOwnProperty.call(request, "model")) {
+          throw new Error("model must be combined into provider");
+        }
+        if (request.provider === "claude/opus") {
+          return Promise.resolve({ provider: "claude", features: [{ id: "fast_mode" }], error: null });
+        }
+        if (request.provider === "claude/fable") {
+          return Promise.resolve({ provider: "claude", features: [], error: null });
+        }
+        if (request.provider === "copilot/missing") {
+          return Promise.resolve({ provider: "copilot", error: "Provider is unavailable" });
+        }
+        return Promise.reject(new Error("timeout while probing provider"));
+      },
+    },
+  };
+  const capabilityResult = await readProviderCapabilitiesImpl(fakePaseo, {
+    pairs: [
+      { provider: "claude", model: "opus" },
+      { provider: "claude", model: "fable" },
+      { provider: "copilot", model: "missing" },
+      { provider: "codex", model: "timeout" },
+    ],
+  });
+  eq(capabilityResult.capabilities[0].status, "supported", "fast_mode feature maps to supported");
+  eq(capabilityResult.capabilities[1].status, "unsupported", "a successful list without fast_mode maps to unsupported");
+  eq(capabilityResult.capabilities[2].status, "unknown", "a provider error maps to unknown");
+  eq(capabilityResult.capabilities[3].status, "unknown", "a timeout maps to unknown");
+  has(capabilityResult.capabilities[2].reason, "unavailable", "provider error remains human-readable");
+  has(capabilityResult.capabilities[3].reason, "timeout", "timeout reason remains human-readable");
+  eq(calls.length, 4, "capability RPC probes every requested pair");
+  eq(calls[0].provider, "claude/opus", "capability RPC combines provider and model");
+  eq(calls[0].cwd, home, "capability RPC passes COMMITTEE_HOME as cwd");
+  check(!Object.prototype.hasOwnProperty.call(calls[0], "model"), "capability RPC does not pass a separate model field");
+
+  eq(
+    fastCapabilityFromResponse({ provider: "claude", model: "opus" }, { payload: { features: [{ id: "fast_mode" }] } }).status,
+    "supported",
+    "capability mapper accepts a payload wrapper",
+  );
+
+  // The helper is deliberately kept in the client file, but it has no React dependencies. Extract
+  // just that pure section so this Node suite tests the actual implementation and not a duplicate.
+  const clientSource = readFileSync(CLIENT, "utf8");
+  const helperStart = clientSource.indexOf("const FAST_UNSUPPORTED_WARNING");
+  const functionStart = clientSource.indexOf("export function fastControlState", helperStart);
+  const bodyStart = clientSource.indexOf("{", functionStart);
+  let depth = 0;
+  let functionEnd = -1;
+  for (let i = bodyStart; i < clientSource.length; i++) {
+    if (clientSource[i] === "{") depth++;
+    if (clientSource[i] === "}") {
+      depth--;
+      if (depth === 0) {
+        functionEnd = i + 1;
+        break;
+      }
+    }
+  }
+  check(helperStart >= 0 && functionStart >= 0 && functionEnd > functionStart, "client exposes the pure Fast state helper");
+  const helperSource = clientSource.slice(helperStart, functionEnd);
+  const helperModule = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(helperSource))}`);
+  const stateCases = [
+    [false, "supported", { disabled: false, danger: false, repair: false, message: null, saveDisabled: false }],
+    [true, "supported", { disabled: false, danger: false, repair: false, message: null, saveDisabled: false }],
+    [false, "unsupported", { disabled: true, danger: false, repair: false, message: "This model does not offer Fast.", saveDisabled: false }],
+    [true, "unsupported", { disabled: true, danger: true, repair: true, message: "Fast is on in this file, but the selected model does not offer it. The runner will refuse to launch this slot. Press Turn Fast off and Save, or choose a model that offers Fast.", saveDisabled: true }],
+    [false, "unknown", { disabled: true, danger: false, repair: false, message: "Fast availability could not be checked, so it stays off.", saveDisabled: false }],
+    [true, "unknown", { disabled: true, danger: false, repair: true, message: "Fast is on in this file. Availability could not be checked, so it was left as saved.", saveDisabled: false }],
+  ];
+  for (const [fast, status, expected] of stateCases) {
+    eq(
+      JSON.stringify(helperModule.fastControlState(fast, { provider: "p", model: "m", status, reason: "fixture" })),
+      JSON.stringify(expected),
+      `Fast state ${status}/${fast}`,
+    );
+  }
+} finally {
+  if (previousHome === undefined) delete process.env.COMMITTEE_HOME;
+  else process.env.COMMITTEE_HOME = previousHome;
+  rmSync(home, { recursive: true, force: true });
+}
+
+check(existsSync(SERVER), "server source remained available during the suite");
+console.log(failures === 0 ? "\nplugin settings tests passed" : `\n${failures} plugin settings test(s) failed`);
+process.exit(failures === 0 ? 0 : 1);

@@ -182,7 +182,7 @@ function readJson(name: ConfigName): Record<string, any> {
 export function readSettingsImpl() {
   const cache: Partial<Record<ConfigName, Record<string, any>>> = {};
   const load = (n: ConfigName) => (cache[n] ??= readJson(n));
-  let error: string | null = null;
+  const errors: string[] = [];
   for (const n of ["seats", "roles", "loop"] as ConfigName[]) {
     const p = configPath(n);
     if (!existsSync(p)) continue;
@@ -191,7 +191,7 @@ export function readSettingsImpl() {
     } catch (e: any) {
       // Named rather than swallowed: a file that will not parse makes every slot read as empty,
       // which looks like "nothing is configured" instead of "this file is broken".
-      error = `${n}.json is not valid JSON: ${e.message}`;
+      errors.push(`${n}.json is not valid JSON: ${e.message}`);
     }
   }
   const slots = SLOTS.map((s) => {
@@ -200,6 +200,11 @@ export function readSettingsImpl() {
       const v = obj[field(s.prefix, k)];
       return typeof v === "string" ? v : "";
     };
+    const fastKey = field(s.prefix, "fast");
+    const fastValue = obj[fastKey];
+    if (Object.prototype.hasOwnProperty.call(obj, fastKey) && typeof fastValue !== "boolean") {
+      errors.push(`${s.file}.json slot ${s.key} key ${fastKey} must be a boolean`);
+    }
     return {
       key: s.key,
       group: s.group,
@@ -210,9 +215,10 @@ export function readSettingsImpl() {
       model: get("model"),
       thinking: get("thinking"),
       mode: get("mode"),
+      fast: fastValue === true,
     };
   });
-  return { home: committeeHome(), slots, error };
+  return { home: committeeHome(), slots, error: errors.length ? errors.join(" | ") : null };
 }
 
 /**
@@ -229,6 +235,7 @@ export function writeSettingsImpl(input: {
   model: string;
   thinking: string;
   mode: string;
+  fast: boolean;
 }) {
   const slot = SLOTS.find((s) => s.key === input.key);
   if (!slot) return { ok: false, error: `unknown slot: ${input.key}` };
@@ -253,9 +260,86 @@ export function writeSettingsImpl(input: {
     if (value) obj[k] = value;
     else delete obj[k];
   }
+  const fastKey = field(slot.prefix, "fast");
+  if (input.fast === true) obj[fastKey] = true;
+  else delete obj[fastKey];
   mkdirSync(path.dirname(p), { recursive: true });
   writeFileSync(p, JSON.stringify(doc, null, 2) + "\n");
   return { ok: true, error: null };
+}
+
+const FAST_FEATURE_ID = "fast_mode";
+
+type ProviderModelPair = { provider: string; model: string };
+type FastCapability = ProviderModelPair & {
+  status: "supported" | "unsupported" | "unknown";
+  reason: string;
+};
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (error && typeof error === "object") {
+    const value = error as { message?: unknown; error?: unknown };
+    if (typeof value.message === "string") return value.message;
+    if (typeof value.error === "string") return value.error;
+  }
+  return String(error);
+}
+
+/** Maps a successful feature list or a caught provider failure to the UI's three-state contract. */
+export function fastCapabilityFromResponse(pair: ProviderModelPair, response: unknown): FastCapability {
+  const payload =
+    response && typeof response === "object" && "payload" in response && response.payload && typeof response.payload === "object"
+      ? response.payload
+      : response;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return {
+      ...pair,
+      status: "unknown",
+      reason: "Fast availability could not be checked: the provider returned no feature list.",
+    };
+  }
+
+  const value = payload as { error?: unknown; features?: unknown };
+  if (value.error !== undefined && value.error !== null && String(value.error).trim()) {
+    return {
+      ...pair,
+      status: "unknown",
+      reason: `Fast availability could not be checked: ${errorText(value.error)}`,
+    };
+  }
+  if (!Array.isArray(value.features)) {
+    return {
+      ...pair,
+      status: "unknown",
+      reason: "Fast availability could not be checked: the provider returned no feature list.",
+    };
+  }
+  if (value.features.some((feature: any) => feature?.id === FAST_FEATURE_ID)) {
+    return { ...pair, status: "supported", reason: "This model offers Fast." };
+  }
+  return { ...pair, status: "unsupported", reason: "This model does not offer Fast." };
+}
+
+/** Probes each requested provider/model through the daemon's already-open Paseo handle. */
+export async function readProviderCapabilitiesImpl(
+  paseo: any,
+  input: { pairs: ProviderModelPair[] },
+): Promise<{ capabilities: FastCapability[] }> {
+  const capabilities = await Promise.all(
+    input.pairs.map(async (pair) => {
+      const response = await Promise.resolve()
+        .then(() =>
+          paseo.providers.listFeatures({
+            provider: `${pair.provider}/${pair.model}`,
+            cwd: committeeHome(),
+          }),
+        )
+        .catch((error: unknown) => ({ error: errorText(error) }));
+      return fastCapabilityFromResponse(pair, response);
+    }),
+  );
+  return { capabilities };
 }
 
 /**

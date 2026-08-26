@@ -14,6 +14,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SUITES = [
   ["transport", "test-transport.mjs", []],
   ["runners", "test-runners.mjs", []],
+  ["plugin settings", "test-plugin-settings.mjs", []],
   ["escalation brake", "test-escalation-brake.mjs", [path.join(HERE, "fixtures-escalation")]],
   ["loop reopen", "test-reopen.mjs", []],
 ];

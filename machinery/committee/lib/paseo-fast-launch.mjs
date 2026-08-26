@@ -1,11 +1,15 @@
-// Ordinary-process side of the opt-in fast-mode bridge.
+// Ordinary-process side of the launch bridge. Every launch — fast or not — rides this path: the
+// prompt travels in a mode-0600 payload file, the child is spawned shell:false through Paseo's own
+// node runtime, and the daemon creates the agent in-process. `fast` is a featureValues flag inside
+// the payload, not a routing decision. The fast_* module and error names are kept for
+// compatibility with installed mirrors.
 
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { FAST_LAUNCH_ERROR } from "./fast-launch-protocol.mjs";
+import { FAST_LAUNCH_ERROR, decodeBridgeFailureMessage } from "./fast-launch-protocol.mjs";
 import { parseJsonObject, resolvePaseoRuntime, TransportError } from "./paseo-transport.mjs";
 
 export const FAST_ENTRY_FILENAME = "fast-launch-entry.mjs";
@@ -22,8 +26,17 @@ export class FastLaunchError extends TransportError {
 }
 
 function errorMessage(error) {
-  if (error instanceof Error) return error.message;
-  if (error && typeof error === "object" && typeof error.message === "string") return error.message;
+  if (error instanceof Error) return error.message || String(error);
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object") {
+    if (typeof error.message === "string" && error.message) return error.message;
+    try {
+      const serialized = JSON.stringify(error);
+      if (typeof serialized === "string" && serialized !== "{}") return serialized;
+    } catch {
+      /* circular or otherwise non-serializable: fall through to String */
+    }
+  }
   return String(error);
 }
 
@@ -38,10 +51,10 @@ function nonEmptyString(value) {
 export function createFastLaunchPayload(options, runtime, entryPath) {
   const prompt = options?.initialPrompt ?? options?.prompt;
   if (!nonEmptyString(prompt)) {
-    throw new FastLaunchError("fast_payload_invalid", "Fast launch requires a non-empty initial prompt");
+    throw new FastLaunchError("fast_payload_invalid", "The launch bridge requires a non-empty initial prompt");
   }
   if (!runtime || !nonEmptyString(runtime.asar ?? runtime.cliRoot)) {
-    throw new FastLaunchError("fast_runtime_unavailable", "Fast launch has no resolved Paseo app.asar");
+    throw new FastLaunchError("fast_runtime_unavailable", "The launch bridge has no resolved Paseo app.asar");
   }
   return {
     ...options,
@@ -56,9 +69,11 @@ export function createFastLaunchPayload(options, runtime, entryPath) {
 
 export function parseBridgeFailure(stderr) {
   const text = String(stderr || "");
-  const match = text.match(new RegExp(`${FAST_LAUNCH_ERROR}\\t([^\\t\\r\\n]+)\\t([^\\r\\n]*)`));
+  // The message alternative prefers a JSON-encoded field (see encodeBridgeFailure) and falls back
+  // to raw first-line capture so an old-format mirror still parses during a mixed deploy.
+  const match = text.match(new RegExp(`${FAST_LAUNCH_ERROR}\\t([^\\t\\r\\n]+)\\t("(?:[^"\\\\]|\\\\.)*"|[^\\r\\n]*)`));
   if (!match) return null;
-  return { reason: match[1], message: match[2] || "Fast launch bridge failed" };
+  return { reason: match[1], message: decodeBridgeFailureMessage(match[2]) || "Launch bridge failed" };
 }
 
 function waitForBridge(child, timeoutMs = 0) {
@@ -92,6 +107,10 @@ function waitForBridge(child, timeoutMs = 0) {
 
 function validateRunResult(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  // workspaceId and created are optional additions over run --json's shape: the entry reports the
+  // workspace it resolved or created, because the bridge emits no "Created workspace" preamble.
+  if (value.workspaceId !== undefined && !nonEmptyString(value.workspaceId)) return false;
+  if (value.created !== undefined && value.created !== true) return false;
   return nonEmptyString(value.agentId) &&
     nonEmptyString(value.status) &&
     nonEmptyString(value.provider) &&
@@ -106,8 +125,10 @@ function validateRunResult(value) {
  * and `payloadDirectory` can observe the exact launch vector without touching a live daemon.
  */
 export async function launchFastAgent(options = {}, dependencies = {}) {
-  if (options.fast !== true) {
-    throw new FastLaunchError("fast_mode_not_requested", "The fast bridge may only be called for fast === true");
+  // Fast is a payload flag, not a routing decision: the bridge carries every launch. The flag must
+  // still be an explicit boolean so a truthiness bug cannot silently enable or disable fast mode.
+  if (typeof options.fast !== "boolean") {
+    throw new FastLaunchError("fast_payload_invalid", "The launch bridge requires a boolean fast flag");
   }
   const resolveRuntime = dependencies.resolveRuntime ?? resolvePaseoRuntime;
   let runtime;
@@ -166,10 +187,16 @@ export async function launchFastAgent(options = {}, dependencies = {}) {
     }
     if (result.code !== 0) {
       const failure = parseBridgeFailure(result.err);
-      throw new FastLaunchError(
+      const stderrText = result.err.trim();
+      // The untruncated stderr rides along as the cause so no framing bug in the marker line can
+      // ever again reduce a daemon rejection to its first character.
+      const error = new FastLaunchError(
         failure?.reason || "fast_bridge_unavailable",
-        failure?.message || result.err.trim() || `Paseo fast bridge exited with code ${result.code}`,
+        failure?.message || stderrText || `Paseo launch bridge exited with code ${result.code}`,
+        stderrText ? { cause: new Error(stderrText) } : {},
       );
+      error.stderr = result.err;
+      throw error;
     }
     const parsed = parseJsonObject(result.out);
     if (!validateRunResult(parsed)) {
@@ -187,5 +214,8 @@ export async function launchFastAgent(options = {}, dependencies = {}) {
   }
 }
 
+// Neutral name for the bridge now that it carries every launch; the fast-named exports remain for
+// callers installed before the conversion.
+export const launchAgent = launchFastAgent;
 export const launchPaseoFast = launchFastAgent;
 export const runFastLaunch = launchFastAgent;

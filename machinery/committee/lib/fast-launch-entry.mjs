@@ -1,4 +1,6 @@
-// The in-runtime half of the fast-mode bridge.
+// The in-runtime half of the launch bridge. Every launch — fast or not — arrives here as a payload
+// file; `fast` decides only whether the capability probe runs and whether featureValues carries
+// fast_mode. The fast_* file, export, and reason names are kept for mirror compatibility.
 //
 // This file is intentionally dependency-light. It is loaded by Paseo.exe's Electron/Node
 // entrypoint, not by the ordinary committee process, and imports the installed CLI internals only
@@ -7,7 +9,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { FAST_LAUNCH_ERROR } from "./fast-launch-protocol.mjs";
+import { FAST_LAUNCH_ERROR, encodeBridgeFailure } from "./fast-launch-protocol.mjs";
 
 export const FAST_FEATURE_ID = "fast_mode";
 export { FAST_LAUNCH_ERROR };
@@ -23,10 +25,19 @@ export class FastLaunchEntryError extends Error {
 }
 
 function errorMessage(error) {
-  if (error instanceof Error) return error.message;
+  if (error instanceof Error) return error.message || String(error);
+  if (typeof error === "string") return error;
   if (error && typeof error === "object") {
-    if (typeof error.message === "string") return error.message;
-    if (typeof error.error === "string") return error.error;
+    if (typeof error.message === "string" && error.message) return error.message;
+    if (typeof error.error === "string" && error.error) return error.error;
+    // A structured rejection with no message field serializes rather than degrading to
+    // "[object Object]": the caller diagnoses from this text.
+    try {
+      const serialized = JSON.stringify(error);
+      if (typeof serialized === "string" && serialized !== "{}") return serialized;
+    } catch {
+      /* circular or otherwise non-serializable: fall through to String */
+    }
   }
   return String(error);
 }
@@ -219,7 +230,7 @@ export function buildRunWorkspaceSource(options, cwd, buildWorkspaceSource) {
   } catch (error) {
     throw new FastLaunchEntryError(
       "fast_workspace_incompatible",
-      `Fast workspace options are incompatible with the installed CLI: ${errorMessage(error)}`,
+      `Workspace options are incompatible with the installed CLI: ${errorMessage(error)}`,
       { cause: error },
     );
   }
@@ -255,7 +266,7 @@ export async function resolveRunWorkspace(
     throw new FastLaunchEntryError("fast_bridge_client_api_missing", "The daemon client is unavailable");
   }
   if (!nonEmptyString(cwd)) {
-    throw new FastLaunchEntryError("fast_workspace_incompatible", "Fast launch requires a working directory");
+    throw new FastLaunchEntryError("fast_workspace_incompatible", "A launch requires a working directory");
   }
   if (typeof resolveExistingRunWorkspace !== "function") {
     throw new FastLaunchEntryError(
@@ -328,14 +339,14 @@ export async function resolveRunWorkspace(
   } catch (error) {
     throw new FastLaunchEntryError(
       "fast_workspace_create_failed",
-      `Could not create a workspace for fast launch: ${errorMessage(error)}`,
+      `Could not create a workspace for the launch: ${errorMessage(error)}`,
       { cause: error },
     );
   }
   if (!result || !result.workspace) {
     throw new FastLaunchEntryError(
       "fast_workspace_create_failed",
-      result?.error || "The daemon did not create a workspace for fast launch",
+      result?.error || "The daemon did not create a workspace for the launch",
     );
   }
   return requireWorkspace(
@@ -357,7 +368,7 @@ function bundledPaths(runtime) {
   if (!nonEmptyString(asar)) {
     throw new FastLaunchEntryError(
       "fast_runtime_unavailable",
-      "Fast launch payload does not identify Paseo's app.asar",
+      "Launch payload does not identify Paseo's app.asar",
     );
   }
   const cliRoot = path.join(asar, "node_modules", "@getpaseo", "cli");
@@ -432,11 +443,11 @@ function parsePayloadFile(payloadFile) {
   if (!nonEmptyString(payloadFile) || !path.isAbsolute(payloadFile)) {
     throw new FastLaunchEntryError(
       "fast_payload_invalid",
-      "Fast launch payload path must be one absolute argv element",
+      "Launch payload path must be one absolute argv element",
     );
   }
   if (!existsSync(payloadFile)) {
-    throw new FastLaunchEntryError("fast_payload_missing", `Fast launch payload does not exist: ${payloadFile}`);
+    throw new FastLaunchEntryError("fast_payload_missing", `Launch payload does not exist: ${payloadFile}`);
   }
   let raw;
   try {
@@ -444,7 +455,7 @@ function parsePayloadFile(payloadFile) {
   } catch (error) {
     throw new FastLaunchEntryError(
       "fast_payload_unreadable",
-      `Could not read fast launch payload: ${errorMessage(error)}`,
+      `Could not read launch payload: ${errorMessage(error)}`,
       { cause: error },
     );
   }
@@ -455,7 +466,7 @@ function parsePayloadFile(payloadFile) {
   } catch (error) {
     throw new FastLaunchEntryError(
       "fast_payload_invalid",
-      `Fast launch payload is not valid JSON: ${errorMessage(error)}`,
+      `Launch payload is not valid JSON: ${errorMessage(error)}`,
       { cause: error },
     );
   }
@@ -463,15 +474,21 @@ function parsePayloadFile(payloadFile) {
 
 function validatePayload(payload) {
   const providerModel = asProviderModel(payload.provider, payload.model);
-  if (!nonEmptyString(providerModel.provider) || !nonEmptyString(providerModel.model)) {
+  if (!nonEmptyString(providerModel.provider)) {
+    throw new FastLaunchEntryError("fast_payload_invalid", "Launch payload needs a provider");
+  }
+  // A fast launch needs the exact model for the capability probe and the feature request. An
+  // ordinary launch may omit it — the CLI path always could (`--model` was optional) — and the
+  // daemon then applies its own default.
+  if (payload.fast === true && !nonEmptyString(providerModel.model)) {
     throw new FastLaunchEntryError("fast_payload_invalid", "Fast launch payload needs provider and model");
   }
   const prompt = payload.initialPrompt ?? payload.prompt;
   if (!nonEmptyString(prompt)) {
-    throw new FastLaunchEntryError("fast_payload_invalid", "Fast launch payload needs an initial prompt");
+    throw new FastLaunchEntryError("fast_payload_invalid", "Launch payload needs an initial prompt");
   }
   if (!nonEmptyString(payload.cwd)) {
-    throw new FastLaunchEntryError("fast_payload_invalid", "Fast launch payload needs a working directory");
+    throw new FastLaunchEntryError("fast_payload_invalid", "Launch payload needs a working directory");
   }
   return { ...payload, ...providerModel, initialPrompt: prompt };
 }
@@ -479,10 +496,13 @@ function validatePayload(payload) {
 function createAgentOptions(payload, workspace) {
   const options = {
     provider: payload.provider,
-    model: payload.model,
+    // Omitted entirely when absent so the daemon's own model default applies to ordinary launches.
+    ...(nonEmptyString(payload.model) ? { model: payload.model } : {}),
     cwd: workspace.cwd,
     initialPrompt: payload.initialPrompt,
-    featureValues: { fast_mode: true },
+    // Fast is a feature flag on the create request, never a different launch path. The key is
+    // omitted — not sent as false — for ordinary launches.
+    ...(payload.fast === true ? { featureValues: { fast_mode: true } } : {}),
     ...(workspace.id !== undefined ? { workspaceId: workspace.id } : {}),
     ...(workspace.callerAgentId || payload.callerAgentId
       ? { callerAgentId: workspace.callerAgentId || payload.callerAgentId }
@@ -504,7 +524,7 @@ function toRunResult(agent, payload, workspace) {
   if (!agent || typeof agent !== "object" || !nonEmptyString(agent.id)) {
     throw new FastLaunchEntryError(
       "fast_creation_rejected",
-      "The daemon accepted no usable agent from the fast create request",
+      "The daemon accepted no usable agent from the create request",
     );
   }
   return {
@@ -513,6 +533,10 @@ function toRunResult(agent, payload, workspace) {
     provider: agent.provider ?? payload.provider,
     cwd: agent.cwd ?? workspace.cwd,
     title: agent.title ?? payload.title ?? "",
+    // The CLI printed the workspace identity only in a textual preamble; the bridge emits none, so
+    // the id (and cleanup ownership) ride the result instead. run-role's sidecar depends on this.
+    ...(workspace && workspace.id !== undefined ? { workspaceId: workspace.id } : {}),
+    ...(workspace && workspace.created === true ? { created: true } : {}),
   };
 }
 
@@ -530,12 +554,14 @@ async function cleanupCreatedWorkspace(client, workspace) {
 }
 
 /**
- * Execute a fast launch from a payload object. This is also the unit-test seam for the in-runtime
+ * Execute one launch from a payload object. This is also the unit-test seam for the in-runtime
  * protocol; production callers use runFastLaunchEntry with a payload filename.
  */
 export async function createFastAgent(payload, { internals, client } = {}) {
-  if (payload?.fast !== true) {
-    throw new FastLaunchEntryError("fast_mode_not_requested", "The fast bridge may only create agents for fast === true");
+  // Fast is a payload flag, not an admission gate. It must still be an explicit boolean so a
+  // truthiness bug cannot silently enable or disable fast mode.
+  if (typeof payload?.fast !== "boolean") {
+    throw new FastLaunchEntryError("fast_payload_invalid", "Launch payload requires a boolean fast flag");
   }
   const valid = validatePayload(payload);
   const loaded = internals ?? await loadFastLaunchInternals(valid.runtime);
@@ -562,7 +588,12 @@ export async function createFastAgent(payload, { internals, client } = {}) {
     valid.callerAgentId ?? process.env.PASEO_AGENT_ID ?? valid.envForWorkspace?.PASEO_AGENT_ID,
   );
   try {
-    await probeFastCapability(daemon, valid);
+    // The probe answers only "does this provider/model list the fast_mode feature", so it runs
+    // only for fast launches: unconditional, it would refuse every ordinary launch on a model
+    // without fast — including the operator's primary configuration. What the probe buys a doomed
+    // fast launch — failing before a workspace is created — the cleanup in the catch below buys
+    // ordinary launches instead.
+    if (valid.fast === true) await probeFastCapability(daemon, valid);
     workspace = await resolveRunWorkspace(
       daemon,
       valid,
@@ -606,7 +637,7 @@ export async function main(argv = process.argv.slice(2), dependencies) {
   if (!Array.isArray(argv) || argv.length !== 1) {
     throw new FastLaunchEntryError(
       "fast_payload_argv_invalid",
-      "Fast launch entry expects exactly one payload filename",
+      "Launch entry expects exactly one payload filename",
     );
   }
   const result = await runFastLaunchEntry(argv[0], dependencies);
@@ -625,7 +656,9 @@ function isDirectEntry() {
 if (isDirectEntry()) {
   void main().catch((error) => {
     const reason = error?.reason || "fast_bridge_failed";
-    process.stderr.write(`${FAST_LAUNCH_ERROR}\t${reason}\t${errorMessage(error)}\n`);
+    // encodeBridgeFailure frames the message as one line however it is shaped: a daemon rejection
+    // whose message is pretty-printed JSON once truncated to "[" on this exact write.
+    process.stderr.write(encodeBridgeFailure(reason, errorMessage(error)));
     process.exitCode = 1;
   });
 }

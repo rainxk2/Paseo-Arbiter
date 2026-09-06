@@ -253,8 +253,9 @@ decided -- so two committees in one chain could rule against each other on overl
 the next run would merge the second unattended. Every later committee is told instead how many
 judgements the chain has already had and which directory holds the latest of them, named as a
 sibling of its own directory rather than by absolute path: the plan-chain arbiter prompt is the
-longest arbiter prompt the driver builds (the braked plan-chain orchestrator measures a little
-longer still), and it is measured against its per-stage budget in `test-runners.mjs` --
+longest arbiter prompt the driver builds (every orchestrator shape is longer, since that prompt
+carries the finder-first and two-review rules), and it is measured against its per-stage budget in
+`test-runners.mjs` --
 the sentence has a fixed cost however many committees the chain opens. A needs-evidence handoff
 counts as a judgement here exactly as a verdict does.
 
@@ -401,6 +402,24 @@ path, the SHA-256 of the validated bytes, and `no-verdict` -- so the chain is wa
 the caller's file changes or disappears. The chain log is for a human reading afterwards, not a
 source of truth.
 
+### Where a chain appears in Paseo
+
+Paseo groups agents by project, and a project is the exact directory a workspace was created at —
+so a stage launched in its own judgement or run directory used to mint a project named
+`judgement-001` or `run-001` beside the repository's, and every member and role it spawned
+followed it there. The driver now launches each stage into a workspace whose directory is the
+repository: a judgement's arbiter and its members go into `Committee - NNN`; a run's orchestrator
+with its finders and reviewers into `Orchestration - NNN`; each task's implementer works in a
+worktree workspace titled `Orchestration - NNN - TNNN (summary)`, the summary being the brief's
+heading. All of it sits under the repository's project in the sidebar, and task rows stay after
+their merge — cleanup keeps the worktree, branch, and workspace; the operator archives them by
+hand. The stage directories above are unchanged — the prompt still names them and the driver
+still watches them; only the launch cwd moved to the repository. The workspace is found by title
+and repository path, so two chains run on one repository under different `--project` names share
+`Committee - 001` and `Orchestration - 001`; keep one project name per repository. When the workspace cannot be
+listed, resolved, or created, the stage launches in its stage directory as before and the chain
+log says so: `warning: stage "Orchestration - 001" could not be placed under the repository (...)`.
+
 ## Configuration
 
 `~/.committee/loop.json`, optional -- both roles default to claude/opus-5 at high effort:
@@ -420,6 +439,9 @@ fallback shape supplies `fast: false`; a present non-boolean is rejected after t
 
 ## Rules the driver enforces itself
 
+- **Two reviews per attempt are audited from the files.** On `shipped`, the driver names in the
+  chain log every task whose latest attempt has no sealed `review-2[-aN].md`; it warns and still
+  finishes as shipped, because the merge has already happened by then.
 - **Committee completion is two files.** A driver-run committee stage is finished only when its
   exactly-one terminal file and its `jNNN-ready.json` marker pass validation. An orchestration stage
   is finished when its `outcome.md` exists.

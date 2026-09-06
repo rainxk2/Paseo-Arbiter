@@ -36,7 +36,7 @@ const LIB = path.join(process.env.COMMITTEE_HOME || path.join(homedir(), ".commi
 const T = await import(pathToFileURL(LIB).href);
 const {
   runPaseo, assertPromptSane, isPathShellSafe,
-  readAgentState, inspectAgent, sleep, parseDuration, parseJsonArray,
+  readAgentState, inspectAgent, sleep, parseDuration, parseJsonArray, parseJsonObject,
   makeProgressWatcher, IDLE_GRACE_MS, PERMISSION_GRACE_MS, findAgentByLabels, staggerSameProvider,
   assertFastMode,
 } = T;
@@ -54,6 +54,120 @@ async function launchFastAgent(options, dependencies) {
 const DEFAULT_MAX_JUDGEMENTS = 3;
 const DEFAULT_JUDGEMENT_TIMEOUT = "60m";
 const DEFAULT_RUN_TIMEOUT = "90m";
+
+// ---------------------------------------------------------------- review audit
+
+// Every attempt must carry two sealed reviews before its merge — the reviewer's and an
+// --independent cross-review from another provider. The orchestrator is told so in its prompt and
+// in the skill; this is the driver's own check of what actually happened, read from the files. It
+// names the tasks whose latest attempt shipped without a sealed review-2 so the chain log says so.
+export function tasksMissingIndependentReview(rdir) {
+  const tasksDir = path.join(rdir, "tasks");
+  let names;
+  try {
+    names = readdirSync(tasksDir);
+  } catch {
+    return [];
+  }
+  const missing = [];
+  for (const task of names.filter((name) => /^t\d{3}$/.test(name)).sort()) {
+    const dir = path.join(tasksDir, task);
+    let files;
+    try {
+      if (!statSync(dir).isDirectory()) continue;
+      files = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    // Only a task the orchestrator merged is audited, and the proof of a merge is the cleanup
+    // record it writes afterwards. A task retained unmerged belongs to the outcome's Leftovers.
+    let merged = false;
+    try {
+      const record = JSON.parse(readFileSync(path.join(dir, ".workspace.json"), "utf8"));
+      const result = record && record.cleanup && record.cleanup.result;
+      merged = ["kept", "already-kept", "cleaned", "already-clean"].includes(result);
+    } catch {
+      merged = false;
+    }
+    if (!merged) continue;
+    const attempts = files
+      .map((file) => /^result(?:-a(\d+))?\.md\.done$/.exec(file))
+      .filter(Boolean)
+      .map((m) => Number(m[1] ?? 1));
+    if (attempts.length === 0) continue;
+    const last = Math.max(...attempts);
+    const suffix = last > 1 ? `-a${last}` : "";
+    if (!files.includes(`review-2${suffix}.md.done`)) missing.push(task);
+  }
+  return missing;
+}
+
+// ---------------------------------------------------------------- sidebar placement
+
+// Normalize only path spelling, separators, and surrounding whitespace, the way run-role.mjs does
+// for its worktree sidecar: matching stays exact after normalization.
+function normalizeWorkspaceCwd(value) {
+  let cwd = String(value ?? "").replace(/[\r\n]/g, "").trim();
+  if (!cwd) return "";
+  const windowsPath = process.platform === "win32" || /^[A-Za-z]:[\\/]/.test(cwd) || /^\\\\/.test(cwd);
+  if (windowsPath) {
+    cwd = path.win32.normalize(cwd.replace(/\//g, "\\"));
+    if (cwd.length > 3) cwd = cwd.replace(/[\\]+$/, "");
+    return cwd.toLowerCase();
+  }
+  cwd = path.posix.normalize(cwd);
+  if (cwd.length > 1) cwd = cwd.replace(/\/+$/, "");
+  return cwd;
+}
+
+/**
+ * The workspace a stage launches into: a local workspace whose directory is the repository and
+ * whose title is `title`, reused when exactly one exists and created otherwise.
+ *
+ * Paseo groups agents by project, and a project is the exact directory a workspace was created
+ * at. A stage launched in its own judgement or run directory therefore minted a project named
+ * "judgement-001" or "run-001" beside the repository's, and every member and role it spawned
+ * followed it there — the operator could not tell whose agents were whose. A workspace created at
+ * the repository path lands under the repository's own project, and the stage's members and roles,
+ * launched from inside the stage, inherit that place. Each judgement gets "Committee - NNN" and
+ * each run "Orchestration - NNN" (a task's worktree is "Orchestration - NNN - TNNN (summary)",
+ * titled by run-role.mjs). The title is the only thing that tells two workspaces at the same
+ * directory apart, so the match is on title AND directory, never on recency.
+ */
+export async function resolveStageWorkspace({ repo, title, run = runPaseo }) {
+  const wanted = normalizeWorkspaceCwd(repo);
+  if (!wanted) return { ok: false, reason: "repo_missing" };
+  // `workspace create --path <repo>` is a CLI vector that crosses a shell on Windows; main() checks
+  // the repository path, but runChain is a public seam, so the check is repeated where the path
+  // reaches a command line.
+  if (!isPathShellSafe(repo)) return { ok: false, reason: "repo_unsafe" };
+  const listed = await run(["workspace", "ls", "--json"], { timeoutMs: 60000 });
+  if (!listed || listed.timedOut === true || (listed.code !== undefined && listed.code !== 0)) {
+    return { ok: false, reason: "workspace_ls_failed", detail: String(listed?.err || listed?.out || "").trim().slice(0, 200) };
+  }
+  const rows = parseJsonArray(listed.out);
+  if (!Array.isArray(rows)) return { ok: false, reason: "workspace_ls_unparsable" };
+  const matches = rows.filter((row) => row && row.name === title && normalizeWorkspaceCwd(row.cwd) === wanted);
+  if (matches.length > 1) {
+    return { ok: false, reason: "workspace_ambiguous", detail: `${matches.length} workspaces titled "${title}" at ${repo}` };
+  }
+  if (matches.length === 1) {
+    const id = matches[0].workspaceId;
+    if (typeof id !== "string" || !id) return { ok: false, reason: "workspace_id_missing" };
+    return { ok: true, workspaceId: id, created: false };
+  }
+  const created = await run(
+    ["workspace", "create", "--isolation", "local", "--path", repo, "--title", title, "--json"],
+    { timeoutMs: 60000 },
+  );
+  if (!created || created.timedOut === true || (created.code !== undefined && created.code !== 0)) {
+    return { ok: false, reason: "workspace_create_failed", detail: String(created?.err || created?.out || "").trim().slice(0, 200) };
+  }
+  const record = parseJsonObject(created.out);
+  const id = record && typeof record.workspaceId === "string" && record.workspaceId ? record.workspaceId : null;
+  if (!id) return { ok: false, reason: "workspace_create_unparsable" };
+  return { ok: true, workspaceId: id, created: true };
+}
 
 // ---------------------------------------------------------------- config
 
@@ -184,7 +298,7 @@ export async function anyInnerAgentAlive(labels, { run = runPaseo } = {}) {
  * measuring its own copy under a comment that said "mirrors runDriver flag for flag" and nothing
  * enforced it.
  */
-function driverLaunchOptions({ cwd, labels, title, prompt, cfg }) {
+function driverLaunchOptions({ cwd, labels, title, prompt, cfg, workspace = null }) {
   return {
     // Fast is a feature flag inside the payload, never a routing decision: every stage rides the
     // payload-file bridge.
@@ -197,11 +311,17 @@ function driverLaunchOptions({ cwd, labels, title, prompt, cfg }) {
     labels,
     ...(cfg.thinking ? { thinking: cfg.thinking } : {}),
     ...(cfg.mode ? { mode: cfg.mode } : {}),
+    // The existing workspace to launch into (see resolveStageWorkspace). The bridge resolves it
+    // before any other placement rule, and the daemon then runs the agent in that workspace's
+    // directory whatever `cwd` says — so `cwd` above is the repository whenever this is set.
+    ...(workspace ? { workspace } : {}),
   };
 }
 
-async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDone, innerLabels }) {
-  const sane = assertPromptSane(prompt, [cwd]);
+async function runDriver({ kind, prompt, cwd, progressDir = cwd, workspace = null, labels, title, timeout, cfg, isDone, innerLabels }) {
+  // The prompt must name the stage directory — where the agent writes its terminal file — and that
+  // is no longer necessarily the launch cwd: a placed stage runs in the repository.
+  const sane = assertPromptSane(prompt, [progressDir]);
   if (!sane.ok) return { ok: false, reason: sane.reason };
   if (cfg.fast === true && (!cfg.provider || !cfg.model)) {
     return {
@@ -222,7 +342,7 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
   let launched = null;
   let bridgeError = null;
   try {
-    launched = await launchFastAgent(driverLaunchOptions({ cwd, labels, title, prompt, cfg }), { timeoutMs: 60000 });
+    launched = await launchFastAgent(driverLaunchOptions({ cwd, labels, title, prompt, cfg, workspace }), { timeoutMs: 60000 });
   } catch (error) {
     bridgeError = error;
   }
@@ -267,7 +387,7 @@ async function runDriver({ kind, prompt, cwd, labels, title, timeout, cfg, isDon
   //
   // So idle only counts alongside a stage directory that has stopped changing. Progress is a file
   // appearing, which is the same signal everything else here trusts.
-  const watcher = makeProgressWatcher(cwd);
+  const watcher = makeProgressWatcher(progressDir);
   let errors = 0;
   let permissionSince = null;
   // Last moment the stage showed evidence of life: a directory change, a non-idle status, or a
@@ -938,7 +1058,12 @@ function orchestratorPrompt({ dir, runNo, repo, verdictFile, planCopy = null, as
       ? [`${planCopy} is the standing work this chain started from; the verdict settles one question inside it, not the whole of it.`]
       : []),
     "Divide the work into tasks, one worktree and branch per task, and drive the roles with the run-role script.",
-    "You merge when review and cross-verification pass. You never edit a file yourself: diagnose a failed merge and send it back to an implementer.",
+    // Two rules the operator added after watching a run: the orchestrator had surveyed forty files
+    // itself on the most expensive model, and had merged on one review by deciding alone that a
+    // second was unnecessary.
+    "Do not survey the repository yourself: every what-exists or where-is question is a finder query, and you read its findings file; open repository files only to cross-verify a review claim or to diagnose a failed merge.",
+    "Every attempt gets two reviews — the reviewer, then an --independent cross-review from another provider — and merges only when both accept; a disagreement that matters is a committee question.",
+    "You never edit a file yourself: diagnose a failed merge and send it back to an implementer.",
     // The status line is a machine contract, and it has been broken once: an outcome written as a
     // markdown heading was read as "unknown" and a shipped run was reported as stopped.
     "Finish with exactly one outcome.md whose FIRST line after the title is exactly `status: <value>` —",
@@ -1232,7 +1357,12 @@ async function main() {
 // escalation reopening a judgement — that depends on an agent choosing to escalate. Everything the
 // driver itself decides (which stage runs next, when a question is a repeat, when to stop) is the
 // same code in both cases.
-export async function runChain(o, { runStage = runDriver } = {}) {
+// `resolveWorkspace` / `placeStages` are the sidebar-placement seam: a stubbed stage launches no
+// agent, so by default a stubbed chain asks Paseo for no workspace either.
+export async function runChain(
+  o,
+  { runStage = runDriver, resolveWorkspace = resolveStageWorkspace, placeStages = runStage === runDriver } = {},
+) {
   const repo = path.resolve(o.repo);
   if (repoInsidePaseoWorktrees(repo)) {
     return {
@@ -1305,6 +1435,29 @@ export async function runChain(o, { runStage = runDriver } = {}) {
       ? `chain start from a plan: plan=${plan.file} sha256=${plan.sha256} repo=${repo} — no committee has judged it`
       : `chain start: problem=${path.basename(o.problem)} repo=${repo}`,
   );
+
+  // Where a stage appears in the Paseo sidebar: launched into a workspace whose directory is the
+  // repository, it sits under the repository's project, and the members and roles it spawns follow
+  // it there. The stage directory stays what the prompt names and what the driver watches — only
+  // the launch cwd moves. Placement is best-effort: a chain whose repository workspace cannot be
+  // resolved still runs, in the stage directory as before, and its log says so by name.
+  const stagePlacement = async (title, stageDir) => {
+    const unplaced = { cwd: stageDir, progressDir: stageDir, workspace: null };
+    if (!placeStages) return unplaced;
+    let placed;
+    try {
+      placed = await resolveWorkspace({ repo, title });
+    } catch (e) {
+      placed = { ok: false, reason: "workspace_resolution_threw", detail: String(e && e.message ? e.message : e).slice(0, 200) };
+    }
+    if (!placed || !placed.ok) {
+      const why = `${placed?.reason ?? "unknown"}${placed?.detail ? `: ${placed.detail}` : ""}`;
+      log(chainLog, `warning: stage "${title}" could not be placed under the repository (${why}); launching in ${stageDir}`);
+      return unplaced;
+    }
+    log(chainLog, `stage "${title}" → workspace ${placed.workspaceId} under ${repo} (${placed.created ? "created" : "reused"})`);
+    return { cwd: repo, progressDir: stageDir, workspace: placed.workspaceId };
+  };
 
   const asked = [];
   const links = [];
@@ -1398,10 +1551,11 @@ export async function runChain(o, { runStage = runDriver } = {}) {
           // verdict: both are judgements this arbiter's committee is not the first to make.
           priorJudgements: links.filter((l) => l.kind === "judgement").map((l) => path.basename(l.dir)),
         });
+        const jplace = await stagePlacement(`Committee - ${String(jn).padStart(3, "0")}`, jdir);
         jres = await runStage({
           kind: "arbiter",
           prompt: jprompt,
-          cwd: jdir,
+          ...jplace,
           labels: [`chain=${project}`, `stage=arbiter`, `judgement=${jidOf(jn)}`],
           title: `Loop Arbiter J${String(jn).padStart(3, "0")}`,
           timeout: o.judgementTimeout,
@@ -1500,10 +1654,11 @@ export async function runChain(o, { runStage = runDriver } = {}) {
       askedFile,
       askedCount: asked.length,
     });
+    const rplace = await stagePlacement(`Orchestration - ${String(rn).padStart(3, "0")}`, rdir);
     const rres = await runStage({
       kind: "orchestrator",
       prompt: rprompt,
-      cwd: rdir,
+      ...rplace,
       labels: [`chain=${project}`, `stage=orchestrator`, `run=r${String(rn).padStart(3, "0")}`],
       title: `Loop Orchestrator R${String(rn).padStart(3, "0")}`,
       timeout: o.runTimeout,
@@ -1522,6 +1677,13 @@ export async function runChain(o, { runStage = runDriver } = {}) {
     log(chainLog, `run ${rn} → ${outcome.status}`);
 
     if (outcome.status === "shipped") {
+      const unreviewed = tasksMissingIndependentReview(rdir);
+      if (unreviewed.length > 0) {
+        log(
+          chainLog,
+          `warning: run ${rn} shipped ${unreviewed.join(", ")} without a sealed independent review (review-2): the protocol merges only on two accepting reviews`,
+        );
+      }
       const leftovers = parseLeftovers(outcome);
       if (!leftovers.ok) {
         log(

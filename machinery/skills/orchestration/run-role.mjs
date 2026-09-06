@@ -11,6 +11,7 @@
 //   node run-role.mjs --dir RUNDIR --run N --role reviewer    --task t001 --brief tasks/t001/brief.md [--independent]
 //   node run-role.mjs --dir RUNDIR --run N --role reviewer    --task t001 --status
 //   node run-role.mjs --dir RUNDIR --run N --cleanup-task --task t001 --repo MAIN_REPO
+//     records the merge and keeps the worktree, branch, and workspace; add --archive to delete them
 //
 // The transport half lives in `~/.committee/lib/paseo-transport.mjs`, shared with the committee and
 // loop runners.  It used to be a copy, and the copy drifted within a day: the argument guard was
@@ -39,7 +40,7 @@ const T = await import(pathToFileURL(LIB).href);
 const {
   resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
   lastJsonObject, inspectAgent, readAgentState, findAgentByLabels, outputState, awaitCompletion,
-  parseDuration, staggerSameProvider, assertFastMode,
+  parseDuration, staggerSameProvider, assertFastMode, sameProviderFamily,
 } = T;
 
 async function launchFastAgent(options, dependencies) {
@@ -111,6 +112,47 @@ function atomicWriteJson(file, value) {
         /* the rename already removed it, or the process is shutting down */
       }
     }
+  }
+}
+
+// The parenthesised summary in a task workspace's sidebar title is the brief's heading — the
+// orchestrator writes it as the first line, a short Title Case phrase naming the work
+// ("# Patching UI") — so a person reading the sidebar sees what each task is doing, not only its
+// number. Only the first non-blank line counts: a `#` later in the brief is a shell comment in a
+// code fence as often as a heading. A BOM (PowerShell writes one) is dropped first. Markdown marks,
+// a leading task id, and parentheses are stripped; a long heading is cut at a word boundary.
+function briefTitle(text) {
+  const first = String(text ?? "")
+    .replace(/^﻿/, "")
+    .split(/\r?\n/)
+    .find((line) => line.trim() !== "");
+  const m = first ? /^#[ \t]+(.+?)[ \t]*$/.exec(first) : null;
+  if (!m) return null;
+  let title = m[1]
+    .replace(/[`*_]/g, "")
+    .replace(/^(?:task\s+)?t\d{3}\s*[:—–-]\s*/i, "")
+    .replace(/[()]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!title) return null;
+  if (title.length > 48) title = title.slice(0, 48).replace(/\s+\S*$/, "").trim() || title.slice(0, 48);
+  // A cut at a UTF-16 index can split a surrogate pair; a lone surrogate would reach the daemon.
+  if (typeof title.toWellFormed === "function") title = title.toWellFormed();
+  return title;
+}
+
+// "Orchestration - 001 - T001 (Patching UI)"; without a brief heading the title stops at the id.
+function taskWorkspaceTitle({ run, task, briefText }) {
+  const base = `Orchestration - ${String(run).padStart(3, "0")} - ${String(task).toUpperCase()}`;
+  const summary = briefTitle(briefText);
+  return summary ? `${base} (${summary})` : base;
+}
+
+function readBriefText(file) {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return "";
   }
 }
 
@@ -409,6 +451,12 @@ function rolePrompt({ role, dir, brief, out, task, worktree, repo }) {
     );
   }
 
+  // Every role has a browser through the Playwright MCP server (headless Edge). Named here because
+  // a Codex role otherwise follows its bundled in-app Browser skill — which tells it not to use
+  // external MCP browser tools and needs the Codex desktop app — fails, and gives up.
+  parts.push(
+    "Your only browser is the Playwright MCP toolset (mcp__playwright__browser_*, headless Edge); the bundled in-app Browser skill and node_repl are unavailable here.",
+  );
   parts.push(`Read your brief at ${brief} and write your result to ${out}, then its .done sentinel.`);
   // Three rules below were each written after a live failure and each has a test asserting it
   // reaches the prompt, so they stay stated here rather than only in the skill: an implementer
@@ -764,8 +812,10 @@ async function modeRun(o) {
   if (o.independent) {
     const first = readFirstReviewProvider(o.dir, o.task, o.attempt);
     const alt = cfg.reviewer.independentProvider || cfg.finder.provider;
-    if (first && provider === first) {
-      if (!alt || alt === first) {
+    // Same family, not same id: `codex-sub` (a subscription login) is still Codex, and a
+    // cross-review by the same model on a different bill checks nothing.
+    if (first && sameProviderFamily(provider, first)) {
+      if (!alt || sameProviderFamily(alt, first)) {
         return withReworkWarning({ result: "failure", reason: "no_independent_provider", role: o.role, task: o.task });
       }
       provider = alt;
@@ -873,6 +923,9 @@ async function modeRun(o) {
             worktreeSlug: worktreeBranch,
             newBranch: worktreeBranch,
             newWorkspace: "worktree",
+            // The sidebar title of the task's worktree workspace, beside the run's own
+            // ("Orchestration - 001"): "Orchestration - 001 - T001 (Patching UI)".
+            workspaceTitle: taskWorkspaceTitle({ run: o.run, task: o.task, briefText: readBriefText(brief) }),
           }
         : o.role === "implementer" && o.attempt > 1 && recordedWorkspace
           ? { workspace: recordedWorkspace.workspaceId }
@@ -1182,10 +1235,14 @@ function writeCleanupPhase(dir, task, record, phase, entry) {
 
 function writeCleanupSummary(dir, task, record, result, extra = {}) {
   const previousCleanup = record.cleanup && typeof record.cleanup === "object" ? record.cleanup : {};
+  // A refusal's own keys describe that invocation only; a later result must not inherit them, or
+  // the record reads `result: "kept"` beside a `reason: "agent_alive"` from an earlier day.
+  // eslint-disable-next-line no-unused-vars
+  const { reason, detail, agentId, livenessError, originalReason, ...carried } = previousCleanup;
   const next = {
     ...record,
     cleanup: {
-      ...previousCleanup,
+      ...carried,
       ...extra,
       status: result,
       result,
@@ -1285,6 +1342,66 @@ function validWorkspaceRecord(record) {
     recordedAgentIds(record).length > 0;
 }
 
+// Default cleanup: keep. After a merge the task's worktree, branch, and workspace stay, so the
+// sidebar keeps one row per finished task — the operator asked for finished tasks to remain
+// visible and to do any archiving by hand. What cleanup still does is verify that the branch is
+// merged (the same too-early signal the deleting mode names branch_not_merged) and write the
+// record the outcome's Leftovers block reads. `--cleanup-task --archive` is the old three-phase
+// deletion, kept for an explicit reclaim.
+// Not exported: main() runs when this module is imported, so an import would exit with
+// bad_argument before any caller could use it. The tests lift it by name instead.
+async function modeCleanupKeep(o, record, { git = runGit } = {}) {
+  // An earlier --archive already deleted the worktree and branch: there is nothing to keep, and the
+  // merge check below would read a deleted branch as unmerged.
+  if (["archive", "prune", "branch"].some((phase) => cleanupPhaseComplete(record, phase))) {
+    return cleanupOutput(record, o.task, "already-clean", { mode: "archive" });
+  }
+  // --repo must be the main repository. Pointed at the task's own worktree — the form the rework
+  // command uses for --repo — HEAD there IS the task branch, and "merged into HEAD" is trivially true.
+  if (normalizeWorkspaceCwd(o.repo) === normalizeWorkspaceCwd(record.cwd)) {
+    return cleanupOutput(record, o.task, "refused", {
+      mode: "keep",
+      reason: "repo_is_task_worktree",
+      detail: "--repo must be the main repository, not the task's worktree",
+    });
+  }
+  const merged = await git(["-C", o.repo, "branch", "--no-color", "--merged", "HEAD", "--list", record.branch]);
+  if (!merged || merged.code !== 0) {
+    return cleanupOutput(record, o.task, "refused", {
+      mode: "keep",
+      reason: "branch_merge_check_failed",
+      detail: String((merged && merged.err) || "").trim().slice(0, 200),
+    });
+  }
+  const isMerged = String(merged.out || "")
+    .split(/\r?\n/)
+    .some((line) => line.replace(/^[*+ ]+/, "").trim() === record.branch);
+  if (!isMerged) return cleanupOutput(record, o.task, "refused", { mode: "keep", reason: "branch_not_merged" });
+  const previous = record.cleanup && typeof record.cleanup === "object" ? record.cleanup : null;
+  const alreadyKept = !!previous && previous.mode === "keep" && (previous.result === "kept" || previous.result === "already-kept");
+  const result = alreadyKept ? "already-kept" : "kept";
+  // The mirror of the deleting mode's lingeringCwd: a kept worktree that is no longer on disk
+  // (deleted by hand) is recorded, so the sidebar row and the Leftovers block do not point at nothing
+  // in silence.
+  const worktreeMissing = !existsSync(record.cwd);
+  let current;
+  try {
+    current = writeCleanupSummary(o.dir, o.task, record, result, {
+      mode: "keep",
+      phases: { archive: { status: "kept" }, prune: { status: "kept" }, branch: { status: "kept" } },
+      keptAt: alreadyKept && previous.keptAt ? previous.keptAt : Date.now(),
+      worktreeMissing,
+    });
+  } catch (e) {
+    return cleanupOutput(record, o.task, "refused", {
+      mode: "keep",
+      reason: "cleanup_record_failed",
+      detail: String(e && e.message ? e.message : e),
+    });
+  }
+  return cleanupOutput(current, o.task, result, { mode: "keep", worktreeMissing });
+}
+
 async function modeCleanup(o) {
   const record = readWorkspaceRecord(o.dir, o.task);
   if (!record) return { result: "refused", reason: "workspace_record_missing", task: o.task };
@@ -1292,6 +1409,7 @@ async function modeCleanup(o) {
   if (recordError) {
     return { result: "refused", reason: recordError, task: o.task };
   }
+  if (!o.archive) return modeCleanupKeep(o, record);
 
   let current = record;
   let changed = false;
@@ -1441,7 +1559,7 @@ async function modeCleanup(o) {
   const result = alreadyClean ? "already-clean" : "cleaned";
   const lingering = { lingeringCwd };
   try {
-    current = writeCleanupSummary(o.dir, o.task, current, result, lingering);
+    current = writeCleanupSummary(o.dir, o.task, current, result, { ...lingering, mode: "archive" });
   } catch (e) {
     return cleanupOutput(current, o.task, "refused", {
       reason: "cleanup_record_failed",
@@ -1499,6 +1617,7 @@ function parseArgs(argv) {
     else if (a === "--attempt") o.attempt = Number(take());
     else if (a === "--status") o.mode = "status";
     else if (a === "--cleanup-task") o.mode = "cleanup";
+    else if (a === "--archive") o.archive = true;
     else fail("bad_argument", `Unknown argument: ${a}`);
   }
   return o;

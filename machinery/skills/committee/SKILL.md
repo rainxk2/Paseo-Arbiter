@@ -33,6 +33,8 @@ Arbiter. The two configured seats below are the members it spawns.
 | C2      | One round           | Respawn fresh each round.                                |
 
 Use exactly two members. They may use the same provider and model, but that reduces decorrelation.
+A Paseo provider that `extends` another (`codex-sub`, Codex behind a subscription login, extends
+`codex`) is the same provider for this purpose, and the disclosure reports it as shared.
 Never fall back to one member, a generic worker, or the Arbiter. The Arbiter is never a member and
 never substitutes for one.
 
@@ -615,8 +617,12 @@ result to the outcome file. Run it last because the Arbiter must stay blind whil
 disclosure is safe only after the outcome exists. The command refuses to append a second disclosure,
 refuses to run when no terminal file exists, and refuses to run when more than one exists.
 
-When `DIR/adoption-intent.md` exists, write `jNNN-ready.json` immediately after disclosure. Write it
-atomically by writing a temporary file in `DIR` and renaming it. The JSON must contain exactly
+Write `jNNN-ready.json` immediately after disclosure whenever your dispatch names a marker path —
+every judgement the loop driver runs does — or `DIR/adoption-intent.md` exists. Write it atomically
+by writing a temporary file in `DIR` and renaming it. The JSON must contain exactly
 `judgementNumber`, `terminalFilename`, `terminalSha256`, and `intentNonce`; use the judgement number,
-the exact finalized terminal filename, its SHA-256, and a nonce equal to the intent file's readable
-`Nonce:` value. A standalone judgement without `adoption-intent.md` skips this marker.
+the exact finalized terminal filename, its SHA-256, and for the nonce the intent file's readable
+`Nonce:` value when that file exists, otherwise a fresh non-empty nonce. The driver waits for this
+marker and the chain cannot continue without it: a driver-run arbiter that skipped it because no
+`adoption-intent.md` existed stalled a whole chain. Only a judgement run by hand from a
+conversation, with neither a marker path in its dispatch nor an intent file, skips it.

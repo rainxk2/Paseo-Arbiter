@@ -76,8 +76,19 @@ Separate what you found into: defects that make the change wrong, risks that mak
 preferences. Only the first two block. If you would reject the change, say exactly what would make
 it acceptable.
 
-You may be one of two independent reviewers. Do not look for another review and do not try to agree
-with one. Your value is being uncorrelated with it.
+You are one of two independent reviewers of this attempt. Do not look for the other review and do
+not try to agree with it. Your value is being uncorrelated with it.
+
+## Browser
+
+Every role has a browser: the Playwright MCP server, exposed as tools named
+`mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`,
+`mcp__playwright__browser_click`, `mcp__playwright__browser_evaluate`, and so on, driving a
+headless Edge. Use it when the brief's definition of done is something a person would check by
+clicking — a tab renders, a form submits, a page shows the value — after starting whatever dev
+server the repository needs, in your own worktree. It is the only browser here: the bundled in-app
+Browser skill and the `node_repl` browser client need the Codex desktop app and do not work in this
+environment; do not spend turns on them.
 
 ## All roles
 

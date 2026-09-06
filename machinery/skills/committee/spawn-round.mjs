@@ -38,7 +38,7 @@ const T = await import(pathToFileURL(LIB).href);
 const {
   runPaseo, isPathShellSafe,
   readAgentState, inspectAgent, awaitCompletion, parseDuration, staggerSameProvider,
-  SPAWN_STAGGER_MS, findAgentByLabels, assertFastMode,
+  SPAWN_STAGGER_MS, findAgentByLabels, assertFastMode, sameProviderFamily,
 } = T;
 
 async function launchFastAgent(options, dependencies) {
@@ -240,7 +240,10 @@ function memberPrompt(dir, round, seat) {
     `This is analysis only: do not edit the repository, its worktree, or any working file. ` +
     // Members run inside the daemon; a restart killed two runs before they could finish judging.
     `Never run "paseo daemon stop" or "paseo daemon restart", and never send a shutdown RPC: you are an agent inside that daemon, so stopping it kills you before it can start again and takes down every seat in this judgement. Every other paseo command is allowed. ` +
-    `Do not read the committee skill; it is the Arbiter's guide, not yours.`
+    `Do not read the committee skill; it is the Arbiter's guide, not yours. ` +
+    // Members have a browser too, through the same Playwright MCP server every role has; the
+    // sentence exists because a Codex member otherwise follows its bundled in-app Browser skill.
+    `Your only browser is the Playwright MCP toolset (mcp__playwright__browser_*, headless Edge); the bundled in-app Browser skill and node_repl are unavailable here.`
   );
 }
 
@@ -870,7 +873,8 @@ function modeDisclose({ dir, judgement }) {
     bits.push(`fast ${s.fast === true ? "on" : "off"}`);
     lines.push(`- ${seat.toUpperCase()}: ${bits.join(" / ")}`);
   }
-  const shared = pin.seats.c1.provider === pin.seats.c2.provider;
+  // Family, not id: two seats on `codex` and `codex-sub` are the same model twice.
+  const shared = sameProviderFamily(pin.seats.c1.provider, pin.seats.c2.provider);
   lines.push("", `Shared provider: ${shared ? "yes — decorrelation reduced" : "no"}`, "");
   appendFileSync(path.join(dir, present[0]), lines.join("\n"));
 

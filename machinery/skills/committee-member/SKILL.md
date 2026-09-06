@@ -36,3 +36,7 @@ do not summarise it back in your reply and do not send any separate completion m
 The judgement directory is outside the worktree so judgement history survives worktree deletion and
 the repository cleanliness gate needs no exception for committee output. That foreign path is
 documented protocol, not an instruction to write into an unrelated worktree.
+
+## Browser
+
+You have a browser: the Playwright MCP server, exposed as tools named `mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_evaluate`, and so on, driving a headless Edge. Use it when evidence lives in a running page — what a UI actually renders, what a local server returns — and cite what you saw the way you cite a file and line. It is the only browser here: the bundled in-app Browser skill and the `node_repl` browser client need the Codex desktop app and do not work in this environment. Reading a page is analysis; it changes nothing in the repository.

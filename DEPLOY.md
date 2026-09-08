@@ -58,6 +58,16 @@ move: Paseo version, provider CLIs, configs, plugin registration).
   default and the `.example`/`.expensive` variants; they flow live only on a fresh machine that has
   no `~/.committee` yet, and even then file-by-file, never over an existing file. The md5 rule
   above deliberately does not apply to this row: these files are *expected* to differ.
+
+  The one sanctioned way settings travel between machines is the **operator folder**,
+  `machinery/committee/config/operator/`: `node machinery/install.mjs --export-configs` copies a
+  machine's live three files into it (commit and push them like code), and
+  `node machinery/install.mjs --sync-configs` on another machine replaces its live files with the
+  folder's after the ordinary deploy, backing the old ones up under `~/.committee/config-backup/`.
+  Both are explicit switches because a seats/roles change decides which account is billed and which
+  model judges; a plain install still never touches the live row. This only works once the provider
+  ids mean the same thing on every machine — `codex-sub` must be the same kind of login everywhere,
+  which MIGRATE.md tells you how to check.
 - **Deploy skills before tests.** The new tests exercise functions lifted out of the new runners;
   run against an old runner they crash rather than fail (`lift(...)` finds nothing and throws), so
   a tests-first partial deploy leaves the live gate red and unreadable. Skills-first is the safe

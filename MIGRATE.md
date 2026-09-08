@@ -52,10 +52,16 @@ holds which seat and cross-review, which slots run fast, the arbiter/orchestrato
 cap. To carry those over:
 
 ```text
-source:  copy %USERPROFILE%\.committee\seats.json roles.json loop.json   →  a folder, e.g. configs\
-target:  node machinery/install.mjs --with-configs <that folder>            (fills only absent files)
-         node machinery/install.mjs --with-configs <that folder> --force-configs   (replaces existing)
+source:  node machinery/install.mjs --export-configs      # live → machinery/committee/config/operator/
+         git add -A && git commit -m "settings" && git push
+target:  git pull --ff-only
+         node machinery/install.mjs --sync-configs        # deploy, then operator/ → live (old files backed up)
 ```
+
+`--export-configs` deploys nothing and `--sync-configs` is the only switch that overwrites live
+settings; a plain `install.mjs` never does. Every replaced file is kept under
+`~/.committee/config-backup/<timestamp>/`. (A one-off import from a loose folder still works with
+`--with-configs <dir>`, and `--force-configs` to replace existing files.)
 
 Check three things before reusing the source's configs on a different account:
 

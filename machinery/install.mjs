@@ -16,6 +16,13 @@
 //   --with-configs D  seed configs from directory D (an export of another machine's ~/.committee)
 //                     instead of the tracked copies — still only where a file is absent.
 //   --force-configs   with --with-configs: overwrite existing configs. Never the default.
+//   --export-configs  copy this machine's live ~/.committee/{seats,roles,loop}.json into the
+//                     tracked operator folder (machinery/committee/config/operator) so they can be
+//                     committed and pushed. Deploys nothing.
+//   --sync-configs    after the normal deploy, replace the live configs with the operator folder's,
+//                     backing the old ones up to ~/.committee/config-backup/<timestamp>/. This is
+//                     the "git pull, then sync" step; it is explicit because it changes which
+//                     account bills and which model judges.
 //
 // It does not touch Paseo: registering the plugin and reloading are printed as next steps, because
 // the plugin runs straight out of this repository and the operator decides when the daemon is idle.
@@ -37,10 +44,32 @@ const valueOf = (flag) => {
 };
 const CHECK = has("--check");
 const HOME = valueOf("--home") ? path.resolve(valueOf("--home")) : homedir();
-const CONFIG_SOURCE = valueOf("--with-configs") ? path.resolve(valueOf("--with-configs")) : path.join(MACHINERY, "committee", "config");
-const FORCE_CONFIGS = has("--force-configs");
+// The operator folder is the one tracked place that holds REAL settings rather than defaults. It
+// moves only through the two explicit switches below — never through a plain install — because a
+// seats/roles change decides which account is billed and which model judges, and the live file on
+// a machine is the operator's word until they say otherwise.
+const OPERATOR = path.join(MACHINERY, "committee", "config", "operator");
+const EXPORT = has("--export-configs");
+const SYNC = has("--sync-configs");
+let CONFIG_SOURCE = valueOf("--with-configs") ? path.resolve(valueOf("--with-configs")) : path.join(MACHINERY, "committee", "config");
+let FORCE_CONFIGS = has("--force-configs");
 if (FORCE_CONFIGS && !valueOf("--with-configs")) {
   console.error("--force-configs only makes sense with --with-configs <dir>: the tracked copies must never overwrite live settings.");
+  process.exit(2);
+}
+if (SYNC) {
+  if (valueOf("--with-configs")) {
+    console.error("--sync-configs and --with-configs both name a config source; pass one.");
+    process.exit(2);
+  }
+  CONFIG_SOURCE = OPERATOR;
+  FORCE_CONFIGS = true;
+}
+const LIVE_CONFIGS = ["seats.json", "roles.json", "loop.json"];
+if (SYNC && !LIVE_CONFIGS.some((name) => existsSync(path.join(OPERATOR, name)))) {
+  // Refuse before deploying anything: a sync that finds nothing to sync must not look like success.
+  console.error(`--sync-configs: ${OPERATOR} holds no seats/roles/loop.json.`);
+  console.error("  Run --export-configs on the machine whose settings you want, commit and push there, git pull here, then retry.");
   process.exit(2);
 }
 
@@ -79,6 +108,36 @@ function place(src, dst, label) {
   }
   tally.copied += 1;
   console.log(`  → ${label}`);
+}
+
+// --export-configs: live → operator folder, then stop. Nothing is deployed on this path.
+if (EXPORT) {
+  console.log(`export ${path.join(HOME, ".committee")} → ${OPERATOR}${CHECK ? "   (check only)" : ""}`);
+  let exported = 0;
+  for (const name of LIVE_CONFIGS) {
+    const src = path.join(HOME, ".committee", name);
+    const dst = path.join(OPERATOR, name);
+    if (!existsSync(src)) {
+      console.log(`  absent   ${name}  (this machine has no live copy; nothing exported)`);
+      continue;
+    }
+    if (existsSync(dst) && md5(dst) === md5(src)) {
+      console.log(`  same     ${name}`);
+      continue;
+    }
+    exported += 1;
+    if (CHECK) {
+      console.log(`  would ${existsSync(dst) ? "update" : "create"}  operator/${name}`);
+      continue;
+    }
+    mkdirSync(OPERATOR, { recursive: true });
+    writeFileSync(dst, readFileSync(src));
+    console.log(`  → operator/${name}`);
+  }
+  if (!exported) console.log("\nnothing to export: the operator folder already matches this machine.");
+  else if (CHECK) console.log(`\n${exported} file(s) would be exported.`);
+  else console.log(`\n${exported} file(s) exported. Review with git diff, then commit and push.`);
+  process.exit(0);
 }
 
 console.log(`repo   ${REPO}`);
@@ -168,9 +227,19 @@ for (const name of readdirSync(CONFIG_SOURCE).filter((n) => /^(seats|roles|loop)
   }
   if (!CHECK) {
     mkdirSync(path.dirname(dst), { recursive: true });
+    // Overwriting a live config is the one irreversible thing this script does, so the previous
+    // file is kept where the operator can find it by time, not lost under the new one.
+    const existed = existsSync(dst);
+    if (existed && isLive) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const backupDir = path.join(HOME, ".committee", "config-backup", stamp);
+      mkdirSync(backupDir, { recursive: true });
+      writeFileSync(path.join(backupDir, name), readFileSync(dst));
+      console.log(`  backup   .committee/config-backup/${stamp}/${name}`);
+    }
     writeFileSync(dst, readFileSync(src));
     tally.seeded += 1;
-    console.log(`  seeded   .committee/${name}`);
+    console.log(`  ${existed && isLive ? "replaced" : "seeded  "} .committee/${name}`);
   } else if (!existsSync(dst) || FORCE_CONFIGS) {
     tally.wouldChange += 1;
     console.log(`  would seed .committee/${name}`);

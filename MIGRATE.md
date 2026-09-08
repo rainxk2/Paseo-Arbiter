@@ -62,7 +62,12 @@ Check three things before reusing the source's configs on a different account:
 - **fast on a Claude slot** costs nothing extra but does nothing either unless the account has usage
   credits — the service serves `standard` silently (verified from `service_tier` in the
   transcript). Codex fast is real and billed by OpenAI at 2x.
-- **`codex-sub`** (the subscription Codex provider) exists only if the target's `~/.paseo/config.json`
+- **`codex-sub`** is a second Codex login with its own `CODEX_HOME` — and what that login *is*
+  differs per machine: on one it is the ChatGPT-subscription account and on another the API-key
+  account, while the Paseo label says whichever the operator typed. Never trust the name; read
+  `auth_mode` in `<CODEX_HOME>/auth.json` (never the token beside it). Codex also reads its skills
+  from `<CODEX_HOME>/skills`, so `install.mjs` mirrors every `CODEX_HOME` Paseo declares that
+  exists on the machine. The profile exists only if the target's `~/.paseo/config.json`
   declares it with a `CODEX_HOME` that is logged in. A `roles.json` naming it fails on a machine
   without it.
 - **`additionalModels`** (e.g. `claude-fable-5-1`) likewise live in the target's Paseo config, not in

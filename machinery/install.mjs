@@ -207,6 +207,12 @@ for (const file of walk(path.join(MACHINERY, "committee", "tests"))) {
 }
 
 // 4. Configs — seeded only where absent. Existing files are the operator's and are kept as they are.
+// One run, one backup directory: a sync replaces the settings as a set, so the previous set has to
+// be restorable as a set. Stamped once here rather than once per file, which scattered a single
+// sync across a directory per file and made "put yesterday back" a hunt through near-identical
+// timestamps.
+const BACKUP_DIR = path.join(HOME, ".committee", "config-backup", new Date().toISOString().replace(/[:.]/g, "-"));
+
 console.log(`4) configs ← ${CONFIG_SOURCE}${FORCE_CONFIGS ? "   (--force-configs: existing files WILL be overwritten)" : "   (existing files are kept)"}`);
 if (!existsSync(CONFIG_SOURCE)) {
   console.error(`  config source does not exist: ${CONFIG_SOURCE}`);
@@ -231,11 +237,9 @@ for (const name of readdirSync(CONFIG_SOURCE).filter((n) => /^(seats|roles|loop)
     // file is kept where the operator can find it by time, not lost under the new one.
     const existed = existsSync(dst);
     if (existed && isLive) {
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const backupDir = path.join(HOME, ".committee", "config-backup", stamp);
-      mkdirSync(backupDir, { recursive: true });
-      writeFileSync(path.join(backupDir, name), readFileSync(dst));
-      console.log(`  backup   .committee/config-backup/${stamp}/${name}`);
+      mkdirSync(BACKUP_DIR, { recursive: true });
+      writeFileSync(path.join(BACKUP_DIR, name), readFileSync(dst));
+      console.log(`  backup   .committee/config-backup/${path.basename(BACKUP_DIR)}/${name}`);
     }
     writeFileSync(dst, readFileSync(src));
     tally.seeded += 1;

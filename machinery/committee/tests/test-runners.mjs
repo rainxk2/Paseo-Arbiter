@@ -621,6 +621,42 @@ section("committee — the member skill states the handoff protocol");
   check(/proceed without it/i.test(member), "the member skill tolerates a missing predecessor");
 }
 
+// ---------------------------------------------------------------- committee: the Arbiter guide tells the truth about the cap
+
+// The guide said "Maximum of three rounds | Code" while nothing enforced it. These pin the rows
+// and sentences that make the guide true, the convergence rule the operator asked for, and the
+// vocabulary the runner now answers with, so a guide edit cannot quietly reopen the gap.
+section("committee — the Arbiter guide states the enforced cap, the convergence rule, and the handoff vocabulary");
+{
+  const arbiter = src("committee/SKILL.md");
+  check(/\| Maximum of `maxRounds` rounds[^|]*\| Runner/.test(arbiter), "the transitions table says the runner enforces the cap");
+  check(!/\| Maximum of three rounds\s+\| Code/.test(arbiter), "the false 'enforced by Code' row is gone");
+  check(/nothing\s+enforced it/i.test(arbiter), "the guide records that the old claim was false, in one sentence");
+  check(/round_above_cap/.test(arbiter), "the guide names the runner's cap refusal");
+  check(/previous_round_incomplete/.test(arbiter) && /round_document_missing/.test(arbiter) && /previous_evidence_changed/.test(arbiter), "the guide names the other spawn-time refusals");
+  check(/`maxRounds`.*only way the Arbiter knows it/s.test(arbiter), "the guide says the result field is the only way the Arbiter learns the cap");
+  check(!/After R3, do not open another round/.test(arbiter), "the fixed-R3 close is gone");
+  check(/## Rounds 3 to the cap/.test(arbiter), "rounds 3 to the cap are narrowing rounds");
+  check(/only if the previous round moved something/.test(arbiter), "  opened only on movement");
+  check(/## Ending the judgement/.test(arbiter), "the guide has a convergence section");
+  check(/no material disagreement remains/i.test(arbiter), "  ending on agreement by the existing disagreement definition");
+  check(/\*\*Modularity\*\*[\s\S]*\*\*Simplicity\*\*/.test(arbiter), "  settling code-approach disputes by modularity, then simplicity");
+  check(/apply to code questions only/.test(arbiter), "  and only for code questions — facts are settled by evidence");
+  check(/violating the protocol/.test(arbiter), "  an Arbiter re-rounding a rule-settleable dispute is called a violation");
+  check(/Rounds: 2 of 3/.test(arbiter) && /Decided by:/.test(arbiter), "the verdict template carries the round count and the decided-by line");
+  check(/does not adjudicate from/.test(arbiter), "the guide says the Arbiter does not adjudicate from handoffs");
+  check(/handoffs are not among what\s+the Arbiter reads/i.test(arbiter), "  and that handoffs are not among what it reads between rounds");
+  check(/c1\/R1-C1-handoff\.md/.test(arbiter) && /c2\/R1-C2-handoff\.md/.test(arbiter), "the tree shows both handoff files");
+  check(/only to that member/.test(arbiter), "the guide says a handoff goes only to the same seat's successor");
+  check(/is not the decision ledger/i.test(arbiter), "the guide carves the handoff out of the decision-ledger prohibition");
+  check(/names_provider/.test(arbiter) && /items_dropped/.test(arbiter) && /recurring_unchecked/.test(arbiter), "the guide names every handoff violation the runner can report");
+  check(/Do not open the handoff to see what matched/.test(arbiter), "  and tells the Arbiter not to open a violating handoff");
+  check(/never un-submits a seat/.test(arbiter), "a missing handoff never un-submits a seat");
+  check(/seal: "late"/.test(arbiter), "the guide explains a late seal");
+  check(/twenty minutes a round/.test(arbiter), "the guide names the driver's scaled judgement timeout");
+  check(!/three-round cap/.test(arbiter), "no sentence still calls it the three-round cap");
+}
+
 // ---------------------------------------------------------------- orchestration: role prompt
 
 section("orchestration — each role is told where its work is");

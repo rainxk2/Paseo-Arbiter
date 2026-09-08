@@ -2712,6 +2712,133 @@ section("every launch rides the bridge: config boundaries, payload threading, an
   }
 }
 
+// ---------------------------------------------------------------- loop: the judgement deadline scales with the round cap
+
+// The deadline is hard and the liveness probe never extends it, so a flat 60m under a cap of ten
+// would kill a legitimate judgement in its fourth round. The default keeps the budget the flat
+// figure always embedded — twenty minutes a round — and an explicit --judgement-timeout is never
+// touched. Scaling lives in main(), never in runChain (which test-reopen drives with its own 1m)
+// and never at module level (which this suite imports with no seat file in reach).
+section("loop — the judgement deadline scales with the round cap, and an explicit one is never overridden");
+{
+  const s = src("arbiter-loop/loop-run.mjs");
+  const perRound = /const JUDGEMENT_MINUTES_PER_ROUND = (\d+);/.exec(s);
+  check(perRound && Number(perRound[1]) === 20, "the per-round budget is twenty minutes — what the flat 60m embedded at cap 3", perRound && perRound[1]);
+  check(/const DEFAULT_JUDGEMENT_TIMEOUT = "60m";/.test(s), "the parse-time default is still the literal 60m, so a chain with no seat file is unchanged");
+  const defaultJudgementTimeout = new Function("JUDGEMENT_MINUTES_PER_ROUND", `${lift(s, "defaultJudgementTimeout")}; return defaultJudgementTimeout;`)(20);
+  eq(defaultJudgementTimeout(3), "60m", "cap 3 keeps today's 60m");
+  eq(defaultJudgementTimeout(5), "100m", "cap 5 gets 100m");
+  eq(defaultJudgementTimeout(10), "200m", "cap 10 gets 200m");
+  eq(defaultJudgementTimeout(TRANSPORT.DEFAULT_MAX_ROUNDS), "60m", "the transport's default cap yields the literal default");
+
+  const parseArgs = new Function(
+    "DEFAULT_MAX_JUDGEMENTS", "DEFAULT_JUDGEMENT_TIMEOUT", "DEFAULT_RUN_TIMEOUT", "fail",
+    `${lift(s, "parseArgs")}; return parseArgs;`,
+  )(3, "60m", "90m", (reason) => { throw new Error(reason); });
+  const plain = parseArgs(["--problem", "p.md", "--repo", "r"]);
+  eq(plain.judgementTimeout, "60m", "without the flag the parsed default is 60m");
+  check(!plain.judgementTimeoutExplicit, "  and it is not marked explicit");
+  const explicit = parseArgs(["--problem", "p.md", "--repo", "r", "--judgement-timeout", "5m"]);
+  eq(explicit.judgementTimeout, "5m", "the flag sets the deadline");
+  eq(explicit.judgementTimeoutExplicit, true, "  and marks it explicit");
+
+  const resolveSource = [
+    "const JUDGEMENT_MINUTES_PER_ROUND = 20;",
+    lift(s, "defaultJudgementTimeout"),
+    lift(s, "seatsRoundCap"),
+    lift(s, "resolveJudgementTimeout"),
+    "return resolveJudgementTimeout;",
+  ].join("\n");
+  const resolveJudgementTimeout = new Function(
+    "existsSync", "readFileSync", "path", "homedir", "assertMaxRounds", "DEFAULT_MAX_ROUNDS",
+    resolveSource,
+  )(existsSync, readFileSync, path, os.homedir, TRANSPORT.assertMaxRounds, TRANSPORT.DEFAULT_MAX_ROUNDS);
+  const dir = path.join(os.tmpdir(), `runner-test-deadline-${process.pid}`);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const seatsFile = path.join(dir, "seats.json");
+  const previousSeats = process.env.COMMITTEE_SEATS;
+  const same = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
+  try {
+    process.env.COMMITTEE_SEATS = seatsFile;
+    same(resolveJudgementTimeout({ judgementTimeout: "60m" }), { ok: true, timeout: "60m", cap: 3, source: "default" }, "no seat file: the default cap and 60m");
+    writeFileSync(seatsFile, JSON.stringify({ c1: { provider: "codex" }, c2: { provider: "claude" } }));
+    same(resolveJudgementTimeout({ judgementTimeout: "60m" }), { ok: true, timeout: "60m", cap: 3, source: "seats" }, "a seat file without the key: cap 3, 60m");
+    writeFileSync(seatsFile, JSON.stringify({ maxRounds: 10, c1: { provider: "codex" }, c2: { provider: "claude" } }));
+    same(resolveJudgementTimeout({ judgementTimeout: "60m" }), { ok: true, timeout: "200m", cap: 10, source: "seats" }, "a cap of 10 scales the default to 200m");
+    same(
+      resolveJudgementTimeout({ judgementTimeout: "5m", judgementTimeoutExplicit: true }),
+      { ok: true, timeout: "5m", cap: null, source: "argument" },
+      "an explicit --judgement-timeout 5m is never overridden, whatever the cap",
+    );
+    writeFileSync(seatsFile, JSON.stringify({ maxRounds: "4", c1: { provider: "codex" }, c2: { provider: "claude" } }));
+    eq(resolveJudgementTimeout({ judgementTimeout: "60m" }).reason, "seats_config_invalid", "a string cap is refused by name");
+    writeFileSync(seatsFile, "{ not json");
+    eq(resolveJudgementTimeout({ judgementTimeout: "60m" }).reason, "seats_config_unreadable", "an unreadable seat file is refused by name");
+  } finally {
+    if (previousSeats === undefined) delete process.env.COMMITTEE_SEATS;
+    else process.env.COMMITTEE_SEATS = previousSeats;
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Where it lives: after the config gates, before detaching, and nowhere near runChain.
+  const mainBody = lift(s, "main");
+  check(
+    /if \(fastError\) fail\(fastError\.reason, fastError\.message\);\s*const deadline = resolveJudgementTimeout\(o\);\s*if \(!deadline\.ok\) fail\(deadline\.reason, deadline\.message\);\s*o\.judgementTimeout = deadline\.timeout;\s*if \(o\.detach\) return relaunchDetached\(argv\);/.test(mainBody),
+    "main resolves the deadline after the config gates and before detaching — validate first, detach second",
+  );
+  check(!lift(s, "runChain").includes("resolveJudgementTimeout"), "runChain never rescales: the reopen suite drives it with its own explicit deadline");
+  const moduleLevel = s.slice(0, s.indexOf("function loopConfig()"));
+  check(!/seatsRoundCap\(|resolveJudgementTimeout\(/.test(moduleLevel), "nothing reads the seat file at module level");
+
+  // Through the real entry point: an invalid cap fails the driver at entry, before anything
+  // detaches or launches. The throwaway home has no bridge file, so a chain that somehow got
+  // past the gate would end in a named bridge failure with no daemon contact.
+  const root = path.join(os.tmpdir(), `runner-test-deadline-cli-${process.pid}-${Date.now()}`);
+  const home = path.join(root, "home");
+  try {
+    mkdirSync(path.join(home, "lib"), { recursive: true });
+    copyFileSync(path.join(TEST_ROOTS.committeeHome, "lib", "paseo-transport.mjs"), path.join(home, "lib", "paseo-transport.mjs"));
+    writeFileSync(
+      path.join(home, "loop.json"),
+      JSON.stringify({
+        arbiter: { provider: "claude", model: "claude-opus-5", mode: "bypassPermissions" },
+        orchestrator: { provider: "claude", model: "claude-opus-5", mode: "bypassPermissions" },
+      }),
+    );
+    const badSeats = path.join(root, "seats.json");
+    writeFileSync(badSeats, JSON.stringify({ maxRounds: 11, c1: { provider: "codex" }, c2: { provider: "claude" } }));
+    const repo = path.join(root, "repo");
+    mkdirSync(repo, { recursive: true });
+    const problem = path.join(root, "problem.md");
+    writeFileSync(problem, "# Problem\n\nThe scheduler is one function.\n");
+    const binDir = path.join(root, "bin");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(path.join(binDir, "paseo.cmd"), "@echo []\r\n");
+    writeFileSync(path.join(binDir, "paseo"), "#!/bin/sh\necho []\n", { mode: 0o755 });
+    const res = spawnSync(process.execPath, [TEST_ROOTS.driver, "--problem", problem, "--repo", repo], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HOME: root,
+        USERPROFILE: root,
+        COMMITTEE_HOME: home,
+        COMMITTEE_SEATS: badSeats,
+        COMMITTEE_DOCS: path.join(root, "docs"),
+        PASEO_CLI: path.join(binDir, process.platform === "win32" ? "paseo.cmd" : "paseo"),
+        COMMITTEE_STAGGER_MS: "0",
+      },
+    });
+    let parsed = null;
+    try { parsed = JSON.parse((/\{[\s\S]*\}\s*$/.exec(res.stdout || "") || [""])[0]); } catch { /* reported below */ }
+    eq(parsed && parsed.reason, "seats_config_invalid", "the driver refuses an invalid round cap at entry", parsed ? "" : `${res.stdout}${res.stderr}`.slice(0, 300));
+    eq(res.status, 1, "  and exits non-zero");
+    check(!existsSync(path.join(root, "docs")), "  before creating any judgement directory");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 // ---------------------------------------------------------------- loop: idle stages with live nested work
 
 section("loop — an idle stage with live nested work is not dead");

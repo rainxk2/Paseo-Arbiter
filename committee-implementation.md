@@ -32,12 +32,13 @@ question + evidence
              │
             yes
              ▼
-         R3: narrowing questions only
+         R3 … Rcap: narrowing questions only, each opened only on movement
              ▼
          verdict | verdict-handoff | error
 ```
 
-Three rounds maximum. The arbiter never substitutes for a member. The judgement is analysis
+`maxRounds` rounds maximum — 3 to 10, default 3, set in the seat file, frozen per judgement in the
+pin, and refused above the cap by the seat runner as `round_above_cap`. The arbiter never substitutes for a member. The judgement is analysis
 only: no member edits the repository, ever.
 
 ## Roles
@@ -98,13 +99,17 @@ not identical text. If converged → verdict, status `converged`. If the disagre
 re-argue") and the one open question, then quotes each member's relevant R1 text for the other.
 A member may hold or move; a move must cite what moved it.
 
-**Movement rule.** R3 opens only if R2 contained something new — a file, symbol, line, log, test
-result, diff, or evidence fingerprint not cited in R1. Re-asserting with new words is not
-movement. The arbiter judges this; in the rewrite it should be mechanical (diff of cited
-fingerprints), not prose.
+**Movement rule.** Each round after R2 opens only if the previous round contained something new —
+a file, symbol, line, log, test result, diff, or evidence fingerprint not cited before. Re-asserting
+with new words is not movement. The arbiter judges this; in the rewrite it should be mechanical
+(diff of cited fingerprints), not prose. A disagreement about how to build something, where both
+options work, is not re-rounded at all: the arbiter settles it by modularity, then simplicity, and
+the verdict says which rule decided.
 
-**R3.** Narrowing only. Three questions: what is the minimal remaining disagreement, what does each
-side predict, what observation would settle it. No new positions.
+**R3 to the cap.** Narrowing only. Three questions: what is the minimal remaining disagreement,
+what does each side predict, what observation would settle it. No new positions. Each member also
+leaves its own seat a cumulative handoff of what it examined, which the runner hands only to that
+seat's next member; the arbiter never reads it.
 
 **Close.** Exactly one terminal file.
 

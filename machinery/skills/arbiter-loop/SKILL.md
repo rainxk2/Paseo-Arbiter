@@ -335,6 +335,23 @@ reason this is explicit: a chain run against a worktree created `Committee/weak-
 stages. Route A's first judgement is run by a person in the invoking session, not by a driver stage
 timer; after finalization, its adopted continuation and any reopened judgements are driver-run.
 
+The judgement deadline is hard. The driver's nested-agent liveness probe only keeps an idle
+arbiter from being failed early while its members are still working; it never extends the
+deadline. When the deadline fires the chain ends `failed` with the arbiter and any members left
+running — nothing archives them — so a live judgement keeps spending tokens until someone runs the
+committee script's `--stop-round`. The default scales with the seat file's `maxRounds`: twenty
+minutes a round, so `60m` at the default cap of 3 (unchanged from before the cap was
+configurable), `100m` at 5, `200m` at 10. That budget is what real rounds have taken; it is not the
+worst case. The arithmetic behind the operator's duty to raise it: a judgement can take
+cap × (the per-round member ceiling, `45m` by default, plus roughly `10m` of Arbiter reading and
+writing between rounds) plus D1 and the close — about `165m` at cap 3 and `550m` at cap 10 — so a
+judgement whose rounds are expected to run near the member ceiling must be started with an explicit
+`--judgement-timeout` (`9h` is accepted; durations take `s`, `m`, or `h`). An explicit value is
+never overridden. The plugin's Start tab passes no `--judgement-timeout`, so a plugin-started chain
+always runs on the scaled default. A seat file whose `maxRounds` is invalid fails the driver at
+entry as `seats_config_invalid`, before anything detaches, exactly where the committee script would
+fail its first spawn.
+
 ## The brakes
 
 Nothing here waits for a human, so the brakes are structural.

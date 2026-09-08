@@ -58,9 +58,10 @@ and the machinery must not perform the reload or restart the daemon.
 - **Deploy the library before the skill mirrors.** Copy and md5-verify all four files under
   `machinery/committee/lib/` (the transport and fast-launch bridge) before syncing any
   `machinery/skills/**` mirror. Every runner destructures `assertFastMode` from the shared transport
-  at module load, so a stale transport leaves it `undefined` rather than failing the import: the
-  runner then dies with `TypeError: assertFastMode is not a function` at its first config check, fast
-  or ordinary. When a seat pin already exists, the committee runner catches that TypeError and
+  at module load — and the seat runner and loop driver now also destructure `assertMaxRounds` — so a
+  stale transport leaves them `undefined` rather than failing the import: the runner then dies with
+  `TypeError: assertFastMode is not a function` (or `assertMaxRounds`) at its first config check,
+  fast or ordinary. When a seat pin already exists, the committee runner catches that TypeError and
   reports it as `pin_unreadable`, so a mis-ordered deploy can masquerade as a corrupted pin. The
   existing partial-sync rule applies: disagreeing live files are worse than no deploy.
 - **Sync skills from t002 or newer.** `machinery/skills/**` deploys to all three mirrors and now

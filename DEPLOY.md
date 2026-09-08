@@ -35,6 +35,14 @@ deployment operator must reload the plugin with `paseo plugin reload committee-p
 CLI describes this as "reload a local plugin". This is a plugin-scoped reload, not a daemon restart,
 and the machinery must not perform the reload or restart the daemon.
 
+## The script
+
+`node machinery/install.mjs` performs the whole map in the order the rules below require — library,
+then every skill to all three mirrors, then tests — md5-verifying each copy, and seeds the config row
+only where a file is absent. `--check` reports without writing. It is the deploy step for a change
+that has passed review, and the install step for a fresh machine (see MIGRATE.md for the rest of a
+move: Paseo version, provider CLIs, configs, plugin registration).
+
 ## Rules
 
 - **Deploy is a copy, verified by md5.** After copying, every live mirror of a file must hash

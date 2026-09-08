@@ -25,6 +25,41 @@ const documentsRoot = () => {
   return existsSync(docs) ? docs : path.join(homedir(), ".local", "share");
 };
 
+/**
+ * Display names from Paseo's own config (`agents.providers.<id>.label`).
+ *
+ * The daemon's provider snapshot reports the raw id for a custom provider ("codex-sub"), so a
+ * picker built from it alone cannot tell two Codex profiles apart. The label the user wrote in
+ * config.json is the name they expect to see.
+ */
+function paseoProviderConfig(): Record<string, any> {
+  const home = process.env.PASEO_HOME || path.join(homedir(), ".paseo");
+  try {
+    const cfg = JSON.parse(readFileSync(path.join(home, "config.json"), "utf8"));
+    const providers = cfg?.agents?.providers;
+    return providers && typeof providers === "object" ? providers : {};
+  } catch {
+    return {};
+  }
+}
+
+function paseoProviderLabels(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [id, v] of Object.entries(paseoProviderConfig())) {
+    if (v && typeof v.label === "string" && v.label.trim()) out[id] = v.label.trim();
+  }
+  return out;
+}
+
+/** Profiles the user defined on top of a first-class provider (`extends`), e.g. a second Codex home. */
+function paseoCustomProviders(): Array<{ id: string; extends: string }> {
+  const out: Array<{ id: string; extends: string }> = [];
+  for (const [id, v] of Object.entries(paseoProviderConfig())) {
+    if (v && typeof v.extends === "string" && v.enabled !== false) out.push({ id, extends: v.extends });
+  }
+  return out;
+}
+
 const judgementRoot = () => path.join(documentsRoot(), "Committee");
 const runRoot = () => path.join(documentsRoot(), "Orchestration");
 
@@ -359,6 +394,7 @@ export async function readProviderOptionsImpl(paseo: any) {
     .catch(() => paseo.providers.snapshot().catch(() => null));
 
   const entries: any[] = Array.isArray(snapshot?.entries) ? snapshot.entries : [];
+  const labels = paseoProviderLabels();
 
   const providers = await Promise.all(
     entries
@@ -380,7 +416,7 @@ export async function readProviderOptionsImpl(paseo: any) {
         }
         return {
           id: String(e.provider),
-          label: String(e.label ?? e.provider),
+          label: labels[String(e.provider)] ?? String(e.label ?? e.provider),
           status: String(e.status ?? "unknown"),
           error,
           defaultModeId: e.defaultModeId ? String(e.defaultModeId) : (modes.find((m: any) => m.isDefault)?.id ?? null),
@@ -404,6 +440,16 @@ export async function readProviderOptionsImpl(paseo: any) {
         };
       }),
   );
+
+  // A profile defined in Paseo's config.json on top of a first-class provider is Ready in the daemon
+  // but absent from its snapshot, so the picker never offered it. Same binary, same catalogue: offer
+  // it with the base provider's models and modes under the name the user gave it.
+  for (const custom of paseoCustomProviders()) {
+    if (providers.some((p) => p.id === custom.id)) continue;
+    const base = providers.find((p) => p.id === custom.extends);
+    if (!base) continue;
+    providers.push({ ...base, id: custom.id, label: labels[custom.id] ?? custom.id });
+  }
   return { providers };
 }
 

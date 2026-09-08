@@ -59,7 +59,12 @@ const DEFAULT_MAX_JUDGEMENTS = 3;
 // sixty-minute mark of its fourth. The literal stays as the parse-time default so a chain with no
 // seat file behaves exactly as before; main() rescales it from the seat file's cap unless the
 // caller passed --judgement-timeout, which is never overridden.
-const JUDGEMENT_MINUTES_PER_ROUND = 20;
+// Fifty-five a round: the member ceiling (45m) plus roughly ten minutes of Arbiter reading and
+// writing between rounds — the arithmetic the loop guide already states. The first cut used twenty,
+// which is what the old flat 60m embedded at cap 3, and a reviewer showed that a plugin-started
+// chain passes no --judgement-timeout and would have been killed mid-judgement at 200m under a cap
+// of ten while its members were alive. The deadline is hard and the liveness probe never extends it.
+const JUDGEMENT_MINUTES_PER_ROUND = 55;
 const DEFAULT_JUDGEMENT_TIMEOUT = "60m";
 const DEFAULT_RUN_TIMEOUT = "90m";
 

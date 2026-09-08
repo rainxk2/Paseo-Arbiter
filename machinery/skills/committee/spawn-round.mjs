@@ -299,26 +299,54 @@ function parseHandoff(text, round) {
 // and those are citations, not self-description. The pinned seat's own ids are then looked for as
 // bare tokens. The answer is a boolean; the matched text is never returned, so nothing this
 // function feeds into a result can carry what blinding withholds.
-function inspectHandoffBlinding(text, seatCfg) {
+// `seats` is the pin's whole seats map (or, for callers that only hold one, a single seat record).
+// Every configured provider and model id from EVERY seat is flagged — never only the caller's —
+// and so is a fixed vocabulary of vendor and model-family words, whoever wrote them. The scan is
+// deliberately the SAME for every seat: an earlier version flagged only the writing seat's own
+// configured ids, and that made the per-seat flag itself a tell — one sentence naming a provider
+// appeared in both handoffs, only the seat running that provider was flagged, and the Arbiter
+// reads the flags. A flag must mean "mentioned a vendor word", never "named its own vendor", or it
+// un-blinds the seat it reports on. The vocabulary lives inside the function because the test
+// suite lifts this function by source into its own scope.
+function inspectHandoffBlinding(text, seats) {
+  const VENDOR_WORDS = [
+    "anthropic", "openai", "google", "deepmind", "microsoft", "meta",
+    "claude", "gpt", "codex", "gemini", "copilot", "llama", "mistral",
+    "opus", "sonnet", "fable", "haiku", "mythos", "luna",
+  ];
   const stripped = String(text).replace(/```[\s\S]*?```/g, " ").replace(/`[^`\n]*`/g, " ");
   const prose = stripped
     .split(/\r?\n/)
     .map((line) => line.split(/[ \t]+/).filter((token) => !/[\\/]/.test(token)).join(" "))
     .join("\n");
   const selfIdentification =
-    /\b(as|i am|i'm|this is|being|from)\s+(claude|gpt(?:-?\d+(?:\.\d+)?)?|codex|gemini|copilot|luna|opus|sonnet|fable|haiku|an?\s+(?:anthropic|openai|google)\s+(?:model|assistant))\b/i;
-  const metadataLine = /^\s*(?:[-*]\s*)?(provider|model|vendor)\s*[:=]/im;
-  const possessive = /\b(my|our)\s+(provider|vendor)\b|\bmy model (is|name)\b/i;
+    /\b(as|i am|i'm|this is|being|from|by|built by|made by|trained by)\s+(claude|gpt(?:-?\d+(?:\.\d+)?)?|codex|gemini|copilot|luna|opus|sonnet|fable|haiku|anthropic|openai|google|an?\s+(?:anthropic|openai|google)\s+(?:model|assistant))\b/i;
+  const metadataLine = /^\s*(?:[-*]\s*)?(provider|model|vendor)\s*[:=-]/im;
+  const possessive = /\b(my|our)\s+(provider|vendor|model)\b|\bmy model (is|name)\b/i;
   if (selfIdentification.test(prose) || metadataLine.test(prose) || possessive.test(prose)) return true;
-  for (const id of [seatCfg && seatCfg.provider, seatCfg && seatCfg.model]) {
-    if (typeof id !== "string" || !id.trim()) continue;
-    const escaped = id.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Vocabulary words are matched at plain word boundaries, so "Sonnet-class" and "Opus)" count;
+  // configured ids keep the id-character boundary, so `claude-opus-5` is matched whole and a
+  // hyphenated compound is not split into a false hit on a shorter id.
+  for (const word of VENDOR_WORDS) {
+    if (new RegExp(`(^|[^A-Za-z0-9])${word}(?=$|[^A-Za-z0-9])`, "i").test(prose)) return true;
+  }
+  const ids = new Set();
+  const records = seats && typeof seats === "object"
+    ? ("provider" in seats || "model" in seats) ? [seats] : Object.values(seats)
+    : [];
+  for (const record of records) {
+    for (const id of [record && record.provider, record && record.model]) {
+      if (typeof id === "string" && id.trim()) ids.add(id.trim().toLowerCase());
+    }
+  }
+  for (const id of ids) {
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     if (new RegExp(`(^|[^A-Za-z0-9._-])${escaped}(?=$|[^A-Za-z0-9._-])`, "i").test(prose)) return true;
   }
   return false;
 }
 
-function inspectHandoffFile(dir, round, seat, seatCfg) {
+function inspectHandoffFile(dir, round, seat, seats) {
   const file = handoffPath(dir, round, seat);
   const absent = { status: "missing", sha: null, bytes: 0, ids: [], recurring: [], unchecked: [], namesProvider: false };
   if (!existsSync(file)) return absent;
@@ -337,7 +365,7 @@ function inspectHandoffFile(dir, round, seat, seatCfg) {
     ids: parsed.ids,
     recurring: parsed.recurring,
     unchecked: parsed.unchecked,
-    namesProvider: inspectHandoffBlinding(text, seatCfg),
+    namesProvider: inspectHandoffBlinding(text, seats),
   };
 }
 
@@ -348,7 +376,7 @@ function inspectHandoffFile(dir, round, seat, seatCfg) {
 // handed nothing (round 1, or a withheld predecessor) is not blamed for items it never saw.
 function buildSeal(dir, round, seat, pin, sealedBy) {
   const evidence = sha256File(evidencePath(dir, round, seat));
-  const handoff = inspectHandoffFile(dir, round, seat, pin.seats && pin.seats[seat]);
+  const handoff = inspectHandoffFile(dir, round, seat, pin.seats);
   const handed = pin.handoffs && pin.handoffs[seatKey(round, seat)];
   const baseline = handed && Array.isArray(handed.items) ? handed.items : null;
   const dropped = baseline ? baseline.filter((id) => !handoff.ids.includes(id)) : [];
@@ -423,7 +451,7 @@ function predecessorHandoff({ dir, round, seat, pin }) {
     report.evidence = "unreadable";
   }
   if (seal.violations && seal.violations.length) report.violations = seal.violations;
-  const current = inspectHandoffFile(dir, prevRound, seat, pin.seats && pin.seats[seat]);
+  const current = inspectHandoffFile(dir, prevRound, seat, pin.seats);
   let status;
   if (seal.handoffStatus === "missing" || current.status === "missing") status = "missing";
   else if (current.sha !== seal.handoff) status = "tampered";
@@ -893,16 +921,20 @@ async function prepareLaunch({ dir, judgement, round, seat, pin }) {
 
 async function modeSpawn(opts) {
   const { dir, judgement, round } = opts;
-  let pin = loadOrCreatePin(dir, judgement);
   const n = Number(round);
 
-  // The gates, in order, all before any directory, reservation, or launch. The cap is the rule
-  // this runner exists to enforce: until it did, `--round 99` created round-99/c1 and reached the
-  // bridge, and the guide's claim that code enforced the cap was prose.
-  if (n > pin.maxRounds) {
+  // The gates, in order, all before any directory, reservation, launch — or pin. The cap is the
+  // rule this runner exists to enforce: until it did, `--round 99` created round-99/c1 and reached
+  // the bridge, and the guide's claim that code enforced the cap was prose. The cap is resolved
+  // without creating the pin, because a refused call must leave no trace: the first version pinned
+  // on entry, so an Arbiter's mistaken `--round 9` on a fresh judgement froze the cap in force at
+  // the moment of refusal, and an operator raising maxRounds afterwards found the old cap kept.
+  const pinned = existsSync(pinPath(dir, judgement)) ? loadOrCreatePin(dir, judgement) : null;
+  const capInForce = pinned ? pinned.maxRounds : assertMaxRounds(readSeatsConfig().maxRounds, "maxRounds").value;
+  if (n > capInForce) {
     fail(
       "round_above_cap",
-      `Round ${round} exceeds this judgement's cap of ${pin.maxRounds} rounds (maxRounds in the seat config, frozen at first spawn). No further round can be opened: write the terminal file.`,
+      `Round ${round} exceeds this judgement's cap of ${capInForce} rounds (maxRounds in the seat config, frozen when round 1 launches). No further round can be opened: write the terminal file.`,
     );
   }
   if (n > 1) {
@@ -918,7 +950,7 @@ async function modeSpawn(opts) {
     // Sealed evidence that changed is "evidence changed", a procedural failure by the guide's own
     // rule. Refusing here is cheaper than launching a member onto it and stopping the round after.
     for (const seat of SEATS) {
-      const seal = pin.seals[seatKey(n - 1, seat)];
+      const seal = pinned ? pinned.seals[seatKey(n - 1, seat)] : undefined;
       if (seal && sha256File(evidencePath(dir, n - 1, seat)) !== seal.evidence) {
         fail(
           "previous_evidence_changed",
@@ -931,6 +963,8 @@ async function modeSpawn(opts) {
   if (!existsSync(document) || !readFileSync(document, "utf8").trim()) {
     fail("round_document_missing", `${document} is absent or empty. Write the round document before dispatching members.`);
   }
+  // Every gate passed: only now does a fresh judgement get its pin, freezing seats and cap.
+  let pin = pinned ?? loadOrCreatePin(dir, judgement);
 
   const wanted = opts.seat ? [opts.seat] : SEATS;
   const seats = {};

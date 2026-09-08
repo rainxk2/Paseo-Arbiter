@@ -55,18 +55,21 @@ home with `COMMITTEE_HOME`, or just this file with `COMMITTEE_SEATS`). The docum
 The Arbiter must never read this file or anything beside it. It names the C1 and C2 model identities
 that the design withholds. The spawn script pins both resolved seats at the first round in
 `~/.committee/pins/<repository-name>/judgement-NNN.json` — beside the seat config, never inside the
-judgement directory — and uses that record for later rounds and final disclosure. An Arbiter
+judgement directory — and uses that record for later rounds and final disclosure. The pin is also
+where the round cap is frozen, so deleting it mid-judgement discards both the seats and the cap:
+the next spawn would re-pin from whatever the seat file says now. That is a procedural violation
+and an evidence-integrity break, never a way to raise the cap for a judgement in flight. An Arbiter
 diagnosing a failed round reads the judgement directory, and a pin stored there has leaked
 composition before.
 
 Each seat may also set `fast` to the boolean `true` or `false`; the key is optional and absent means
-off. The pin freezes that choice at the first spawn, so changing `seats.json` does not change a
-judgement already in progress. A present non-boolean is refused before any launch with the named
+off. The pin freezes that choice when round 1 launches — a refused spawn writes no pin — so
+changing `seats.json` does not change a judgement already in progress. A present non-boolean is refused before any launch with the named
 `seats_config_invalid` result; a hand-corrupted pin is refused as `pin_fast_invalid`. Pins from
 before the flag existed treat its absence as off and are not migrated.
 
 The same file may carry a top-level `maxRounds`: an integer from 3 to 10, absent meaning 3. It is
-the judgement's round cap. The pin freezes it at the first spawn exactly as it freezes `fast`, so
+the judgement's round cap. The pin freezes it when round 1 launches exactly as it freezes `fast`, so
 raising it applies to the next judgement, not to one in progress; a present value outside that
 range or of another type is refused as `seats_config_invalid`, and a hand-corrupted pin as
 `pin_max_rounds_invalid`. The Arbiter never reads the file to learn the cap: every spawn,
@@ -437,7 +440,12 @@ name. It answers with status words and counts only. What each answer asks of the
 
 A missing or withheld handoff never un-submits a seat and is never "required content" for the
 retry rule: the successor still runs, from the round document, exactly as every member did before
-handoffs existed.
+handoffs existed. Two consequences follow and are worth writing into the Arbiter notes when they
+happen. The successor's prompt names no handoff at all in that case — the runner only ever names a
+file it has verified — so the member starts from the document alone. And the never-delete check is
+measured against what the seat was actually handed, so the cumulative chain **restarts from that
+round**: items recorded before the withheld round are not enforced on later rounds. A judgement
+that had a handoff withheld has a gap in its trail, and the notes should say where.
 
 ## R2: one cross-critique
 
@@ -703,8 +711,9 @@ as "The same-seat handoff" describes.
 
 Apply the judgement's overall wall-clock cap. When the cap is exceeded, write `j001-error.md` and
 stop. Under the arbiter loop that cap is the driver's `--judgement-timeout`, whose default scales
-with `maxRounds` at twenty minutes a round; a judgement whose rounds run near the 45-minute member
-ceiling needs the operator to raise it, as the arbiter-loop guide explains.
+with `maxRounds` at fifty-five minutes a round — the 45-minute member ceiling plus roughly ten
+minutes of Arbiter reading and writing between rounds, so a full judgement at the cap fits by
+default; an explicit `--judgement-timeout` is never overridden, as the arbiter-loop guide explains.
 
 Members are left in place after a round so the user can read them. Archive them only when the user
 asks:

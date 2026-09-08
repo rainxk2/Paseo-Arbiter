@@ -157,6 +157,22 @@ try {
   eq(readSettingsImpl().maxRounds, 3, "an absent cap reads as 3");
   eq(readSettingsImpl().error, null, "  without error");
   eq(writeMaxRoundsImpl({ maxRounds: 10 }).ok, true, "the cap can be written into a file that had none");
+
+  // The bounds live twice: rpc.ts (the client builds the Round-cap button row from them) and the
+  // server (writeMaxRoundsImpl refuses by them). Only the server copy was exercised, so an rpc copy
+  // drifted to 11 would show an 11 button the server then refuses — a dead switch by another route.
+  {
+    const rpcSource = readFileSync(path.resolve(HERE, "../../../committee-plugin/rpc.ts"), "utf8");
+    const serverSource = readFileSync(SERVER, "utf8");
+    const bound = (source, name) => {
+      const m = new RegExp(`(?:export\\s+)?const ${name} = (\\d+);`).exec(source);
+      return m ? Number(m[1]) : null;
+    };
+    for (const name of ["MIN_ROUNDS", "MAX_ROUNDS", "DEFAULT_MAX_ROUNDS"]) {
+      eq(bound(rpcSource, name), bound(serverSource, name), `rpc.ts and the server agree on ${name}`);
+    }
+    eq(bound(rpcSource, "MAX_ROUNDS"), 10, "  and the shared ceiling is ten rounds");
+  }
   eq(readJson("seats").maxRounds, 10, "  and lands beside the seats");
   eq(readJson("seats").c1 && readJson("seats").c1.provider, "claude", "  which are still there");
 

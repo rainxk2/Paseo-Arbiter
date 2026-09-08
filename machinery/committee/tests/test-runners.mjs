@@ -239,6 +239,28 @@ section("committee — handoff parsing, blinding scan, seal, tamper detection, a
   const seatCfg = { provider: "claude", model: "claude-opus-5" };
   const flagged = (text, cfg = seatCfg) => H.inspectHandoffBlinding(text, cfg);
   eq(flagged("As Claude, I established that the lock is taken first.", seatCfg), true, "self-identification is flagged");
+  // The scan must be the same for every seat, or the flag itself is a tell. The first version
+  // flagged only the writing seat's own ids: one sentence naming a provider appeared in both
+  // handoffs, only the seat running that provider was flagged, and the Arbiter reads the flags —
+  // which un-blinded the seat the flag reported on. Now every configured id and every vendor word
+  // is flagged whoever wrote it, so a flag means "mentioned a vendor word", never "named itself".
+  const bothSeats = { c1: { provider: "claude", model: "claude-opus-5" }, c2: { provider: "codex", model: "gpt-5.6-luna" } };
+  const sentence = "The claude provider maps to a skills home.";
+  eq(flagged(sentence, bothSeats), true, "a sentence naming a provider is flagged when scanned for c1");
+  eq(flagged(sentence, { c1: bothSeats.c2, c2: bothSeats.c1 }), true, "  and identically when the seats are swapped — the scan is seat-independent");
+  eq(flagged("The gpt-5.6-luna model was slow here.", { provider: "claude", model: "claude-opus-5" }), true, "the OTHER seat's model id is flagged from a single-seat record too, via the vendor list");
+  for (const t of [
+    "I was built by Anthropic and read the file.",
+    "This seat runs on an Anthropic model.",
+    "This seat runs on OpenAI's flagship reasoning model.",
+    "I am a large language model trained by OpenAI.",
+    "Vendor - Anthropic",
+    "(this member = Opus)",
+    "Written by the Sonnet-class member.",
+  ]) {
+    eq(flagged(t, bothSeats), true, `vendor wording is flagged: ${JSON.stringify(t)}`);
+  }
+  eq(flagged("The retry budget lives in the scheduler; see scheduler.ts:42.", bothSeats), false, "ordinary prose with no vendor word is not flagged");
   eq(flagged("model: gpt-5.6-luna\n", { provider: "codex", model: "gpt-5.6-luna" }), true, "a model metadata line is flagged");
   eq(flagged("- Provider: codex\n", { provider: "codex", model: null }), true, "a bulleted provider line is flagged");
   eq(flagged("I am Codex and I read the file.", { provider: "codex", model: null }), true, "'I am <name>' is flagged");
@@ -296,8 +318,11 @@ section("committee — handoff parsing, blinding scan, seal, tamper detection, a
   const handed = decide();
   eq(handed.handed, true, "an intact, sealed predecessor handoff is handed to the same seat's successor");
   same(handed.report, { evidence: "verified", handoff: "handed" }, "  and the launch report says so");
-  same(pin.handoffs["2:c1"].items, ["R1-C1-01", "R1-C1-02", "R1-C1-03"], "  recording what was handed as the successor's baseline");
-  eq(pin.handoffs["2:c1"].from, "round-1/c1/R1-C1-handoff.md", "  by its relative path");
+  // Guarded reads: two mutations (seal without the handoff hash; predecessor read from the other
+  // seat) leave no "2:c1" record, and an unguarded `.items` crashed the suite here instead of
+  // failing by name — the same class the plugin suite fixed in 2134ba6.
+  same(pin.handoffs["2:c1"]?.items ?? null, ["R1-C1-01", "R1-C1-02", "R1-C1-03"], "  recording what was handed as the successor's baseline");
+  eq(pin.handoffs["2:c1"]?.from ?? null, "round-1/c1/R1-C1-handoff.md", "  by its relative path");
   same(H.predecessorHandoff({ dir, round: 1, seat: "c1", pin }), { handed: false }, "round 1 has no predecessor and no report");
 
   const handoffFile = path.join(seatDir(1, "c1"), "R1-C1-handoff.md");
@@ -522,10 +547,20 @@ section("committee — the runner refuses a round above the cap, an incomplete p
     writeFileSync(path.join(judgementDir, "round-4", "document-4.md"), "   \n");
     refusal(["--round", "4"], "round_document_missing", "an empty round document is a missing one");
 
-    // The cap is frozen in the pin at first spawn: the pin written above says 4, and lowering the
-    // file to 3 afterwards does not lower this judgement's cap.
+    // Gate refusals never pin: every call above was refused before the pin, so nothing is frozen
+    // yet. The first call that gets past the gates freezes the cap — here a --submissions seal of
+    // the evidence that submit() wrote, the same path a real judgement takes after round 1 launches.
+    // Lowering the file to 3 afterwards must not lower this judgement's cap.
     const pinFile = path.join(home, "pins", "judgements", "judgement-001.json");
-    check(existsSync(pinFile), "the first spawn attempt pinned the judgement", pinFile);
+    check(!existsSync(pinFile), "gate refusals wrote no pin", pinFile);
+    // Round 1 has only the cap gate and the document gate in front of it, and touches no other
+    // round on the way in — so a round-1 spawn with a real document is the cleanest "past the
+    // gates" call available here. Its seats answer per seat (already sealed, or no member skill
+    // to launch); the whole-call shape does not matter, the pin does.
+    document(1);
+    const pastGates = runner(["--round", "1"]);
+    check(pastGates.parsed && pastGates.parsed.seats && pastGates.parsed.seats.c1, "a round-1 spawn with a real document gets past every gate into the seat loop", JSON.stringify(pastGates.parsed));
+    check(existsSync(pinFile), "  and passing the gates is what pinned the judgement", pinFile);
     eq(JSON.parse(readFileSync(pinFile, "utf8")).maxRounds, 4, "  with the cap frozen in it");
     seats({});
     refusal(["--round", "4"], "round_document_missing", "an existing pin's cap of 4 beats a seat file that now says 3 (round 4 still passes the cap gate)");
@@ -565,7 +600,10 @@ section("committee — the runner refuses a round above the cap, an incomplete p
     });
     const freshParsed = (() => { try { return JSON.parse(freshRun.stdout.trim()); } catch { return null; } })();
     eq(freshParsed && freshParsed.reason, "round_above_cap", "with no maxRounds key the cap is 3, so round 4 is refused");
-    eq(JSON.parse(readFileSync(path.join(home, "pins", "judgements", "judgement-002.json"), "utf8")).maxRounds, 3, "  and the pin froze the default");
+    // A refused call leaves no trace. The first version pinned on entry, so this very refusal froze
+    // the cap for the judgement: an operator who raised maxRounds after an Arbiter's mistaken early
+    // call found the old cap kept, and the guide's "nothing on disk has changed" was false.
+    check(!existsSync(path.join(home, "pins", "judgements", "judgement-002.json")), "  and the refused call wrote no pin — the cap is frozen only when round 1 launches");
 
     // The control for every refusal above: a round that passes every gate reaches the seat loop
     // and is refused per seat as member_skill_missing by the throwaway home, before any stagger,
@@ -618,7 +656,7 @@ section("committee — the member skill states the handoff protocol");
   check(/omit every provider, model, and vendor name/i.test(member), "the member skill extends the blinding rule to the handoff");
   check(/backticks/i.test(member), "the member skill tells members to quote cited identifiers so the scan reads them as citations");
   check(/64 KB|64 KiB|65536/.test(member), "the member skill states the size cap the runner enforces");
-  check(/proceed without it/i.test(member), "the member skill tolerates a missing predecessor");
+  check(/start from the document\s+alone/i.test(member) && /no handoff was handed/i.test(member), "the member skill tolerates a missing predecessor, and says the runner never names an unverified one");
 }
 
 // ---------------------------------------------------------------- committee: the Arbiter guide tells the truth about the cap
@@ -653,7 +691,7 @@ section("committee — the Arbiter guide states the enforced cap, the convergenc
   check(/Do not open the handoff to see what matched/.test(arbiter), "  and tells the Arbiter not to open a violating handoff");
   check(/never un-submits a seat/.test(arbiter), "a missing handoff never un-submits a seat");
   check(/seal: "late"/.test(arbiter), "the guide explains a late seal");
-  check(/twenty minutes a round/.test(arbiter), "the guide names the driver's scaled judgement timeout");
+  check(/fifty-five minutes a round/.test(arbiter), "the guide names the driver's scaled judgement timeout");
   check(!/three-round cap/.test(arbiter), "no sentence still calls it the three-round cap");
 }
 
@@ -2723,13 +2761,16 @@ section("loop — the judgement deadline scales with the round cap, and an expli
 {
   const s = src("arbiter-loop/loop-run.mjs");
   const perRound = /const JUDGEMENT_MINUTES_PER_ROUND = (\d+);/.exec(s);
-  check(perRound && Number(perRound[1]) === 20, "the per-round budget is twenty minutes — what the flat 60m embedded at cap 3", perRound && perRound[1]);
+  // 45m member ceiling + ~10m of Arbiter work between rounds: the guide's own arithmetic. A
+  // reviewer showed twenty (the old flat 60m spread over cap 3) killed a live ten-round judgement
+  // started from the plugin, which passes no --judgement-timeout.
+  check(perRound && Number(perRound[1]) === 55, "the per-round budget is fifty-five minutes — the member ceiling plus the Arbiter's turn", perRound && perRound[1]);
   check(/const DEFAULT_JUDGEMENT_TIMEOUT = "60m";/.test(s), "the parse-time default is still the literal 60m, so a chain with no seat file is unchanged");
-  const defaultJudgementTimeout = new Function("JUDGEMENT_MINUTES_PER_ROUND", `${lift(s, "defaultJudgementTimeout")}; return defaultJudgementTimeout;`)(20);
-  eq(defaultJudgementTimeout(3), "60m", "cap 3 keeps today's 60m");
-  eq(defaultJudgementTimeout(5), "100m", "cap 5 gets 100m");
-  eq(defaultJudgementTimeout(10), "200m", "cap 10 gets 200m");
-  eq(defaultJudgementTimeout(TRANSPORT.DEFAULT_MAX_ROUNDS), "60m", "the transport's default cap yields the literal default");
+  const defaultJudgementTimeout = new Function("JUDGEMENT_MINUTES_PER_ROUND", `${lift(s, "defaultJudgementTimeout")}; return defaultJudgementTimeout;`)(55);
+  eq(defaultJudgementTimeout(3), "165m", "cap 3 gets 165m — a full three-round judgement fits, which the flat 60m never did");
+  eq(defaultJudgementTimeout(5), "275m", "cap 5 gets 275m");
+  eq(defaultJudgementTimeout(10), "550m", "cap 10 gets 550m — the guide's stated figure");
+  eq(defaultJudgementTimeout(TRANSPORT.DEFAULT_MAX_ROUNDS), "165m", "the transport's default cap yields the cap-3 figure, not the parse-time literal");
 
   const parseArgs = new Function(
     "DEFAULT_MAX_JUDGEMENTS", "DEFAULT_JUDGEMENT_TIMEOUT", "DEFAULT_RUN_TIMEOUT", "fail",

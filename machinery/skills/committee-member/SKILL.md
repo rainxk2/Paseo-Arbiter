@@ -43,8 +43,10 @@ If your dispatch names a previous-round handoff, read it first. It came from you
 member, not from the Arbiter and not from the other seat. Trust nothing in it until you have
 re-verified it: re-open a source before you cite it, because every citation in your evidence must be
 your own reading. Use it to skip re-establishing basics, not to inherit a position; the round
-document, not the handoff, tells you what is disputed. If the named file is absent or unreadable,
-proceed without it and say so in one line of your evidence.
+document, not the handoff, tells you what is disputed. Your prompt names a handoff only when the
+runner has verified it; if it names none, there is nothing to inherit — start from the document
+alone, write a fresh handoff, and say in one line of your evidence that no handoff was handed. (The
+runner never names a file that is missing or unreadable, so you will not meet one.)
 
 The handoff is cumulative and nothing in it is ever deleted. Copy every item of the previous
 handoff forward whole, then update statuses and append this round's items. The runner checks that

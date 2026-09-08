@@ -92,8 +92,42 @@ for (const file of walk(path.join(MACHINERY, "committee", "lib"))) {
   place(file, path.join(HOME, ".committee", "lib", rel), `.committee/lib/${rel}`);
 }
 
-// 2. Skills — every skill directory, to all three mirrors.
-const MIRRORS = [".claude", ".codex", ".agents"];
+// 2. Skills — every skill directory, to all three mirrors, plus any extra provider home.
+//
+// The three fixed mirrors predate Paseo's `extends` profiles. A profile like `codex-sub` is a
+// second Codex login with its own CODEX_HOME, and Codex reads its skills from <CODEX_HOME>/skills —
+// not from ~/.codex. On a machine where the committee seats or the orchestration roles run on such
+// a profile (which is exactly what providerFamily exists to reason about), a deploy that skipped it
+// left those slots following the previous release's SKILL.md while every other mirror moved on:
+// the silent-stale-driver failure this list was written to prevent, one directory over.
+//
+// The homes are read from Paseo's own config rather than hardcoded, so the set is whatever this
+// machine actually declares, and only ones that already exist are added — this never creates a
+// mirror for a profile the operator has not set up.
+function extraProviderMirrors() {
+  const paseoHome = process.env.PASEO_HOME || path.join(HOME, ".paseo");
+  let providers;
+  try {
+    providers = JSON.parse(readFileSync(path.join(paseoHome, "config.json"), "utf8"))?.agents?.providers;
+  } catch {
+    return [];
+  }
+  if (!providers || typeof providers !== "object") return [];
+  const out = [];
+  for (const entry of Object.values(providers)) {
+    const home = entry && typeof entry === "object" && entry.env && entry.env.CODEX_HOME;
+    if (typeof home !== "string" || !home.trim()) continue;
+    const rel = path.relative(HOME, path.resolve(home.trim()));
+    // Only a directory that sits directly under HOME can be expressed as a mirror name, and only
+    // an existing one is synced: a declared-but-absent home is a profile that was never installed.
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+    if (!existsSync(path.join(HOME, rel))) continue;
+    if (!out.includes(rel)) out.push(rel);
+  }
+  return out;
+}
+
+const MIRRORS = [".claude", ".codex", ".agents", ...extraProviderMirrors().filter((m) => ![".claude", ".codex", ".agents"].includes(m))];
 console.log("2) skills → " + MIRRORS.map((m) => `${m}/skills`).join(", "));
 const skillsRoot = path.join(MACHINERY, "skills");
 for (const skill of readdirSync(skillsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)) {

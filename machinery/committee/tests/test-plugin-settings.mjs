@@ -158,7 +158,7 @@ try {
   eq(readSettingsImpl().error, null, "  without error");
   eq(writeMaxRoundsImpl({ maxRounds: 10 }).ok, true, "the cap can be written into a file that had none");
   eq(readJson("seats").maxRounds, 10, "  and lands beside the seats");
-  eq(readJson("seats").c1.provider, "claude", "  which are still there");
+  eq(readJson("seats").c1 && readJson("seats").c1.provider, "claude", "  which are still there");
 
   const calls = [];
   const fakePaseo = {

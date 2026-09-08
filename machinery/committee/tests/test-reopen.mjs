@@ -1038,6 +1038,97 @@ function makeNumberedStages(script) {
   );
 }
 
+// ---- sidebar placement seam. With a placement the stage launches in the repository and carries
+// the workspace it was placed in; its stage directory travels separately and is still where it
+// writes. With a failed placement it launches in its stage directory as before, and the chain log
+// says why. The stub writes where the driver says the stage directory is, as a real agent reads
+// it from its prompt.
+{
+  reset();
+  const inner = makeStages([{ outcome: "shipped" }]);
+  const launches = [];
+  const runStage = async (args) => {
+    launches.push({ kind: args.kind, cwd: args.cwd, progressDir: args.progressDir, workspace: args.workspace });
+    return inner.runStage({ ...args, cwd: args.progressDir ?? args.cwd });
+  };
+  const asked = [];
+  const out = await runChain(
+    {
+      problem: path.join(tmp, "problem.md"),
+      repo: tmp,
+      project: PROJECT,
+      maxJudgements: 1,
+      judgementTimeout: "1m",
+      runTimeout: "1m",
+    },
+    {
+      runStage,
+      placeStages: true,
+      resolveWorkspace: async ({ repo, title }) => {
+        asked.push({ repo, title });
+        return title === "Committee - 001"
+          ? { ok: true, workspaceId: "wks-arbiter-loop", created: true }
+          : { ok: false, reason: "workspace_ls_failed", detail: "daemon down" };
+      },
+    },
+  );
+  check(out.status === "shipped", "a placed chain still ships", out.message);
+  check(
+    asked.map((a) => a.title).join(",") === "Committee - 001,Orchestration - 001",
+    "the judgement asks for its Committee workspace and the run for its Orchestration one, both numbered",
+    asked.map((a) => a.title).join(","),
+  );
+  check(asked.every((a) => a.repo === path.resolve(tmp)), "placement is asked for at the repository, never at a stage directory");
+  const [arbiter, orchestrator] = launches;
+  check(
+    arbiter && arbiter.workspace === "wks-arbiter-loop" && arbiter.cwd === path.resolve(tmp),
+    "a placed arbiter launches in the repository, in the workspace it was placed in",
+    JSON.stringify(arbiter),
+  );
+  check(arbiter && path.basename(arbiter.progressDir) === "judgement-001", "and its judgement directory travels separately", arbiter && arbiter.progressDir);
+  check(
+    orchestrator && orchestrator.workspace === null && orchestrator.cwd === orchestrator.progressDir && path.basename(orchestrator.cwd) === "run-001",
+    "a stage whose placement failed launches in its stage directory with no workspace, as before",
+    JSON.stringify(orchestrator),
+  );
+  const logText = readdirSync(judgeRoot)
+    .filter((f) => f.startsWith("chain-"))
+    .map((f) => readFileSync(path.join(judgeRoot, f), "utf8"))
+    .join("\n");
+  check(/stage "Committee - 001" → workspace wks-arbiter-loop under .*\(created\)/.test(logText), "the chain log records the placement and whether the workspace was created or reused", logText.slice(-300));
+  check(
+    /warning: stage "Orchestration - 001" could not be placed under the repository \(workspace_ls_failed: daemon down\); launching in .*run-001/.test(logText),
+    "and names the failed placement and where the stage went instead",
+    logText.slice(-300),
+  );
+}
+
+// Stubbed by default: a chain driven with a stub stage asks Paseo for no workspace at all, so no
+// test in this suite reaches the daemon by accident.
+{
+  reset();
+  const { runStage } = makeStages([{ outcome: "shipped" }]);
+  let placementsAsked = 0;
+  const out = await runChain(
+    {
+      problem: path.join(tmp, "problem.md"),
+      repo: tmp,
+      project: PROJECT,
+      maxJudgements: 1,
+      judgementTimeout: "1m",
+      runTimeout: "1m",
+    },
+    {
+      runStage,
+      resolveWorkspace: async () => {
+        placementsAsked++;
+        return { ok: true, workspaceId: "never" };
+      },
+    },
+  );
+  check(out.status === "shipped" && placementsAsked === 0, "a stubbed chain never asks for a workspace unless told to place its stages", `${placementsAsked}`);
+}
+
 rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${failures === 0 ? "all reopen checks passed" : `${failures} check(s) failed`}`);
 process.exit(failures === 0 ? 0 : 1);

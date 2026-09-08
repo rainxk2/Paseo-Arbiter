@@ -16,6 +16,43 @@ export const committeeHome = () => process.env.COMMITTEE_HOME || path.join(homed
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ---------------------------------------------------------------- provider families
+
+// Paseo lets a provider `extends` another — `codex-sub` is Codex behind a subscription login where
+// `codex` is Codex behind an API key. Every rule that asks "is this the same provider?" — a
+// cross-review must not reuse the first reviewer's, two committee seats on one provider lose their
+// decorrelation — cares about the family, not the id: the same model on a different bill is not a
+// second opinion. The family is the root of the `extends` chain in ~/.paseo/config.json; an id with
+// no entry is its own family.
+export function readPaseoProviders(home = process.env.PASEO_HOME || path.join(homedir(), ".paseo")) {
+  try {
+    const cfg = JSON.parse(readFileSync(path.join(home, "config.json"), "utf8"));
+    const providers = cfg && cfg.agents && cfg.agents.providers;
+    return providers && typeof providers === "object" && !Array.isArray(providers) ? providers : {};
+  } catch {
+    return {};
+  }
+}
+
+export function providerFamily(id, { providers = readPaseoProviders() } = {}) {
+  let current = typeof id === "string" ? id.trim() : "";
+  const seen = new Set();
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    const entry = providers[current];
+    const base = entry && typeof entry === "object" && typeof entry.extends === "string" ? entry.extends.trim() : "";
+    if (!base) break;
+    current = base;
+  }
+  return current;
+}
+
+export function sameProviderFamily(a, b, options = {}) {
+  const fa = providerFamily(a, options);
+  const fb = providerFamily(b, options);
+  return !!fa && fa === fb;
+}
+
 // ---------------------------------------------------------------- CLI resolution
 
 export function resolvePaseo() {
@@ -273,12 +310,14 @@ export function runPaseo(
       return;
     }
     const isWin = process.platform === "win32";
-    const child = spawn(isWin ? winQuote(cli) : cli, isWin ? args.map(winQuote) : args, {
-      shell: isWin,
-      detached: !isWin,
-      windowsHide: true,
-      env: process.env,
-    });
+    // On Windows the CLI is a .cmd shim, so it needs a shell. Given a file plus an args array under
+    // `shell: true`, Node joins them with spaces itself — and, since Node 24, prints DEP0190 into
+    // every chain log while doing so. The join is done here instead, from the same winQuote'd
+    // pieces, so the command line is byte-for-byte what Node would have built and nothing is
+    // concatenated behind our back.
+    const child = isWin
+      ? spawn([winQuote(cli), ...args.map(winQuote)].join(" "), { shell: true, windowsHide: true, env: process.env })
+      : spawn(cli, args, { shell: false, detached: true, windowsHide: true, env: process.env });
     let out = "";
     let err = "";
     let timedOut = false;

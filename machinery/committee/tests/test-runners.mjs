@@ -1365,10 +1365,13 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
   // verdict+plan+brake worst case (measured 1616) would hand the plain braked launch (measured
   // 1423) three hundred characters of unnoticed room, and the plan-start shape (measured 1177) sat
   // 23 under the base budget — no room for even a wording fix before a false failure.
-  const ORCHESTRATOR_PROMPT_BUDGET = 1200;
-  const ORCHESTRATOR_BRAKE_BUDGET = 1600;
-  const ORCHESTRATOR_PLAN_BUDGET = 1300;
-  const ORCHESTRATOR_PLAN_BRAKE_BUDGET = 1750;
+  // Raised by ~350 on 2026-09-03 for the two operator rules the prompt now carries — no repository
+  // survey by the orchestrator, and two reviews on every attempt — measured at 1352 / 1753 / 1507 /
+  // 1946 the day they were added. The headroom above each is the same 100-200 as before.
+  const ORCHESTRATOR_PROMPT_BUDGET = 1500;
+  const ORCHESTRATOR_BRAKE_BUDGET = 1900;
+  const ORCHESTRATOR_PLAN_BUDGET = 1650;
+  const ORCHESTRATOR_PLAN_BRAKE_BUDGET = 2100;
   // The arbiter keeps one budget: the plan-chain later-committee shape is now the stage's worst
   // case (measured 1578, against 1505 for the ordinary seeded shape) and it still lands inside the
   // existing 1700 with the calibrated margin, so a new constant would only relabel the same number.
@@ -1878,7 +1881,7 @@ section("every launch rides the bridge: config boundaries, payload threading, an
         return { agentId: "bridge-driver-agent", status: "running", provider: options.provider, cwd: options.cwd, title: options.title };
       }),
       async () => { throw new Error("a successful launch must not recover by labels"); },
-      () => ({ sinceChange: () => 0 }),
+      overrides.makeProgressWatcher ?? (() => ({ sinceChange: () => 0 })),
       () => { throw new Error("completion should see isDone first"); },
       async () => { throw new Error("completion should see isDone first"); },
       async () => { throw new Error("completion should see isDone first"); },
@@ -1936,6 +1939,64 @@ section("every launch rides the bridge: config boundaries, payload threading, an
     return m ? m[1].split(",").map((kv) => kv.split(":")[0].trim()).filter(Boolean).sort().join(" ") : "";
   })();
   eq(fallbackSlotKeys, builderKeys, "the fallback slot's keys are exactly what the payload builder consumes");
+
+  // ---- sidebar placement. A stage launched into a repository workspace hands the bridge that
+  // workspace and the repository as cwd, anchors its prompt check and its progress watcher on the
+  // stage directory (which is no longer its cwd), and changes nothing else about the payload.
+  const placedOptions = loopLaunchOptions({
+    cwd: "D:\\repo",
+    labels: ["stage=arbiter"],
+    title: "Loop Arbiter",
+    prompt: "driver prompt",
+    cfg: offCfg,
+    workspace: "wks-repo",
+  });
+  eq(placedOptions.workspace, "wks-repo", "the builder forwards an explicit workspace id");
+  check(
+    !Object.prototype.hasOwnProperty.call(
+      loopLaunchOptions({ cwd: "D:\\repo", labels: [], title: "T", prompt: "p", cfg: offCfg }),
+      "workspace",
+    ),
+    "and omits the key when no workspace was resolved",
+  );
+  const sanityRequired = [];
+  let watchedDir = null;
+  const placedRunDriver = makeRunDriver({
+    assertPromptSane: (_prompt, required) => {
+      sanityRequired.push(...required);
+      return { ok: true };
+    },
+    makeProgressWatcher: (dir) => {
+      watchedDir = dir;
+      return { sinceChange: () => 0 };
+    },
+  });
+  const placedResult = await placedRunDriver({
+    ...stageArgs(offCfg),
+    cwd: "D:\\repo",
+    progressDir: "D:\\stage",
+    workspace: "wks-repo",
+  });
+  check(placedResult.ok && placedResult.agentId === "bridge-driver-agent", "a placed stage launches through the bridge");
+  const placedLaunch = driverLaunches[driverLaunches.length - 1];
+  eq(placedLaunch && placedLaunch.options.workspace, "wks-repo", "the placed stage's payload carries the workspace id");
+  eq(placedLaunch && placedLaunch.options.cwd, "D:\\repo", "and the repository as its cwd");
+  eq(JSON.stringify(sanityRequired), JSON.stringify(["D:\\stage"]), "the prompt check is anchored on the stage directory, not the launch cwd");
+  eq(watchedDir, "D:\\stage", "and so is the progress watcher");
+  watchedDir = null;
+  const unplacedRunDriver = makeRunDriver({
+    makeProgressWatcher: (dir) => {
+      watchedDir = dir;
+      return { sinceChange: () => 0 };
+    },
+  });
+  const unplacedResult = await unplacedRunDriver(stageArgs(offCfg));
+  check(unplacedResult.ok, "an unplaced stage still launches");
+  eq(watchedDir, "D:\\stage", "without a placement the stage directory is both the cwd and the watched directory");
+  check(
+    !Object.prototype.hasOwnProperty.call(driverLaunches[driverLaunches.length - 1].options, "workspace"),
+    "and its payload carries no workspace key",
+  );
 
   // NO FALLBACK, driver half: a bridge failure is a named stage failure and the CLI stays cold.
   const refusedRunDriver = makeRunDriver({
@@ -2033,32 +2094,49 @@ section("every launch rides the bridge: config boundaries, payload threading, an
   rmSync(disclosureDir, { recursive: true, force: true });
   mkdirSync(disclosureDir, { recursive: true });
   writeFileSync(path.join(disclosureDir, "j001-verdict.md"), "# Verdict\n");
-  const modeDisclose = new Function(
-    "SEATS",
-    "loadOrCreatePin",
-    "existsSync",
-    "path",
-    "appendFileSync",
-    "savePin",
-    `${lift(committee, "modeDisclose")}; return modeDisclose;`,
-  )(
-    ["c1", "c2"],
-    () => ({
-      disclosed: false,
-      seats: {
-        c1: { provider: "claude", model: "opus", thinking: "high", fast: true },
-        c2: { provider: "codex", model: "luna", thinking: "high" },
-      },
-    }),
-    existsSync,
-    path,
-    appendFileSync,
-    () => {},
-  );
+  const families = { "codex-sub": { extends: "codex" } };
+  const makeDisclose = (seats) =>
+    new Function(
+      "SEATS",
+      "loadOrCreatePin",
+      "existsSync",
+      "path",
+      "appendFileSync",
+      "savePin",
+      "sameProviderFamily",
+      `${lift(committee, "modeDisclose")}; return modeDisclose;`,
+    )(
+      ["c1", "c2"],
+      () => ({ disclosed: false, seats }),
+      existsSync,
+      path,
+      appendFileSync,
+      () => {},
+      (a, b) => TRANSPORT.sameProviderFamily(a, b, { providers: families }),
+    );
+  const modeDisclose = makeDisclose({
+    c1: { provider: "claude", model: "opus", thinking: "high", fast: true },
+    c2: { provider: "codex", model: "luna", thinking: "high" },
+  });
   const disclosure = modeDisclose({ dir: disclosureDir, judgement: 1 });
   const disclosureText = readFileSync(path.join(disclosureDir, disclosure.file), "utf8");
   check(disclosureText.includes("fast on") && disclosureText.includes("fast off"), "disclosure records enabled and legacy/off fast states");
   check(!/\"fast\"\s*:/.test(disclosureText), "disclosure does not add a fast config field");
+  check(disclosureText.includes("Shared provider: no"), "claude and codex seats are disclosed as different providers");
+  const familyDir = path.join(os.tmpdir(), `runner-test-family-disclosure-${process.pid}`);
+  rmSync(familyDir, { recursive: true, force: true });
+  mkdirSync(familyDir, { recursive: true });
+  writeFileSync(path.join(familyDir, "j001-verdict.md"), "# Verdict\n");
+  const familyDisclose = makeDisclose({
+    c1: { provider: "codex", model: "luna", thinking: "high" },
+    c2: { provider: "codex-sub", model: "luna", thinking: "high" },
+  });
+  const familyDisclosure = familyDisclose({ dir: familyDir, judgement: 1 });
+  check(
+    readFileSync(path.join(familyDir, familyDisclosure.file), "utf8").includes("Shared provider: yes"),
+    "codex and codex-sub seats are disclosed as a shared provider: same family, different bill",
+  );
+  rmSync(familyDir, { recursive: true, force: true });
   rmSync(disclosureDir, { recursive: true, force: true });
 
   // The repository keeps example configs under committee/config/; a deployed home flattens them
@@ -2243,6 +2321,210 @@ section("loop — an idle stage with live nested work is not dead");
       JSON.stringify(sentArgs),
     );
   }
+}
+
+// ---------------------------------------------------------------- arbiter-loop: sidebar placement
+
+section("arbiter-loop — the repository workspace a stage launches into");
+{
+  const repo = "C:\\Users\\Lua\\Documents\\Repo";
+  const calls = [];
+  const fakeRun = (rows, createResult = null) => async (args) => {
+    calls.push(args);
+    if (args[0] === "workspace" && args[1] === "ls") return { code: 0, out: JSON.stringify(rows), err: "" };
+    if (args[0] === "workspace" && args[1] === "create") {
+      if (createResult) return createResult;
+      const title = args[args.indexOf("--title") + 1];
+      // The CLI prints the created row pretty-printed, exactly as `paseo workspace create --json` does.
+      return {
+        code: 0,
+        out: JSON.stringify({ workspaceId: "wks-created", project: "Repo", name: title, isolation: "local", cwd: repo }, null, 2),
+        err: "",
+      };
+    }
+    throw new Error(`unexpected paseo call: ${args.join(" ")}`);
+  };
+
+  const reused = await DRIVER.resolveStageWorkspace({
+    repo,
+    title: "Orchestration - 001",
+    run: fakeRun([
+      { workspaceId: "wks-main", project: "Repo", name: "main", isolation: "local", cwd: repo },
+      // Same directory spelled differently: forward slashes, lower case, trailing slash.
+      { workspaceId: "wks-loop", project: "Repo", name: "Orchestration - 001", isolation: "local", cwd: "c:/users/lua/documents/repo/" },
+      { workspaceId: "wks-other", project: "Other", name: "Orchestration - 001", isolation: "local", cwd: "C:\\Other" },
+    ]),
+  });
+  eq(
+    JSON.stringify(reused),
+    JSON.stringify({ ok: true, workspaceId: "wks-loop", created: false }),
+    "an existing workspace with the stage title at the repository is reused, matched by normalized path",
+  );
+  eq(calls.length, 1, "reuse never calls workspace create");
+
+  calls.length = 0;
+  const created = await DRIVER.resolveStageWorkspace({
+    repo,
+    title: "run 001",
+    run: fakeRun([{ workspaceId: "wks-main", project: "Repo", name: "main", isolation: "local", cwd: repo }]),
+  });
+  eq(
+    JSON.stringify(created),
+    JSON.stringify({ ok: true, workspaceId: "wks-created", created: true }),
+    "a missing stage workspace is created and its id read from the CLI's JSON",
+  );
+  eq(
+    JSON.stringify(calls[1]),
+    JSON.stringify(["workspace", "create", "--isolation", "local", "--path", repo, "--title", "run 001", "--json"]),
+    "created as a local workspace at the repository with the stage title",
+  );
+
+  const ambiguous = await DRIVER.resolveStageWorkspace({
+    repo,
+    title: "run 001",
+    run: fakeRun([
+      { workspaceId: "a", project: "Repo", name: "run 001", isolation: "local", cwd: repo },
+      { workspaceId: "b", project: "Repo", name: "run 001", isolation: "local", cwd: repo },
+    ]),
+  });
+  eq(ambiguous.reason, "workspace_ambiguous", "two workspaces with the stage title at the repository are refused, not guessed between");
+
+  const lsFailed = await DRIVER.resolveStageWorkspace({ repo, title: "run 001", run: async () => ({ code: 1, out: "", err: "daemon down" }) });
+  eq(lsFailed.reason, "workspace_ls_failed", "a failed listing is a named failure");
+  const lsTimedOut = await DRIVER.resolveStageWorkspace({ repo, title: "run 001", run: async () => ({ code: 0, out: "", err: "", timedOut: true, reason: "launch_timeout" }) });
+  eq(lsTimedOut.reason, "workspace_ls_failed", "a listing that timed out is the same named failure");
+  const createFailed = await DRIVER.resolveStageWorkspace({ repo, title: "run 001", run: fakeRun([], { code: 1, out: "", err: "nope" }) });
+  eq(createFailed.reason, "workspace_create_failed", "a failed creation is a named failure");
+  const unparsable = await DRIVER.resolveStageWorkspace({ repo, title: "run 001", run: fakeRun([], { code: 0, out: "Created workspace but no json", err: "" }) });
+  eq(unparsable.reason, "workspace_create_unparsable", "a creation whose output carries no workspace id is refused");
+  const noRepo = await DRIVER.resolveStageWorkspace({ repo: "", title: "run 001", run: async () => { throw new Error("must not be called"); } });
+  eq(noRepo.reason, "repo_missing", "no repository, no CLI call");
+  const unsafe = await DRIVER.resolveStageWorkspace({ repo: "C:\\bad%repo", title: "Orchestration - 001", run: async () => { throw new Error("must not be called"); } });
+  eq(unsafe.reason, "repo_unsafe", "a repository path the command line cannot carry never reaches the CLI");
+}
+
+// ---------------------------------------------------------------- orchestration: task workspace titles, keep-mode cleanup, review audit
+
+section("orchestration — task workspace titles from the brief heading");
+{
+  const s = src("orchestration/run-role.mjs");
+  const titles = new Function(`${lift(s, "briefTitle")}; ${lift(s, "taskWorkspaceTitle")}; return { briefTitle, taskWorkspaceTitle };`)();
+  eq(
+    titles.taskWorkspaceTitle({ run: 1, task: "t001", briefText: "# Patching UI\n\nWhat is wrong: ..." }),
+    "Orchestration - 001 - T001 (Patching UI)",
+    "a brief heading becomes the parenthesised summary",
+  );
+  eq(titles.taskWorkspaceTitle({ run: 12, task: "t003", briefText: "no heading here" }), "Orchestration - 012 - T003", "without a heading the title stops at the task id");
+  eq(titles.briefTitle("# Task t001: Port `docxBundle` (walk)"), "Port docxBundle walk", "a leading task id, markdown marks, and parentheses are stripped");
+  eq(titles.briefTitle("# " + "Word ".repeat(20)), "Word Word Word Word Word Word Word Word Word", "a long heading is cut at a word boundary under 48 characters");
+  eq(titles.briefTitle("## only a subheading"), null, "only a level-one heading counts");
+  eq(titles.briefTitle(""), null, "an empty brief has no summary");
+  eq(titles.briefTitle("﻿# Patching UI\r\n\r\nbody"), "Patching UI", "a BOM from a PowerShell-written brief does not hide the heading");
+  eq(titles.briefTitle("Fix it.\n\n```sh\n# install deps\nnpm i\n```\n"), null, "a shell comment inside the brief is not a heading: only the first non-blank line counts");
+  eq(titles.briefTitle("#\n\nSomething else\n"), null, "a bare # is not a heading");
+  eq(titles.briefTitle("\n\n# Late Heading\n"), "Late Heading", "leading blank lines are skipped");
+  check(
+    /workspaceTitle: taskWorkspaceTitle\(\{ run: o\.run, task: o\.task, briefText: readBriefText\(brief\) \}\)/.test(s),
+    "the first implementer launch titles its worktree workspace from the brief",
+  );
+}
+
+section("orchestration — cleanup keeps the task by default and verifies the merge");
+{
+  const s = src("orchestration/run-role.mjs");
+  let worktreeOnDisk = true;
+  const keep = new Function(
+    "runGit",
+    "writeCleanupSummary",
+    "path",
+    "existsSync",
+    `${lift(s, "cleanupPhaseEntry")}; ${lift(s, "cleanupPhaseStatus")}; ${lift(s, "cleanupPhaseComplete")}; ${lift(s, "normalizeWorkspaceCwd")}; ${lift(s, "cleanupOutput")}; ${lift(s, "modeCleanupKeep")}; return modeCleanupKeep;`,
+  )(
+    async () => { throw new Error("the default git runner must not be used when one is injected"); },
+    (dir, task, record, result, extra) => ({ ...record, cleanup: { ...(record.cleanup || {}), ...extra, status: result, result } }),
+    (await import("node:path")).default,
+    () => worktreeOnDisk,
+  );
+  const record = { version: 1, workspaceId: "wks-1", cwd: "D:\\wt\\r001-t001", branch: "r001-t001", agentId: "a1", agentIds: ["a1"] };
+  const gitCalls = [];
+  const mergedGit = async (args) => { gitCalls.push(args); return { code: 0, out: "+ r001-t001\n", err: "" }; };
+  const kept = await keep({ dir: "D:\\run", task: "t001", repo: "D:\\repo" }, record, { git: mergedGit });
+  eq(kept.result, "kept", "a merged task is kept");
+  eq(kept.mode, "keep", "and says so");
+  eq(kept.workspaceId, "wks-1", "the kept result still names the workspace");
+  eq(JSON.stringify(gitCalls[0]), JSON.stringify(["-C", "D:\\repo", "branch", "--no-color", "--merged", "HEAD", "--list", "r001-t001"]), "keep verifies the branch is merged into HEAD, uncoloured");
+  eq(kept.phases && kept.phases.archive.status, "kept", "every phase is recorded as kept, so the Leftovers reader sees a complete record");
+  eq(kept.worktreeMissing, false, "a worktree still on disk is not flagged");
+  worktreeOnDisk = false;
+  const keptGone = await keep({ dir: "D:\\run", task: "t001", repo: "D:\\repo" }, record, { git: mergedGit });
+  eq(`${keptGone.result}:${keptGone.worktreeMissing}`, "kept:true", "a kept worktree that was deleted by hand is flagged, mirroring lingeringCwd");
+  worktreeOnDisk = true;
+  const keptRecord = { ...record, cleanup: { mode: "keep", result: "kept", keptAt: 5, phases: kept.phases } };
+  const again = await keep({ dir: "D:\\run", task: "t001", repo: "D:\\repo" }, keptRecord, { git: mergedGit });
+  eq(again.result, "already-kept", "a second cleanup of a kept task changes nothing");
+  const notMerged = await keep({ dir: "D:\\run", task: "t001", repo: "D:\\repo" }, record, { git: async () => ({ code: 0, out: "", err: "" }) });
+  eq(`${notMerged.result}:${notMerged.reason}`, "refused:branch_not_merged", "an unmerged branch is refused as too early, exactly as the deleting mode named it");
+  const gitFailed = await keep({ dir: "D:\\run", task: "t001", repo: "D:\\repo" }, record, { git: async () => ({ code: 128, out: "", err: "fatal: not a git repository" }) });
+  eq(`${gitFailed.result}:${gitFailed.reason}`, "refused:branch_merge_check_failed", "a failed merge check is a named failure");
+  const archivedBefore = {
+    ...record,
+    cleanup: { status: "cleaned", result: "cleaned", mode: "archive", phases: { archive: { status: "archived" }, prune: { status: "pruned" }, branch: { status: "deleted" } } },
+  };
+  let gitTouched = 0;
+  const afterArchive = await keep({ dir: "D:\\run", task: "t001", repo: "D:\\repo" }, archivedBefore, { git: async () => { gitTouched++; return { code: 0, out: "", err: "" }; } });
+  eq(`${afterArchive.result}:${afterArchive.mode}:${gitTouched}`, "already-clean:archive:0", "a task already deleted by --archive is reported clean, never refused as unmerged");
+  const inWorktree = await keep({ dir: "D:\\run", task: "t001", repo: "d:/wt/r001-t001/" }, record, { git: mergedGit });
+  eq(`${inWorktree.result}:${inWorktree.reason}`, "refused:repo_is_task_worktree", "--repo pointing at the task's own worktree is refused: HEAD there is the task branch itself");
+  check(/if \(!o\.archive\) return modeCleanupKeep\(o, record\);/.test(s), "cleanup keeps by default and deletes only under --archive");
+  check(/a === "--archive"\) o\.archive = true/.test(s), "--archive is parsed");
+}
+
+section("arbiter-loop — a shipped run is audited for its independent reviews");
+{
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const nodePath = (await import("node:path")).default;
+  const rdir = nodePath.join(os.tmpdir(), `review-audit-${process.pid}`);
+  fs.rmSync(rdir, { recursive: true, force: true });
+  const seal = (task, ...files) => {
+    fs.mkdirSync(nodePath.join(rdir, "tasks", task), { recursive: true });
+    for (const file of files) fs.writeFileSync(nodePath.join(rdir, "tasks", task, file), "");
+  };
+  const merged = (task, result) =>
+    fs.writeFileSync(
+      nodePath.join(rdir, "tasks", task, ".workspace.json"),
+      JSON.stringify({ workspaceId: "w", cwd: "c", branch: "b", agentId: "a", cleanup: { result } }),
+    );
+  seal("t001", "result.md.done", "review-1.md.done");
+  merged("t001", "kept");
+  seal("t002", "result.md.done", "review-1.md.done", "review-2.md.done");
+  merged("t002", "kept");
+  seal("t003", "result.md.done", "review-1.md.done", "review-2.md.done", "result-a2.md.done", "review-1-a2.md.done");
+  merged("t003", "already-clean");
+  seal("t004");
+  // Retained unmerged after a rejection: no cleanup record, so it is the Leftovers' business, not the audit's.
+  seal("t005", "result.md.done", "review-1.md.done");
+  // A stray file where a task directory would be.
+  fs.writeFileSync(nodePath.join(rdir, "tasks", "t006"), "");
+  eq(
+    JSON.stringify(DRIVER.tasksMissingIndependentReview(rdir)),
+    JSON.stringify(["t001", "t003"]),
+    "merged tasks whose latest attempt has no sealed review-2 are named; attempt 1's review-2 does not cover a rework; unmerged and stray entries are ignored",
+  );
+  eq(JSON.stringify(DRIVER.tasksMissingIndependentReview(nodePath.join(rdir, "nowhere"))), "[]", "a run with no tasks directory has nothing to audit");
+  fs.rmSync(rdir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- provider families in the runners
+
+section("runners — provider difference is judged by family, not id");
+{
+  const role = src("orchestration/run-role.mjs");
+  check(/if \(first && sameProviderFamily\(provider, first\)\)/.test(role), "the cross-review swaps providers when the reviewer is in the first review's family");
+  check(/if \(!alt \|\| sameProviderFamily\(alt, first\)\)/.test(role), "and refuses when the alternative is in that family too");
+  check(!/provider === first|alt === first/.test(role), "no id-equality check survives in the independent branch");
+  const committee = src("committee/spawn-round.mjs");
+  check(/sameProviderFamily\(pin\.seats\.c1\.provider, pin\.seats\.c2\.provider\)/.test(committee), "the seat disclosure reports a shared provider by family");
 }
 
 console.log(`\n${failures === 0 ? `all ${checks} runner checks passed` : `${failures} of ${checks} check(s) failed`}`);

@@ -447,9 +447,11 @@ section("fast workspace parity ??explicit, caller-scoped, and new worktree branc
     builtOptions = options;
     return { captured: true, ...options };
   };
+  let lastCreate = null;
   const fakeClient = {
-    async createWorkspace({ source }) {
-      return { workspace: { id: "wks-new", workspaceDirectory: "C:\\new" }, source };
+    async createWorkspace(request) {
+      lastCreate = request;
+      return { workspace: { id: "wks-new", workspaceDirectory: "C:\\new" }, source: request.source };
     },
   };
   const helpers = { resolveExistingRunWorkspace: resolveExisting, buildWorkspaceSource: buildSource };
@@ -495,6 +497,22 @@ section("fast workspace parity ??explicit, caller-scoped, and new worktree branc
   eq(builtOptions.worktreeSlug, "r003-t001", "worktree slug reaches buildWorkspaceSource");
   eq(builtOptions.newBranch, "r003-t001", "new branch reaches buildWorkspaceSource");
   eq(created.callerAgentId, "agent-caller", "new worktree workspace retains callerAgentId for createAgent");
+
+  // The sidebar title of a created workspace rides the payload as `workspaceTitle` and reaches the
+  // daemon exactly as `paseo workspace create --title` sends it — beside the source, never in it.
+  check(
+    lastCreate && !Object.prototype.hasOwnProperty.call(lastCreate, "title"),
+    "a launch without workspaceTitle creates the workspace untitled",
+  );
+  const titled = await FAST_ENTRY.resolveRunWorkspace(
+    fakeClient,
+    { newWorkspace: "worktree", worktreeSlug: "r003-t001", newBranch: "r003-t001", workspaceTitle: " t001 - run 003 " },
+    "C:\\caller",
+    { env: { PASEO_AGENT_ID: "agent-caller" }, ...helpers },
+  );
+  eq(titled.id, "wks-new", "a titled launch still returns the daemon workspace id");
+  eq(lastCreate && lastCreate.title, "t001 - run 003", "workspaceTitle reaches createWorkspace as the workspace title, trimmed");
+  check(lastCreate && lastCreate.source && lastCreate.source.captured === true, "and the source is still the CLI helper's");
 }
 
 // ---------------------------------------------------------------- readAgentState
@@ -1542,6 +1560,23 @@ section("makeProgressWatcher — idle is not finished, so progress is measured o
 console.log(
   `\n${failures === 0 ? `all ${checks} transport checks passed` : `${failures} of ${checks} check(s) failed`}`,
 );
+// ---------------------------------------------------------------- provider families
+
+section("provider families — an extends provider is the same provider");
+{
+  const providers = { "codex-sub": { extends: "codex" }, "claude-next": { extends: "claude" }, loop: { extends: "loop" }, a: { extends: "b" }, b: { extends: "a" } };
+  eq(T.providerFamily("codex-sub", { providers }), "codex", "codex-sub is the codex family");
+  eq(T.providerFamily("codex", { providers }), "codex", "a built-in provider is its own family");
+  eq(T.providerFamily("copilot", { providers }), "copilot", "an id with no entry is its own family");
+  eq(T.providerFamily("loop", { providers }), "loop", "a self-referencing entry terminates");
+  eq(T.providerFamily("a", { providers }), "a", "a cycle terminates at the first repeat");
+  check(T.sameProviderFamily("codex-sub", "codex", { providers }), "codex-sub and codex are the same provider for independence rules");
+  check(!T.sameProviderFamily("codex-sub", "claude-next", { providers }), "codex-sub and claude-next are different");
+  check(!T.sameProviderFamily("", "", { providers }), "two empty ids are not a match");
+  eq(T.providerFamily("codex-sub", { providers: {} }), "codex-sub", "without config an id stands alone");
+  check(typeof T.readPaseoProviders("D:\nowhere") === "object", "a missing config reads as no providers, never a throw");
+}
+
 console.log(
   "\nFixtures were captured with: paseo run --json / paseo inspect <id> --json /" +
     " paseo ls --json. Recapture them if the CLI output changes.",

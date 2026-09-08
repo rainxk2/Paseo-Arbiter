@@ -333,9 +333,12 @@ export async function resolveRunWorkspace(
     );
   }
   const source = buildRunWorkspaceSource(options, cwd, buildWorkspaceSource);
+  // The sidebar title of a workspace this launch creates, forwarded exactly as `paseo workspace
+  // create --title` forwards it. Without one Paseo shows the branch or directory name.
+  const title = nonEmptyString(options.workspaceTitle) ? options.workspaceTitle.trim() : null;
   let result;
   try {
-    result = await client.createWorkspace({ source });
+    result = await client.createWorkspace({ source, ...(title ? { title } : {}) });
   } catch (error) {
     throw new FastLaunchEntryError(
       "fast_workspace_create_failed",

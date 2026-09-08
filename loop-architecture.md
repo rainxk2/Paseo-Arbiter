@@ -11,7 +11,7 @@ two-round judgement.
                                  │
               ┌──────────────────▼──────────────────┐
               │            COMMITTEE                │
-              │  D1 → R1 (blind) → R2 → R3          │
+              │  D1 → R1 (blind) → R2 → R3 … Rcap   │
               │  two members, one arbiter           │
               └──────────────────┬──────────────────┘
                                  │ one terminal file
@@ -210,8 +210,8 @@ Loops die by never ending, and with no human gate the brakes have to be in the d
 
 | Scale | Brake |
 |---|---|
-| Round | 3 rounds maximum per judgement, enforced outside the arbiter |
-| Round | R3 opens only if R2 introduced new evidence — the movement rule |
+| Round | `maxRounds` rounds maximum per judgement (3 to 10, default 3, set in the seat file), enforced by the seat runner, which refuses a round above it as `round_above_cap` |
+| Round | every round after R2 opens only if the previous one moved something — the movement rule; a code-approach dispute is settled by rule (modularity, then simplicity) rather than by another round |
 | Chain | **the same question never goes to the committee twice** |
 | Chain | most forks are decided by the orchestrator and never escalate at all |
 
@@ -395,6 +395,10 @@ node loop-run.mjs --problem <file> --repo <path> [--project <name>]
 node loop-run.mjs --detach --from-judgement <absolute-dir> --problem <file> --repo <path> [--project <name>]
 node loop-run.mjs --detach --from-plan <absolute-file> --repo <path> [--project <name>]
 ```
+
+`--judgement-timeout` defaults to twenty minutes per round of the seat file's `maxRounds` — `60m`
+at the default cap of 3 — and is a hard deadline; the arbiter-loop skill carries the worst-case
+arithmetic and the operator's duty to raise it for a judgement expected to run its rounds long.
 
 It spawns two kinds of agent and reads files between them: an **arbiter** following the committee
 skill, and an **orchestrator** following the orchestration skill. It makes no judgements of its

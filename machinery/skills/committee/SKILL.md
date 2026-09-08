@@ -2,8 +2,8 @@
 name: committee
 description: >-
   Run an analysis-only judgement on a plan with two independent members, one
-  cross-critique, an optional narrowing round, and a labeled result that
-  preserves reasoned disagreement.
+  cross-critique, narrowing rounds up to a runner-enforced cap, and a labeled
+  result that preserves reasoned disagreement.
 user-invocable: true
 ---
 
@@ -57,15 +57,26 @@ home with `COMMITTEE_HOME`, or just this file with `COMMITTEE_SEATS`). The docum
 The Arbiter must never read this file or anything beside it. It names the C1 and C2 model identities
 that the design withholds. The spawn script pins both resolved seats at the first round in
 `~/.committee/pins/<repository-name>/judgement-NNN.json` — beside the seat config, never inside the
-judgement directory — and uses that record for later rounds and final disclosure. An Arbiter
+judgement directory — and uses that record for later rounds and final disclosure. The pin is also
+where the round cap is frozen, so deleting it mid-judgement discards both the seats and the cap:
+the next spawn would re-pin from whatever the seat file says now. That is a procedural violation
+and an evidence-integrity break, never a way to raise the cap for a judgement in flight. An Arbiter
 diagnosing a failed round reads the judgement directory, and a pin stored there has leaked
 composition before.
 
 Each seat may also set `fast` to the boolean `true` or `false`; the key is optional and absent means
-off. The pin freezes that choice at the first spawn, so changing `seats.json` does not change a
-judgement already in progress. A present non-boolean is refused before any launch with the named
+off. The pin freezes that choice when round 1 launches — a refused spawn writes no pin — so
+changing `seats.json` does not change a judgement already in progress. A present non-boolean is refused before any launch with the named
 `seats_config_invalid` result; a hand-corrupted pin is refused as `pin_fast_invalid`. Pins from
 before the flag existed treat its absence as off and are not migrated.
+
+The same file may carry a top-level `maxRounds`: an integer from 3 to 10, absent meaning 3. It is
+the judgement's round cap. The pin freezes it when round 1 launches exactly as it freezes `fast`, so
+raising it applies to the next judgement, not to one in progress; a present value outside that
+range or of another type is refused as `seats_config_invalid`, and a hand-corrupted pin as
+`pin_max_rounds_invalid`. The Arbiter never reads the file to learn the cap: every spawn,
+`--submissions`, `--liveness`, and `--stop-round` result carries `maxRounds`, and that field is the
+only way the Arbiter knows it.
 
 The Arbiter model is a launcher concern, not a committee-config concern. Whatever launches the
 Arbiter decides its model. Do not build any launcher default now. An Arbiter knowing its own model
@@ -90,6 +101,7 @@ Do not search the filesystem for it and do not look for it inside the judged rep
 node SPAWN --dir DIR --judgement 1 --round 1
 node SPAWN --dir DIR --judgement 1 --round 2
 node SPAWN --dir DIR --judgement 1 --round 3
+node SPAWN --dir DIR --judgement 1 --round N     (N up to the maxRounds every result reports)
 ```
 
 The call blocks until both members finish, so there is no separate delivery wait, no message
@@ -122,10 +134,18 @@ Read the spawn result before doing anything else with the round:
 {
   "result": "success" | "partial" | "failure",
   "judgement": 1,
-  "round": 1,
+  "round": 2,
+  "maxRounds": 3,
   "seats": {
-    "c1": { "status": "submitted", "agentId": "..." },
-    "c2": { "status": "no_evidence", "agentId": "..." }
+    "c1": {
+      "status": "submitted", "agentId": "...",
+      "predecessor": { "evidence": "verified", "handoff": "handed" },
+      "handoff": { "status": "ok", "items": 7 }
+    },
+    "c2": {
+      "status": "no_evidence", "agentId": "...",
+      "predecessor": { "evidence": "verified", "handoff": "missing" }
+    }
   }
 }
 ```
@@ -140,6 +160,27 @@ tries to recover it by the labels the dispatch stamped, so the result can carry 
 Inspect `--submissions` and `--liveness` before deciding whether to retry.
 `blocked_on_permission` means a permission request persisted through the short grace period; no
 approver will clear it, so fix the configured mode or stop and re-dispatch the seat deliberately.
+
+Some refusals are for the whole call, not one seat: the result is `{"result":"failure","reason":
+...}` and nothing on disk has changed. `round_above_cap` means the round is above the judgement's
+`maxRounds`; no further round can be opened — write the terminal file. `previous_round_incomplete`
+means round N-1 has no sealed evidence for one or both seats: a partial is not a round, so restart
+that seat within the restart budget or record the procedural failure. `previous_evidence_changed`
+means a round-N-1 evidence file no longer matches the hash the runner sealed when it was
+submitted: that is evidence changed, a procedural failure. `round_document_missing` means
+`round-N/document-N.md` is absent or empty: write the document before dispatching. `bad_argument`
+covers a round that is not a positive integer.
+
+`predecessor` appears on a seat launched in round 2 or later and says what the runner verified
+before the launch: `evidence` is `verified`, `tampered`, or `unreadable`; `handoff` is `handed`,
+`missing`, `tampered`, `oversize`, `malformed`, or `no_predecessor`; `seal: "late"` means the
+runner first saw round N-1's sentinel only now. `handoff` appears on a seat the runner has sealed
+— submitted in this call, `alreadySubmitted`, or answered by `--submissions` or `--liveness` — and
+describes that seat's own handoff: `status` is `ok`, `missing`, `oversize`, or `malformed`;
+`items` is a count; `violations`, when present, lists `names_provider`, `items_dropped`, or
+`recurring_unchecked`, with `dropped` and `unchecked` as counts. What each value asks of the Arbiter
+is in "The same-seat handoff" below. Nothing in either object names a provider, a model, or an
+item.
 
 Every seat — fast or not — launches through the payload-file bridge: the member prompt travels in
 a mode-0600 payload file and never crosses a shell or a command line, so the old launch refusals
@@ -192,20 +233,27 @@ Store each judgement outside the worktree:
   round-1/
     document-1.md
     c1/evidence1-c1.md
+    c1/R1-C1-handoff.md
     c2/evidence1-c2.md
+    c2/R1-C2-handoff.md
   round-2/
     document-2.md
     c1/evidence2-c1.md
+    c1/R2-C1-handoff.md
     c2/evidence2-c2.md
-  round-3/
-    document-3.md
-    c1/evidence3-c1.md
-    c2/evidence3-c2.md
+    c2/R2-C2-handoff.md
+  round-N/                      (N up to the cap; three unless maxRounds says otherwise)
+    document-N.md
+    c1/evidenceN-c1.md
+    c1/RN-C1-handoff.md
+    c2/evidenceN-c2.md
+    c2/RN-C2-handoff.md
 ```
 
 The tree is a logical layout. Resolve `<Documents>` and every child path with the host platform's
-path utilities; never assume a separator. Use lowercase filenames. The number in
-`evidenceN-cN.md` is the round. On Linux, resolve `<Documents>` normally and fall back to
+path utilities; never assume a separator. Use lowercase filenames, with one exception: the handoff
+is `R<round>-<SEAT>-handoff.md` with the seat id in capitals, exactly as the member skill spells
+it. The number in `evidenceN-cN.md` is the round. On Linux, resolve `<Documents>` normally and fall back to
 `~/.local/share/committee/` when `~/Documents` does not exist.
 
 Members run with the judgement directory as their working directory, so their own writes land there
@@ -295,12 +343,23 @@ carries the path and SHA-256 for every entry:
 
 Use absolute paths: the members' working directory is the judgement directory, not the repository.
 
-Every round document carries the same evidence manifest verbatim: `document-1.md`, `document-2.md`,
-and `document-3.md` all include the identical `## Evidence` block. This lets a fresh member in a
-later round resolve the same references. Re-verify every manifest entry at the start of every round.
-If a referenced file changed, stop the judgement and record the change in `j001-error.md`.
-Otherwise R1 and R3 could silently examine different material. The repository remains the evidence
-source; do not make a copied packet or a size-based substitute.
+Every round document carries the same evidence manifest verbatim: every `document-N.md` includes
+the identical `## Evidence` block. This lets a fresh member in a later round resolve the same
+references. Re-verify every manifest entry at the start of every round. If a referenced file
+changed, stop the judgement and record the change in `j001-error.md`. Otherwise two rounds could
+silently examine different material. The repository remains the evidence source; do not make a
+copied packet or a size-based substitute.
+
+The runner seals each seat's own output the same way. At its first sight of a seat's `.done`
+sentinel it records the SHA-256 of the evidence file and of the handoff beside it, in the pin —
+beside the seat config, never in the judgement directory, so the Arbiter never handles it — and
+re-verifies both before that seat's next-round member launches. Changed evidence refuses the next
+round as `previous_evidence_changed`; a changed handoff is withheld from the successor and reported
+as `tampered`. The seal is taken by whichever runner call first sees the sentinel: the spawn call
+that waited for it, or `--submissions` or `--liveness` when that call died. Run `--submissions`
+after any spawn call that did not return, so the window between a member's sentinel and its seal
+stays short; a seal first taken at the next launch is reported as `seal: "late"`, and the notes
+should record that the window stood open.
 
 ## R1: independent analysis
 
@@ -309,7 +368,8 @@ concurrently and returns when both have finished. Give each the identical D1 and
 referenced evidence. Each member writes only its own `round-1/cN/evidence1-cN.md` file.
 
 The installed member skill writes a stub as its first action, replaces the whole file with its
-completed evidence, and creates the companion `<evidence-file>.done` sentinel last. The Arbiter and
+completed evidence, writes its seat's handoff beside it, and creates the companion
+`<evidence-file>.done` sentinel last. The Arbiter and
 all close-scope checks count evidence only when the file is non-empty, does not begin with the stub
 marker, and its sentinel exists. Never read or excerpt a stub, and never treat a stub-only file as
 movement in `document-2.md`.
@@ -332,7 +392,8 @@ After both members submit, read both evidence files and append the Arbiter's rea
 `j001-arbiter-notes.md`: state what each member is actually claiming, where they overlap, and
 where they genuinely conflict. Interpretation is the Arbiter's purpose. Make it safe by making it
 visible and correctable: the next round's document shows each member how the Arbiter understood it,
-so the member can correct the record in its next evidence file.
+so the member can correct the record in its next evidence file. The handoffs are not among what
+the Arbiter reads.
 
 Write `j001-arbiter-notes.md` once per round, only after both submissions, and keep it append-only.
 Members never edit it; one writer owns the file. Put corrections in new entries that reference the
@@ -344,6 +405,49 @@ earlier reading:
 [correction] In R1 I read C1 as "the dataset pipeline". C1 corrected this in R2: the claim
 was limited to the caption generation step.
 ```
+
+## The same-seat handoff
+
+Each member, before its sentinel, writes `round-N/cN/RN-CN-handoff.md`: a digest of what it
+examined — sources with exact locations, what each established, what it ruled out and why, what it
+could not verify — as items with stable ids and a status each. The runner hands that file's path to
+the same seat's next-round member, and only to that member: cross-seat transfer is this document's
+job, verbatim, under the Arbiter's control, and a handoff crossing seats would collapse the
+independence the rounds exist to protect. A round-1 prompt is byte-identical to what it always
+was; the obligation to write a handoff comes from the installed member skill, and the path to read
+one is appended only for a round with a predecessor.
+
+The Arbiter does not read handoffs and does not adjudicate from them. The evidence files and the
+round documents are the record; a conclusion a member puts in a handoff is invisible to the
+judgement, and a handoff path never appears in any round document. The handoff is not the
+decision ledger the disagreement rules forbid: it records sources, not positions, and no one but
+its own seat reads it.
+
+The handoff is cumulative and never pruned: a successor copies every item forward, updates
+statuses, marks recurring items with each round's check, and appends its own. The runner enforces
+that mechanically at the seal — every item id the seat was handed must still be present, and every
+recurring item must carry this round's mark — and scans the file for a provider, model, or vendor
+name. It answers with status words and counts only. What each answer asks of the Arbiter:
+
+| Runner says                                                         | The Arbiter does                                                                                                                                                                                                         |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `handoff.status: ok`, `predecessor.handoff: handed`                 | Nothing.                                                                                                                                                                                                                 |
+| `missing`, `oversize`, `malformed`                                  | Note it in the arbiter notes. The successor starts from the round document alone; the judgement continues.                                                                                                              |
+| `no_predecessor`                                                    | Cannot occur in a valid round sequence; note it and check `--submissions` for round N-1.                                                                                                                                 |
+| `violations: names_provider`                                        | Record a protocol violation in the notes. Do not open the handoff to see what matched — it would tell you what blinding withholds. Continue: the evidence file, not the handoff, is what is judged, and the file went only to its own seat, which learns nothing from its own name. |
+| `violations: items_dropped` or `recurring_unchecked`                | Record a protocol violation in the notes with the counts. Continue; the earlier handoffs are still on disk.                                                                                                             |
+| `predecessor.handoff: tampered`                                     | The handoff changed after its seal and was withheld. Record the change and continue, unless the evidence changed too.                                                                                                    |
+| `predecessor.evidence: tampered`, or the call refused `previous_evidence_changed` | Evidence changed: `jNNN-error.md` with status `failed-procedural`, per the procedural-failure rules.                                                                                                       |
+| `predecessor.seal: late`                                            | The runner first saw round N-1's sentinel at this launch; record that the tamper window stood open until then.                                                                                                           |
+
+A missing or withheld handoff never un-submits a seat and is never "required content" for the
+retry rule: the successor still runs, from the round document, exactly as every member did before
+handoffs existed. Two consequences follow and are worth writing into the Arbiter notes when they
+happen. The successor's prompt names no handoff at all in that case — the runner only ever names a
+file it has verified — so the member starts from the document alone. And the never-delete check is
+measured against what the seat was actually handed, so the cumulative chain **restarts from that
+round**: items recorded before the withheld round are not enforced on later rounds. A judgement
+that had a handoff withheld has a gap in its trail, and the notes should say where.
 
 ## R2: one cross-critique
 
@@ -377,24 +481,26 @@ Each member writes only `round-2/cN/evidence2-cN.md`. A member that changes a co
 what changed it: a specific point in the other's excerpt, a file and line, or an image region.
 "The other member made a good point" is not a reason.
 
-Once both R2 files are complete, append the Arbiter's reading to the notes file. Treat R2 as having
-moved something when a member changes a conclusion or recommendation from R1 and supplies the
-required reason. Run R3 only when R2 moved something.
+Once both R2 files are complete, append the Arbiter's reading to the notes file. Treat a round as
+having moved something when a member changes a conclusion or recommendation from the previous
+round and supplies the required reason. Open the next round only when this one moved something,
+and only when the judgement cannot already end under "Ending the judgement" below.
 
-## R3: narrow, do not resolve
+## Rounds 3 to the cap: narrow, do not resolve
 
-Run R3 only if R2 moved something. R3 narrows the remaining disagreement; it does not force
-agreement. Forcing agreement produces either a fold or an endless argument, and both have been
-observed.
+Open round 3, and every round after it up to the cap, only if the previous round moved something
+and the judgement cannot yet end under "Ending the judgement" below. Each such round narrows the
+remaining disagreement; it does not force agreement. Forcing agreement produces either a fold or
+an endless argument, and both have been observed.
 
-Write `round-3/document-3.md` with the same manifest, include the Arbiter's current reading and
+Write `round-N/document-N.md` with the same manifest, include the Arbiter's current reading and
 only the remaining disagreement, and ask each fresh member these three questions:
 
 1. State the remaining disagreement in one sentence.
 2. If you are right, what would be observed?
 3. If the other member is right, what would be observed?
 
-Each member writes only `round-3/cN/evidence3-cN.md`. The results are:
+Each member writes only `round-N/cN/evidenceN-cN.md`. The results are:
 
 | Outcome                                                                 | Meaning                                             |
 | ----------------------------------------------------------------------- | --------------------------------------------------- |
@@ -403,7 +509,10 @@ Each member writes only `round-3/cN/evidence3-cN.md`. The results are:
 | The difference depends on the user's intent, not on anything observable | Record it as a conditional.                         |
 
 An unresolved disagreement narrowed to a specific decidable question is a good outcome, not a
-failure. After R3, do not open another round.
+failure. A narrowing round may be followed by another while the cap allows it and the previous one
+moved something; a round that moved nothing ends the judgement where it stands. After the cap, do
+not open another round: the runner refuses it as `round_above_cap`, and the Arbiter writes the
+terminal file from what exists.
 
 ## What counts as disagreement
 
@@ -414,21 +523,73 @@ not a claim that rank should stay as it is.
 Do not compare how members decomposed the problem. Compare what they would actually do. If both
 sets of recommendations can be carried out together, there is nothing to resolve.
 
+When the two positions differ on how to build something rather than on what is true — two
+workable implementations, two methods, an implementation-difference dispute — that is a
+code-approach disagreement, and the Arbiter settles it rather than opening another round or
+handing the choice downstream. "Ending the judgement" gives the rule.
+
 Do not create a decision ledger, enumerated position identifiers, or machine-readable position
-schema. Evidence is free-form and the Arbiter interprets it.
+schema. Evidence is free-form and the Arbiter interprets it. The handoff a member writes for its
+own successor is not the decision ledger this forbids: it records sources, not positions, and the
+Arbiter never reads it.
+
+## Ending the judgement
+
+A judgement ends, and the Arbiter writes the terminal file, at the first of these:
+
+1. **Agreement.** No material disagreement remains, by "What counts as disagreement": both sets of
+   recommendations can be carried out together. Status `converged`, or `no-real-disagreement` when
+   the split was verbal.
+2. **A code-approach dispute settled by rule.** The remaining disagreement is about how to build
+   it, not about a fact, and both options would work. The Arbiter does not get to say "both are
+   fine" and does not hand the choice downstream. It decides, hard, by this ordered rule, and the
+   verdict records which rule decided and why the loser lost:
+   1. **Modularity** — the option that can be detached and dropped into other code, with less
+      hardcoding, wins.
+   2. **Simplicity** — same result, the simpler option always wins.
+   These two rules apply to code questions only. A factual disagreement is settled by evidence,
+   never by taste, and stays a disagreement until evidence settles it. Status `converged`. An
+   Arbiter that opens another round on a code-approach dispute it could have settled by these
+   rules is violating the protocol: say so in the notes when it is noticed, and end the judgement.
+3. **No movement after the cross-critique.** Round 2, or a later round, moved nothing, and a real
+   factual disagreement remains. That is nonconvergence, recorded through the outcome statuses
+   below; another round would only re-argue it.
+4. **The cap.** The round just closed is the last the cap allows. The runner refuses the next as
+   `round_above_cap`. Record what remains as nonconvergence.
+
+Every verdict and handoff records how it ended, in two lines near the top:
+
+```markdown
+Rounds: 2 of 3 — closed on agreement after R2
+Decided by: agreement — no material disagreement remained
+```
+
+`Rounds:` is `N of C`, where N is the number of `round-N` directories that exist and C is the
+`maxRounds` the runner reported, followed by one of `closed on agreement after RN`, `closed by rule
+after RN`, `closed without movement after RN`, `closed at the cap`, or `narrowed to a check after
+RN`. `Decided by:` is one of `agreement`, `rule 1 (modularity)`, `rule 2 (simplicity)`,
+`evidence`, `nonconvergence`, or `check`, followed by one sentence naming what agreed, or which
+option lost and why. The arbiter notes carry the longer reasoning.
 
 ## Round transitions
 
-| Decision                     | Made by     | Why                            |
-| ---------------------------- | ----------- | ------------------------------ |
-| Which model is in C1 or C2   | Config file | The user's choice.             |
-| Spawning members             | Script      | No judgement is involved.      |
-| Whether to run another round | Arbiter     | It requires judgement.         |
-| Maximum of three rounds      | Code        | It is a rule, not a judgement. |
+| Decision                                        | Made by     | Why                                                  |
+| ----------------------------------------------- | ----------- | ---------------------------------------------------- |
+| Which model is in C1 or C2                      | Config file | The user's choice.                                   |
+| The round cap (`maxRounds`, 3 to 10, default 3) | Config file | The user's choice, frozen per judgement in the pin.  |
+| Spawning members                                | Script      | No judgement is involved.                            |
+| Whether to run another round                    | Arbiter     | It requires judgement: movement, agreement, or rule. |
+| Ending before the cap on agreement or by rule   | Arbiter     | It requires judgement, and the verdict records it.   |
+| Maximum of `maxRounds` rounds                   | Runner      | It refuses `round_above_cap` before touching disk.   |
 
-The maximum is three rounds. The cap is enforced outside the Arbiter. An Arbiter asked "should we
-continue?" can keep saying yes; that is exactly how a run reaches twenty-four rounds. The Arbiter
-can open R2 and R3 and nothing beyond. The Arbiter cannot open a fourth round.
+The cap is enforced outside the Arbiter, by the round script: a `--round` above the pinned
+`maxRounds` is refused by name, and nothing on disk changes. An Arbiter asked "should we continue?"
+can keep saying yes; that is exactly how a run reaches twenty-four rounds. The Arbiter learns the
+cap only from the `maxRounds` field in the script's results and can open rounds up to it and
+nothing beyond. Until 2026-09 this guide said the cap of three rounds was enforced by code; nothing
+enforced it — `--round` was only required to be present, and a round of 99 created directories and
+reached the launch bridge — so the cap existed only as prose and this row was false. It is true
+now.
 
 ## Outcome files
 
@@ -460,8 +621,9 @@ Never put nonconvergence in `j001-error.md` and never soften it into agreement.
 
 Every outcome file states exactly what to look at so the next reader can act from that file alone.
 The verdict names the agreed plan, the files it touches, and any condition decided downstream
-rather than by the committee. A nonconvergent verdict names both actionable conclusions and the
-evidence that supports each one.
+rather than by the committee, and carries the `Rounds:` and `Decided by:` lines from "Ending the
+judgement". A nonconvergent verdict names both actionable conclusions and the evidence that
+supports each one.
 
 For a handoff, state what was settled, what remains split, and decide the check before anyone runs
 it. Use this shape:
@@ -544,10 +706,16 @@ the member is fresh for the round and reads the same files.
 
 If a member submits an evidence file but omits required content, retry that seat two or three
 times. If it still omits the content, write `j001-error.md` and stop. Use the same retry pattern
-for malformed member evidence and failed excerpt verification so there is one rule to remember.
+for malformed member evidence and failed excerpt verification so there is one rule to remember. A
+missing, oversize, malformed, or violating handoff is not missing required content: the seat is
+submitted, the successor runs from the round document, and the runner's report goes into the notes
+as "The same-seat handoff" describes.
 
 Apply the judgement's overall wall-clock cap. When the cap is exceeded, write `j001-error.md` and
-stop.
+stop. Under the arbiter loop that cap is the driver's `--judgement-timeout`, whose default scales
+with `maxRounds` at fifty-five minutes a round — the 45-minute member ceiling plus roughly ten
+minutes of Arbiter reading and writing between rounds, so a full judgement at the cap fits by
+default; an explicit `--judgement-timeout` is never overridden, as the arbiter-loop guide explains.
 
 Members are left in place after a round so the user can read them. Archive them only when the user
 asks:
@@ -600,7 +768,7 @@ the judgement still has exactly one terminal file, and seat disclosure goes to t
 never to the retracted one.
 
 Never convert nonconvergence into agreement by running another round, leaning on one member, or
-softening the disagreement. The three-round cap and the evidence record are what make a remaining
+softening the disagreement. The round cap and the evidence record are what make a remaining
 disagreement useful.
 
 ## Final archive step

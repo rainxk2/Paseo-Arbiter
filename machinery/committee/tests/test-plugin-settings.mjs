@@ -41,7 +41,7 @@ const previousHome = process.env.COMMITTEE_HOME;
 const home = mkdtempSync(path.join(os.tmpdir(), "committee-plugin-settings-"));
 process.env.COMMITTEE_HOME = home;
 
-const { fastCapabilityFromResponse, readProviderCapabilitiesImpl, readSettingsImpl, writeSettingsImpl } = await import(
+const { fastCapabilityFromResponse, readProviderCapabilitiesImpl, readSettingsImpl, writeMaxRoundsImpl, writeSettingsImpl } = await import(
   pathToFileURL(SERVER).href,
 );
 
@@ -123,6 +123,68 @@ try {
     !Object.prototype.hasOwnProperty.call(readJson("roles").reviewer, "independentFast"),
     "independent Fast off deletes independentFast",
   );
+
+  // The round cap is a top-level key beside the seats. A seat-card save is a read-modify-write of
+  // the whole document, so the key has to survive it — a save that serialised only the two seats
+  // would silently drop the operator's cap — and the cap's own write must leave the seats alone.
+  writeJson("seats", {
+    maxRounds: 7,
+    c1: { provider: "claude", model: "opus", thinking: "high", mode: "acceptEdits" },
+    c2: { provider: "codex", model: "luna", thinking: "medium", mode: "auto", fast: true },
+  });
+  eq(writeSettingsImpl(slotInput("c1", true)).ok, true, "a seat-card save beside a round cap succeeds");
+  eq(readJson("seats").maxRounds, 7, "a top-level maxRounds survives a seat-card save");
+  eq(readSettingsImpl().maxRounds, 7, "the settings read reports the cap");
+  eq(readSettingsImpl().error, null, "  with no error for a valid cap");
+  eq(writeMaxRoundsImpl({ maxRounds: 5 }).ok, true, "writing the cap succeeds");
+  const afterCap = readJson("seats");
+  eq(afterCap.maxRounds, 5, "the cap write lands on the top level");
+  eq(afterCap.c1 && afterCap.c1.fast, true, "  and leaves seat c1 untouched");
+  eq(afterCap.c2 && afterCap.c2.model, "luna", "  and seat c2 untouched");
+  eq(readSettingsImpl().maxRounds, 5, "the settings read round-trips the written cap");
+  for (const bad of [2, 11, 3.5, "5"]) {
+    const refused = writeMaxRoundsImpl({ maxRounds: bad });
+    eq(refused.ok, false, `a cap of ${JSON.stringify(bad)} is refused`);
+    has(refused.error, "3 to 10", "  naming the range");
+  }
+  eq(readJson("seats").maxRounds, 5, "a refused cap write changes nothing");
+  writeJson("seats", { maxRounds: "4", c1: { provider: "claude" }, c2: { provider: "codex" } });
+  const badCap = readSettingsImpl();
+  eq(badCap.maxRounds, 3, "an invalid cap in the file reads as the default");
+  has(badCap.error, "maxRounds", "  and the error names the key");
+  has(badCap.error, "seats.json", "  and its file");
+  writeJson("seats", { c1: { provider: "claude" }, c2: { provider: "codex" } });
+  eq(readSettingsImpl().maxRounds, 3, "an absent cap reads as 3");
+  eq(readSettingsImpl().error, null, "  without error");
+  eq(writeMaxRoundsImpl({ maxRounds: 10 }).ok, true, "the cap can be written into a file that had none");
+
+  // The bounds live twice: rpc.ts (the client builds the Round-cap button row from them) and the
+  // server (writeMaxRoundsImpl refuses by them). Only the server copy was exercised, so an rpc copy
+  // drifted to 11 would show an 11 button the server then refuses — a dead switch by another route.
+  {
+    const rpcSource = readFileSync(path.resolve(HERE, "../../../committee-plugin/rpc.ts"), "utf8");
+    const serverSource = readFileSync(SERVER, "utf8");
+    const bound = (source, name) => {
+      const m = new RegExp(`(?:export\\s+)?const ${name} = (\\d+);`).exec(source);
+      return m ? Number(m[1]) : null;
+    };
+    for (const name of ["MIN_ROUNDS", "MAX_ROUNDS", "DEFAULT_MAX_ROUNDS"]) {
+      eq(bound(rpcSource, name), bound(serverSource, name), `rpc.ts and the server agree on ${name}`);
+    }
+    eq(bound(rpcSource, "MAX_ROUNDS"), 10, "  and the shared ceiling is ten rounds");
+
+    // Paseo validates every RPC name at plugin load against /^[a-z][a-z0-9._-]*$/ and a single bad
+    // name fails the WHOLE plugin — "committee.settings.writeMaxRounds" took the Committee sidebar
+    // down until it was renamed. Typecheck cannot see this; only the daemon did. Pin it here.
+    const RPC_NAME = /^[a-z][a-z0-9._-]*$/;
+    const names = [...rpcSource.matchAll(/name:\s*"([^"]+)"/g)].map((m) => m[1]);
+    check(names.length >= 13, "rpc.ts declares the plugin's RPC names", `${names.length} found`);
+    for (const name of names) {
+      check(RPC_NAME.test(name), `RPC name is one Paseo will load: ${name}`);
+    }
+  }
+  eq(readJson("seats").maxRounds, 10, "  and lands beside the seats");
+  eq(readJson("seats").c1 && readJson("seats").c1.provider, "claude", "  which are still there");
 
   const calls = [];
   const fakePaseo = {

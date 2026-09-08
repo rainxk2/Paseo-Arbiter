@@ -1,4 +1,5 @@
 {
+  "maxRounds": 3,
   "c1": {
     "provider": "claude",
     "model": "claude-opus-5",

@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
+  MAX_ROUNDS,
+  MIN_ROUNDS,
   deleteChain,
   listArtifacts,
   listChains,
@@ -13,6 +15,7 @@ import {
   readProviderOptions,
   readSettings,
   startLoop,
+  writeMaxRounds,
   writeSettings,
 } from "./rpc";
 
@@ -747,6 +750,70 @@ function SlotCard({
   );
 }
 
+/**
+ * The committee's round cap.
+ *
+ * A top-level key in seats.json rather than a seat, so it gets a card of its own beside the slot
+ * cards instead of a slot: the seat runner refuses a round above it by name, and the loop driver's
+ * default judgement deadline is twenty minutes per round of it. The same Applied / Not Applied
+ * badge as a slot card, because the file is the truth and the badge says whether it matches.
+ */
+function RoundCapCard({ value, styles, onSaved }: { value: number; styles: Styles; onSaved: () => void }) {
+  const write = useRpc(writeMaxRounds);
+  const [draft, setDraft] = useState<number | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const cur = draft ?? value;
+  const dirty = draft !== null && draft !== value;
+
+  const save = useMutation({
+    mutationFn: () => write({ maxRounds: cur }),
+    onSuccess: (res) => {
+      setNote(res.ok ? null : (res.error ?? "failed"));
+      if (res.ok) {
+        setDraft(null);
+        onSaved();
+      }
+    },
+    onError: (e) => setNote(String(e)),
+  });
+
+  const options = Array.from({ length: MAX_ROUNDS - MIN_ROUNDS + 1 }, (_, i) => MIN_ROUNDS + i);
+
+  return (
+    <View style={styles.card}>
+      <View style={styles.row}>
+        <Text style={styles.h2}>Round cap</Text>
+        <StatusPill label={dirty ? "Not Applied" : "Applied"} tone={dirty ? "bad" : "good"} />
+        {note ? <Text style={styles.danger}>{note}</Text> : null}
+      </View>
+      <Text style={styles.muted}>
+        The most rounds one judgement may run. The runner refuses a round above it; the Arbiter may
+        end earlier once the seats agree. Frozen per judgement at its first round, so a change
+        applies to the next judgement. The loop's default judgement deadline is twenty minutes per
+        round of this cap.
+      </Text>
+      <View style={styles.row}>
+        {options.map((n) => (
+          <Pressable
+            key={n}
+            accessibilityRole="button"
+            accessibilityLabel={`Cap at ${n} rounds`}
+            onPress={() => setDraft(n)}
+            style={[styles.tab, cur === n ? styles.tabOn : styles.ghost]}
+          >
+            <Text style={cur === n ? styles.tabTextOn : styles.ghostText}>{n}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <View style={styles.row}>
+        <Button label="Save" busy={save.isPending} onPress={() => save.mutate()} styles={styles} />
+        {dirty ? <Button label="Revert" ghost onPress={() => setDraft(null)} styles={styles} /> : null}
+        <Text style={styles.muted}>seats.json</Text>
+      </View>
+    </View>
+  );
+}
+
 function Settings({
   group,
   title,
@@ -792,6 +859,14 @@ function Settings({
           onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
         />
       ))}
+
+      {group === "committee" && settings.data ? (
+        <RoundCapCard
+          value={settings.data.maxRounds}
+          styles={styles}
+          onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
+        />
+      ) : null}
 
       <Text style={styles.muted}>
         Saved into {settings.data?.home ?? "~/.committee"}. A change applies to the next agent that

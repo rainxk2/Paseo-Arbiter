@@ -38,7 +38,7 @@ const {
   runPaseo, assertPromptSane, isPathShellSafe,
   readAgentState, inspectAgent, sleep, parseDuration, parseJsonArray, parseJsonObject,
   makeProgressWatcher, IDLE_GRACE_MS, PERMISSION_GRACE_MS, findAgentByLabels, staggerSameProvider,
-  assertFastMode,
+  assertFastMode, assertMaxRounds, DEFAULT_MAX_ROUNDS,
 } = T;
 
 async function launchFastAgent(options, dependencies) {
@@ -52,8 +52,25 @@ async function launchFastAgent(options, dependencies) {
 }
 
 const DEFAULT_MAX_JUDGEMENTS = 3;
+// The judgement deadline is hard: it is this driver's only brake against a runaway judgement, and
+// the nested-agent liveness probe below never extends it. The flat 60m default embedded an
+// unstated budget of twenty minutes a round under the three-round cap; with the cap configurable
+// the default keeps that budget per round, so a judgement allowed ten rounds is not killed at the
+// sixty-minute mark of its fourth. The literal stays as the parse-time default so a chain with no
+// seat file behaves exactly as before; main() rescales it from the seat file's cap unless the
+// caller passed --judgement-timeout, which is never overridden.
+// Fifty-five a round: the member ceiling (45m) plus roughly ten minutes of Arbiter reading and
+// writing between rounds — the arithmetic the loop guide already states. The first cut used twenty,
+// which is what the old flat 60m embedded at cap 3, and a reviewer showed that a plugin-started
+// chain passes no --judgement-timeout and would have been killed mid-judgement at 200m under a cap
+// of ten while its members were alive. The deadline is hard and the liveness probe never extends it.
+const JUDGEMENT_MINUTES_PER_ROUND = 55;
 const DEFAULT_JUDGEMENT_TIMEOUT = "60m";
 const DEFAULT_RUN_TIMEOUT = "90m";
+
+function defaultJudgementTimeout(cap) {
+  return `${JUDGEMENT_MINUTES_PER_ROUND * cap}m`;
+}
 
 // ---------------------------------------------------------------- review audit
 
@@ -184,6 +201,34 @@ function loopConfig() {
   } catch {
     return fallback;
   }
+}
+
+// The round cap the seat runner will enforce for this chain's judgements, read from the same file
+// and through the same validator, so the driver's deadline and the runner's refusal agree. Only
+// `maxRounds` is read; the seats themselves are never looked at, and nothing here is ever logged
+// or printed — the Arbiter this driver launches must stay blind to the file's other keys.
+function seatsRoundCap() {
+  const file = process.env.COMMITTEE_SEATS
+    || path.join(process.env.COMMITTEE_HOME || path.join(homedir(), ".committee"), "seats.json");
+  if (!existsSync(file)) return { ok: true, value: DEFAULT_MAX_ROUNDS, source: "default" };
+  let cfg;
+  try {
+    cfg = JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    return { ok: false, reason: "seats_config_unreadable", message: `${file}: ${e.message}` };
+  }
+  const cap = assertMaxRounds(cfg && typeof cfg === "object" ? cfg.maxRounds : undefined, "maxRounds");
+  if (!cap.ok) return { ok: false, reason: "seats_config_invalid", message: `${file}: ${cap.reason}: ${cap.detail}` };
+  return { ok: true, value: cap.value, source: "seats" };
+}
+
+// Called from main() only — never from runChain, which tests drive with an explicit deadline, and
+// never at module level, which tests import without a seat file in reach.
+function resolveJudgementTimeout(o) {
+  if (o.judgementTimeoutExplicit) return { ok: true, timeout: o.judgementTimeout, cap: null, source: "argument" };
+  const cap = seatsRoundCap();
+  if (!cap.ok) return cap;
+  return { ok: true, timeout: defaultJudgementTimeout(cap.value), cap: cap.value, source: cap.source };
 }
 
 function loopConfigFastError(cfg) {
@@ -1216,7 +1261,10 @@ function parseArgs(argv) {
     else if (a === "--repo") o.repo = take();
     else if (a === "--project") o.project = take();
     else if (a === "--max-judgements") o.maxJudgements = Number(take());
-    else if (a === "--judgement-timeout") o.judgementTimeout = take();
+    else if (a === "--judgement-timeout") {
+      o.judgementTimeout = take();
+      o.judgementTimeoutExplicit = true;
+    }
     else if (a === "--run-timeout") o.runTimeout = take();
     else if (a === "--detach") o.detach = true;
     else if (a === "--from-judgement") {
@@ -1345,6 +1393,9 @@ async function main() {
   if (modeError) fail(modeError.reason, modeError.message);
   const fastError = loopConfigFastError(cfg);
   if (fastError) fail(fastError.reason, fastError.message);
+  const deadline = resolveJudgementTimeout(o);
+  if (!deadline.ok) fail(deadline.reason, deadline.message);
+  o.judgementTimeout = deadline.timeout;
   if (o.detach) return relaunchDetached(argv);
 
   return runChain(o);

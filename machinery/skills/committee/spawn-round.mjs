@@ -25,7 +25,7 @@ import {
   closeSync,
   statSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -38,7 +38,7 @@ const T = await import(pathToFileURL(LIB).href);
 const {
   runPaseo, isPathShellSafe,
   readAgentState, inspectAgent, awaitCompletion, parseDuration, staggerSameProvider,
-  SPAWN_STAGGER_MS, findAgentByLabels, assertFastMode, sameProviderFamily,
+  SPAWN_STAGGER_MS, findAgentByLabels, assertFastMode, assertMaxRounds, sameProviderFamily,
 } = T;
 
 async function launchFastAgent(options, dependencies) {
@@ -54,6 +54,17 @@ async function launchFastAgent(options, dependencies) {
 const SEATS = ["c1", "c2"];
 const STUB_MARKER = "<!-- committee-member evidence stub";
 const DEFAULT_TIMEOUT = "45m";
+// The same-seat handoff: a member's investigation record, carried forward whole to the same seat's
+// next-round member. The runner never reads it for content. It hashes it into the seal, checks the
+// item set against what the seat was handed, checks recurring items for this round's mark, scans
+// it for a provider or model name, and answers with status words. The marker is a heading rather
+// than a hidden comment because a human reads this file in the plugin.
+const HANDOFF_MARKER = "# Handoff";
+// Cumulative and never pruned, so it grows for up to ten rounds; sixty-four KiB is roughly sixteen
+// thousand tokens, an order of magnitude under re-reading the sources it stands in for. Over the
+// cap it is withheld from the successor and reported, which is the only enforcement available once
+// the member that wrote it has ended its turn.
+const HANDOFF_MAX_BYTES = 65536;
 // ---------------------------------------------------------------- configuration
 
 function committeeHome() {
@@ -84,6 +95,10 @@ function readSeatsConfig() {
     const fast = assertFastMode(cfg[seat].fast, `${seat}.fast`);
     if (!fast.ok) fail("seats_config_invalid", `${p}: ${fast.reason}: ${fast.detail}`);
   }
+  // The round cap is a top-level key beside the seats. The per-seat loops above never see it, and
+  // an absent key is the default, so a seat file from before the cap existed still reads as today.
+  const cap = assertMaxRounds(cfg.maxRounds, "maxRounds");
+  if (!cap.ok) fail("seats_config_invalid", `${p}: ${cap.reason}: ${cap.detail}`);
   return cfg;
 }
 
@@ -102,18 +117,37 @@ function loadOrCreatePin(dir, judgement) {
       const pin = JSON.parse(readFileSync(p, "utf8"));
       pin.agents ||= {};
       pin.reservations ||= {};
+      pin.seals ||= {};
+      pin.handoffs ||= {};
       for (const seat of SEATS) {
         const fast = assertFastMode(pin.seats?.[seat]?.fast, `pin.seats.${seat}.fast`);
         if (!fast.ok) fail("pin_fast_invalid", `${p}: ${fast.reason}: ${fast.detail}`);
       }
+      // Pins from before the cap existed carry no maxRounds and read as the default, exactly as
+      // they read fast; a hand-corrupted value is refused by name, never coerced.
+      const cap = assertMaxRounds(pin.maxRounds, "pin.maxRounds");
+      if (!cap.ok) fail("pin_max_rounds_invalid", `${p}: ${cap.reason}: ${cap.detail}`);
+      pin.maxRounds = cap.value;
       return pin;
     } catch (e) {
-      if (e && e.reason === "pin_fast_invalid") throw e;
+      if (e && (e.reason === "pin_fast_invalid" || e.reason === "pin_max_rounds_invalid")) throw e;
       fail("pin_unreadable", `${p}: ${e.message}`);
     }
   }
   const cfg = readSeatsConfig();
-  const pin = { version: 1, judgement: Number(judgement), seats: {}, agents: {}, reservations: {}, disclosed: false };
+  // The cap is frozen here with the seats: raising maxRounds in the file applies to the next
+  // judgement, and a verdict can state the cap in force as a fact rather than as a moving target.
+  const pin = {
+    version: 1,
+    judgement: Number(judgement),
+    maxRounds: assertMaxRounds(cfg.maxRounds, "maxRounds").value,
+    seats: {},
+    agents: {},
+    reservations: {},
+    seals: {},
+    handoffs: {},
+    disclosed: false,
+  };
   for (const seat of SEATS) {
     const s = cfg[seat];
     pin.seats[seat] = {
@@ -193,6 +227,16 @@ function evidencePath(dir, round, seat) {
   return path.join(dir, `round-${round}`, seat, `evidence${round}-${seat}.md`);
 }
 
+// Beside the evidence, under the operator's name: `R1-C1-handoff.md`. The seat id is upper-cased
+// in the filename and nowhere else.
+function handoffPath(dir, round, seat) {
+  return path.join(dir, `round-${round}`, seat, `R${round}-${seat.toUpperCase()}-handoff.md`);
+}
+
+function sha256File(file) {
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
 // A seat counts as submitted only when the file is non-empty, is not the stub, and its `.done`
 // sentinel exists. Anything weaker has, in a live run, been read as finished work that was not.
 function submissionState(dir, round, seat) {
@@ -208,6 +252,218 @@ function submissionState(dir, round, seat) {
   if (body.trimStart().startsWith(STUB_MARKER)) return "stub";
   if (!existsSync(`${f}.done`)) return "stub";
   return "submitted";
+}
+
+// ---------------------------------------------------------------- the same-seat handoff
+
+// Items are `### [<id>] title` headings. Each carries a `- Status:` line (open, done, recurring)
+// and recurring ones a `- Checks:` line listing the rounds that re-examined them. Only what the
+// two mechanical rules need is read: the id set, which items are recurring, and whether each of
+// those carries this round's mark. Everything else in the file is the successor's business.
+function parseHandoff(text, round) {
+  const lines = String(text).split(/\r?\n/);
+  const firstLine = lines.find((line) => line.trim()) || "";
+  const marker = firstLine.trimStart().startsWith(HANDOFF_MARKER);
+  const items = [];
+  let current = null;
+  for (const line of lines) {
+    const heading = /^###\s+\[([^\]\s]+)\]/.exec(line);
+    if (heading) {
+      current = { id: heading[1], status: "open", marks: "" };
+      items.push(current);
+      continue;
+    }
+    if (!current) continue;
+    const status = /^\s*[-*]\s*Status:\s*([A-Za-z]+)(.*)$/i.exec(line);
+    if (status) {
+      current.status = status[1].toLowerCase();
+      current.marks += ` ${status[2]}`;
+      continue;
+    }
+    const checks = /^\s*[-*]\s*Checks:\s*(.*)$/i.exec(line);
+    if (checks) current.marks += ` ${checks[1]}`;
+  }
+  const checkedThisRound = new RegExp(`\\bR${Number(round)}\\s*:?\\s*checked\\b`, "i");
+  const unique = (list) => [...new Set(list)];
+  return {
+    marker,
+    ids: unique(items.map((item) => item.id)),
+    recurring: unique(items.filter((item) => item.status === "recurring").map((item) => item.id)),
+    unchecked: unique(items.filter((item) => item.status === "recurring" && !checkedThisRound.test(item.marks)).map((item) => item.id)),
+  };
+}
+
+// True when the handoff describes its author by a provider, model, or vendor. Fenced blocks,
+// inline code spans, and any token carrying a path separator are stripped first: a judgement on
+// an LLM-tooling repository cites `.claude\skills\...`, fixture names, and config lines honestly,
+// and those are citations, not self-description. The pinned seat's own ids are then looked for as
+// bare tokens. The answer is a boolean; the matched text is never returned, so nothing this
+// function feeds into a result can carry what blinding withholds.
+// `seats` is the pin's whole seats map (or, for callers that only hold one, a single seat record).
+// Every configured provider and model id from EVERY seat is flagged — never only the caller's —
+// and so is a fixed vocabulary of vendor and model-family words, whoever wrote them. The scan is
+// deliberately the SAME for every seat: an earlier version flagged only the writing seat's own
+// configured ids, and that made the per-seat flag itself a tell — one sentence naming a provider
+// appeared in both handoffs, only the seat running that provider was flagged, and the Arbiter
+// reads the flags. A flag must mean "mentioned a vendor word", never "named its own vendor", or it
+// un-blinds the seat it reports on. The vocabulary lives inside the function because the test
+// suite lifts this function by source into its own scope.
+function inspectHandoffBlinding(text, seats) {
+  const VENDOR_WORDS = [
+    "anthropic", "openai", "google", "deepmind", "microsoft", "meta",
+    "claude", "gpt", "codex", "gemini", "copilot", "llama", "mistral",
+    "opus", "sonnet", "fable", "haiku", "mythos", "luna",
+  ];
+  const stripped = String(text).replace(/```[\s\S]*?```/g, " ").replace(/`[^`\n]*`/g, " ");
+  const prose = stripped
+    .split(/\r?\n/)
+    .map((line) => line.split(/[ \t]+/).filter((token) => !/[\\/]/.test(token)).join(" "))
+    .join("\n");
+  const selfIdentification =
+    /\b(as|i am|i'm|this is|being|from|by|built by|made by|trained by)\s+(claude|gpt(?:-?\d+(?:\.\d+)?)?|codex|gemini|copilot|luna|opus|sonnet|fable|haiku|anthropic|openai|google|an?\s+(?:anthropic|openai|google)\s+(?:model|assistant))\b/i;
+  const metadataLine = /^\s*(?:[-*]\s*)?(provider|model|vendor)\s*[:=-]/im;
+  const possessive = /\b(my|our)\s+(provider|vendor|model)\b|\bmy model (is|name)\b/i;
+  if (selfIdentification.test(prose) || metadataLine.test(prose) || possessive.test(prose)) return true;
+  // Vocabulary words are matched at plain word boundaries, so "Sonnet-class" and "Opus)" count;
+  // configured ids keep the id-character boundary, so `claude-opus-5` is matched whole and a
+  // hyphenated compound is not split into a false hit on a shorter id.
+  for (const word of VENDOR_WORDS) {
+    if (new RegExp(`(^|[^A-Za-z0-9])${word}(?=$|[^A-Za-z0-9])`, "i").test(prose)) return true;
+  }
+  const ids = new Set();
+  const records = seats && typeof seats === "object"
+    ? ("provider" in seats || "model" in seats) ? [seats] : Object.values(seats)
+    : [];
+  for (const record of records) {
+    for (const id of [record && record.provider, record && record.model]) {
+      if (typeof id === "string" && id.trim()) ids.add(id.trim().toLowerCase());
+    }
+  }
+  for (const id of ids) {
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`(^|[^A-Za-z0-9._-])${escaped}(?=$|[^A-Za-z0-9._-])`, "i").test(prose)) return true;
+  }
+  return false;
+}
+
+function inspectHandoffFile(dir, round, seat, seats) {
+  const file = handoffPath(dir, round, seat);
+  const absent = { status: "missing", sha: null, bytes: 0, ids: [], recurring: [], unchecked: [], namesProvider: false };
+  if (!existsSync(file)) return absent;
+  let body;
+  try {
+    body = readFileSync(file);
+  } catch {
+    return absent;
+  }
+  const text = body.toString("utf8");
+  const parsed = parseHandoff(text, round);
+  return {
+    status: body.length > HANDOFF_MAX_BYTES ? "oversize" : parsed.marker ? "ok" : "malformed",
+    sha: createHash("sha256").update(body).digest("hex"),
+    bytes: body.length,
+    ids: parsed.ids,
+    recurring: parsed.recurring,
+    unchecked: parsed.unchecked,
+    namesProvider: inspectHandoffBlinding(text, seats),
+  };
+}
+
+// The seal record for one submitted seat. It lives in the pin — beside the seat config, never in
+// the judgement directory, where a runner-written file would be read as member progress by the
+// idle watcher and would put machinery where the Arbiter reads. `baseline` is the id set the seat
+// was handed at launch; the never-delete rule is checked against that, so a successor that was
+// handed nothing (round 1, or a withheld predecessor) is not blamed for items it never saw.
+function buildSeal(dir, round, seat, pin, sealedBy) {
+  const evidence = sha256File(evidencePath(dir, round, seat));
+  const handoff = inspectHandoffFile(dir, round, seat, pin.seats);
+  const handed = pin.handoffs && pin.handoffs[seatKey(round, seat)];
+  const baseline = handed && Array.isArray(handed.items) ? handed.items : null;
+  const dropped = baseline ? baseline.filter((id) => !handoff.ids.includes(id)) : [];
+  const violations = [];
+  if (handoff.status !== "missing" && handoff.namesProvider) violations.push("names_provider");
+  if (dropped.length) violations.push("items_dropped");
+  if (handoff.unchecked.length) violations.push("recurring_unchecked");
+  return {
+    evidence,
+    handoff: handoff.sha,
+    handoffBytes: handoff.bytes,
+    handoffStatus: handoff.status,
+    items: handoff.ids,
+    recurring: handoff.recurring,
+    unchecked: handoff.unchecked,
+    baseline,
+    dropped,
+    violations,
+    sealedAt: Date.now(),
+    sealedBy,
+  };
+}
+
+// What the Arbiter is told about a sealed handoff: a status word, counts, and violation names.
+// Item ids are member-written text and stay in the pin.
+function handoffReport(seal) {
+  if (!seal) return undefined;
+  const report = { status: seal.handoffStatus, items: seal.items.length };
+  if (seal.violations.length) report.violations = seal.violations;
+  if (seal.dropped.length) report.dropped = seal.dropped.length;
+  if (seal.unchecked.length) report.unchecked = seal.unchecked.length;
+  return report;
+}
+
+// Seals a seat at the runner's first sight of its sentinel. A seal is never rewritten while the
+// seat stays submitted; a second caller reads the one that exists.
+async function sealSeat({ dir, judgement, round, seat, sealedBy }) {
+  const key = seatKey(round, seat);
+  return withPinLock(dir, judgement, async () => {
+    const latest = loadOrCreatePin(dir, judgement);
+    if (latest.seals[key]) return { pin: latest, seal: latest.seals[key], fresh: false };
+    if (submissionState(dir, round, seat) !== "submitted") return { pin: latest, seal: null, fresh: false };
+    latest.seals[key] = buildSeal(dir, round, seat, latest, sealedBy);
+    savePin(dir, judgement, latest);
+    return { pin: latest, seal: latest.seals[key], fresh: true };
+  });
+}
+
+// Decides whether the same seat's previous-round handoff is handed to the member about to launch.
+// It goes only to the same seat: cross-seat transfer is the round document's job, verbatim and
+// Arbiter-controlled, and a cross-seat handoff would collapse the independence the rounds exist to
+// protect. The caller holds the pin lock and saves the pin; a late seal taken here is reported so
+// the Arbiter learns the tamper window stood open until now.
+function predecessorHandoff({ dir, round, seat, pin }) {
+  const n = Number(round);
+  if (!(n > 1)) return { handed: false };
+  const prevRound = n - 1;
+  const key = seatKey(prevRound, seat);
+  if (submissionState(dir, prevRound, seat) !== "submitted") return { handed: false, report: { handoff: "no_predecessor" } };
+  const report = {};
+  pin.seals ||= {};
+  pin.handoffs ||= {};
+  let seal = pin.seals[key];
+  if (!seal) {
+    seal = buildSeal(dir, prevRound, seat, pin, "handoff");
+    pin.seals[key] = seal;
+    report.seal = "late";
+  }
+  try {
+    report.evidence = sha256File(evidencePath(dir, prevRound, seat)) === seal.evidence ? "verified" : "tampered";
+  } catch {
+    report.evidence = "unreadable";
+  }
+  if (seal.violations && seal.violations.length) report.violations = seal.violations;
+  const current = inspectHandoffFile(dir, prevRound, seat, pin.seats);
+  let status;
+  if (seal.handoffStatus === "missing" || current.status === "missing") status = "missing";
+  else if (current.sha !== seal.handoff) status = "tampered";
+  else status = seal.handoffStatus;
+  report.handoff = status === "ok" ? "handed" : status;
+  if (status !== "ok") return { handed: false, report };
+  pin.handoffs[seatKey(round, seat)] = {
+    from: `round-${prevRound}/${seat}/R${prevRound}-${seat.toUpperCase()}-handoff.md`,
+    sha: current.sha,
+    items: current.ids,
+  };
+  return { handed: true, report };
 }
 
 function memberSkillInstalled(provider) {
@@ -231,8 +487,14 @@ function memberSkillInstalled(provider) {
 // Kept to a single line as a style invariant: the prompt now travels in the bridge payload file,
 // where a newline is harmless, but a one-line prompt stays greppable in logs and byte-comparable
 // across seats. Nothing at launch time enforces this any more; the tests assert it as style.
-function memberPrompt(dir, round, seat) {
-  return (
+//
+// `handoff` is truthy only when the runner has verified the same seat's previous-round handoff and
+// decided to hand it over. Round 1 has no predecessor, so its prompt is byte-identical to the
+// pre-handoff runner whatever is passed; the obligation to WRITE a handoff comes from the installed
+// member skill, never from here. The sentence never names the other seat: what the other seat wrote
+// reaches a member only through the round document, verbatim, under the Arbiter's control.
+function memberPrompt(dir, round, seat, handoff = null) {
+  const base =
     `Use the committee-member skill and follow it exactly. ` +
     `Judgement directory: ${dir}. Round: ${round}. Your seat id: ${seat}. ` +
     `Read round-${round}/document-${round}.md in that directory and write your evidence to ` +
@@ -243,7 +505,14 @@ function memberPrompt(dir, round, seat) {
     `Do not read the committee skill; it is the Arbiter's guide, not yours. ` +
     // Members have a browser too, through the same Playwright MCP server every role has; the
     // sentence exists because a Codex member otherwise follows its bundled in-app Browser skill.
-    `Your only browser is the Playwright MCP toolset (mcp__playwright__browser_*, headless Edge); the bundled in-app Browser skill and node_repl are unavailable here.`
+    `Your only browser is the Playwright MCP toolset (mcp__playwright__browser_*, headless Edge); the bundled in-app Browser skill and node_repl are unavailable here.`;
+  if (!handoff || !(Number(round) > 1)) return base;
+  const prev = Number(round) - 1;
+  return (
+    base +
+    ` Your seat's previous-round handoff is at round-${prev}/${seat}/R${prev}-${seat.toUpperCase()}-handoff.md: read it before you start, re-verify anything from it before you rely on it or cite it, and do not redo the basics it already established. ` +
+    `It was written by your own seat's previous member; the other seat never sees it and you never see theirs. ` +
+    `Carry every item of it forward into this round's handoff — nothing is deleted — update statuses, add this round's check mark to every recurring item, and append your own items.`
   );
 }
 
@@ -502,7 +771,7 @@ function archiveSucceeded(res) {
   return false;
 }
 
-async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout, nonce, labels }) {
+async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout, nonce, labels, handoff }) {
   const cfg = pin.seats[seat];
   if (!memberSkillInstalled(cfg.provider)) {
     try {
@@ -546,7 +815,7 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
         provider: cfg.provider,
         ...(cfg.model ? { model: cfg.model } : {}),
         cwd: dir,
-        initialPrompt: memberPrompt(dir, round, seat),
+        initialPrompt: memberPrompt(dir, round, seat, handoff),
         title: `Committee ${jid.toUpperCase()} R${round} ${seat.toUpperCase()}`,
         labels: launchLabels,
         ...(cfg.thinking ? { thinking: cfg.thinking } : {}),
@@ -623,18 +892,93 @@ async function awaitSeatCompletion({ dir, round, seat, agentId, deadlineMs }) {
 
 // ---------------------------------------------------------------- modes
 
+// Everything that happens under the pin lock before a seat launches: the duplicate guard, the seat
+// directory, the clearing of a dead generation's residue, the handoff decision, and the
+// reservation. A seat reaching this point is by definition not submitted, so a seal or handoff
+// record for it, and an unsealed handoff file in its folder, all belong to a generation that died
+// before its sentinel — a member stopped by --stop-round after writing its handoff would otherwise
+// have that file sealed as the next generation's.
+async function prepareLaunch({ dir, judgement, round, seat, pin }) {
+  const guard = await guardSeat({ dir, judgement, round, seat, pin });
+  if (guard) return { guard };
+  mkdirSync(path.join(dir, `round-${round}`, seat), { recursive: true });
+  const key = seatKey(round, seat);
+  pin.seals ||= {};
+  pin.handoffs ||= {};
+  delete pin.seals[key];
+  delete pin.handoffs[key];
+  const stale = handoffPath(dir, round, seat);
+  try {
+    if (existsSync(stale)) unlinkSync(stale);
+  } catch {
+    // An unreadable leftover is sealed with whatever the new member writes over it; the seal
+    // records the bytes that were there, which is the truth either way.
+  }
+  const predecessor = predecessorHandoff({ dir, round, seat, pin });
+  const launch = reserveLaunch({ dir, judgement, round, seat, pin });
+  return {
+    launch: { ...launch, handoff: predecessor.handed },
+    ...(predecessor.report ? { predecessor: predecessor.report } : {}),
+  };
+}
+
 async function modeSpawn(opts) {
   const { dir, judgement, round } = opts;
-  let pin = loadOrCreatePin(dir, judgement);
-  const wanted = opts.seat ? [opts.seat] : SEATS;
+  const n = Number(round);
 
+  // The gates, in order, all before any directory, reservation, launch — or pin. The cap is the
+  // rule this runner exists to enforce: until it did, `--round 99` created round-99/c1 and reached
+  // the bridge, and the guide's claim that code enforced the cap was prose. The cap is resolved
+  // without creating the pin, because a refused call must leave no trace: the first version pinned
+  // on entry, so an Arbiter's mistaken `--round 9` on a fresh judgement froze the cap in force at
+  // the moment of refusal, and an operator raising maxRounds afterwards found the old cap kept.
+  const pinned = existsSync(pinPath(dir, judgement)) ? loadOrCreatePin(dir, judgement) : null;
+  const capInForce = pinned ? pinned.maxRounds : assertMaxRounds(readSeatsConfig().maxRounds, "maxRounds").value;
+  if (n > capInForce) {
+    fail(
+      "round_above_cap",
+      `Round ${round} exceeds this judgement's cap of ${capInForce} rounds (maxRounds in the seat config, frozen when round 1 launches). No further round can be opened: write the terminal file.`,
+    );
+  }
+  if (n > 1) {
+    // A partial is never a round. Round N is built on both seats' sealed evidence from round N-1,
+    // whichever seat this call is restarting.
+    const incomplete = SEATS.filter((seat) => submissionState(dir, n - 1, seat) !== "submitted");
+    if (incomplete.length) {
+      fail(
+        "previous_round_incomplete",
+        `Round ${round} cannot open: round ${n - 1} has no sealed evidence for ${incomplete.join(", ")}. A partial is not a round; restart that seat or close the judgement.`,
+      );
+    }
+    // Sealed evidence that changed is "evidence changed", a procedural failure by the guide's own
+    // rule. Refusing here is cheaper than launching a member onto it and stopping the round after.
+    for (const seat of SEATS) {
+      const seal = pinned ? pinned.seals[seatKey(n - 1, seat)] : undefined;
+      if (seal && sha256File(evidencePath(dir, n - 1, seat)) !== seal.evidence) {
+        fail(
+          "previous_evidence_changed",
+          `round-${n - 1}/${seat} evidence no longer matches the hash sealed when it was submitted. Evidence changed is a procedural failure: write the error file.`,
+        );
+      }
+    }
+  }
+  const document = path.join(dir, `round-${round}`, `document-${round}.md`);
+  if (!existsSync(document) || !readFileSync(document, "utf8").trim()) {
+    fail("round_document_missing", `${document} is absent or empty. Write the round document before dispatching members.`);
+  }
+  // Every gate passed: only now does a fresh judgement get its pin, freezing seats and cap.
+  let pin = pinned ?? loadOrCreatePin(dir, judgement);
+
+  const wanted = opts.seat ? [opts.seat] : SEATS;
   const seats = {};
+  const predecessors = {};
   const toLaunch = [];
   for (const seat of wanted) {
     if (submissionState(dir, round, seat) === "submitted") {
       // A sealed seat is finished, whatever any launcher said. Relaunching it once destroyed
       // evidence that had already landed.
-      seats[seat] = { status: "alreadySubmitted" };
+      const sealed = await sealSeat({ dir, judgement, round, seat, sealedBy: "spawn" }).catch(() => null);
+      seats[seat] = { status: "alreadySubmitted", ...(sealed && sealed.seal ? { handoff: handoffReport(sealed.seal) } : {}) };
       continue;
     }
     // A seat that is still working is not a free seat. The sealed check above only catches a member
@@ -646,13 +990,7 @@ async function modeSpawn(opts) {
     try {
       prepared = await withPinLock(dir, judgement, async () => {
         const currentPin = loadOrCreatePin(dir, judgement);
-        const guard = await guardSeat({ dir, judgement, round, seat, pin: currentPin });
-        if (guard) return { pin: currentPin, guard };
-        mkdirSync(path.join(dir, `round-${round}`, seat), { recursive: true });
-        return {
-          pin: currentPin,
-          launch: reserveLaunch({ dir, judgement, round, seat, pin: currentPin }),
-        };
+        return { pin: currentPin, ...(await prepareLaunch({ dir, judgement, round, seat, pin: currentPin })) };
       });
     } catch {
       prepared = { pin, guard: { status: "alreadyRunning", detail: "unreadable" } };
@@ -666,6 +1004,7 @@ async function modeSpawn(opts) {
       seats[seat] = prepared.guard;
       continue;
     }
+    if (prepared.predecessor) predecessors[seat] = prepared.predecessor;
     toLaunch.push({ seat, ...prepared.launch });
   }
 
@@ -681,6 +1020,13 @@ async function modeSpawn(opts) {
   for (const r of results) {
     const { seat, ...rest } = r;
     seats[seat] = rest;
+    if (predecessors[seat]) seats[seat].predecessor = predecessors[seat];
+    if (rest.status === "submitted") {
+      // The runner's first sight of the sentinel: hash the evidence and the handoff into the pin
+      // now, so the next round can tell whether either changed in between.
+      const sealed = await sealSeat({ dir, judgement, round, seat, sealedBy: "await" }).catch(() => null);
+      if (sealed && sealed.seal) seats[seat].handoff = handoffReport(sealed.seal);
+    }
   }
   await withPinLock(dir, judgement, async () => {
     const latest = loadOrCreatePin(dir, judgement);
@@ -689,13 +1035,30 @@ async function modeSpawn(opts) {
 
   const submitted = Object.values(seats).filter((s) => s.status === "submitted" || s.status === "alreadySubmitted");
   const result = submitted.length === wanted.length ? "success" : submitted.length > 0 ? "partial" : "failure";
-  return { result, judgement: Number(judgement), round: Number(round), seats };
+  return { result, judgement: Number(judgement), round: Number(round), maxRounds: pin.maxRounds, seats };
 }
 
-function modeSubmissions({ dir, round, judgement }) {
+// A pure read of the round's seat states, plus the seal of any submitted seat the runner has not
+// sealed yet. The seal needs the pin, and the pin must not be created here: creating one reads the
+// seat config, and a diagnostic answer must never do that on a judgement that has not spawned.
+async function modeSubmissions({ dir, round, judgement }) {
+  const pin = existsSync(pinPath(dir, judgement)) ? loadOrCreatePin(dir, judgement) : null;
   const seats = {};
-  for (const seat of SEATS) seats[seat] = { status: submissionState(dir, round, seat) };
-  return { result: "success", judgement: Number(judgement), round: Number(round), seats };
+  for (const seat of SEATS) {
+    const status = submissionState(dir, round, seat);
+    seats[seat] = { status };
+    if (status === "submitted" && pin) {
+      const sealed = await sealSeat({ dir, judgement, round, seat, sealedBy: "submissions" }).catch(() => null);
+      if (sealed && sealed.seal) seats[seat].handoff = handoffReport(sealed.seal);
+    }
+  }
+  return {
+    result: "success",
+    judgement: Number(judgement),
+    round: Number(round),
+    ...(pin ? { maxRounds: pin.maxRounds } : {}),
+    seats,
+  };
 }
 
 // Liveness is only needed when a spawn call itself died; a normal round blocks until its members
@@ -705,7 +1068,8 @@ async function modeLiveness({ dir, judgement, round }) {
   const seats = {};
   for (const seat of SEATS) {
     if (submissionState(dir, round, seat) === "submitted") {
-      seats[seat] = { status: "submitted" };
+      const sealed = await sealSeat({ dir, judgement, round, seat, sealedBy: "liveness" }).catch(() => null);
+      seats[seat] = { status: "submitted", ...(sealed && sealed.seal ? { handoff: handoffReport(sealed.seal) } : {}) };
       continue;
     }
     const agentId = pinAgentId(pin.agents[seatKey(round, seat)]);
@@ -722,7 +1086,7 @@ async function modeLiveness({ dir, judgement, round }) {
     if (!status) seats[seat] = { status: "unknown", reason: state.error };
     else seats[seat] = { status: livenessStatus(status) };
   }
-  return { result: "success", judgement: Number(judgement), round: Number(round), seats };
+  return { result: "success", judgement: Number(judgement), round: Number(round), maxRounds: pin.maxRounds, seats };
 }
 
 async function modeArchive({ dir, judgement, round, seat }) {
@@ -849,7 +1213,13 @@ async function modeStopRound({ dir, judgement, round, seat }) {
     }
   }
 
-  return { result: failed ? "failure" : "success", judgement: Number(judgement), round: Number(round), seats };
+  return {
+    result: failed ? "failure" : "success",
+    judgement: Number(judgement),
+    round: Number(round),
+    ...(pin.maxRounds !== undefined ? { maxRounds: pin.maxRounds } : {}),
+    seats,
+  };
 }
 
 // Disclosure runs last, after the terminal outcome file exists. Until then the Arbiter must stay
@@ -928,10 +1298,15 @@ async function main() {
   if ((mode === "spawn" || mode === "submissions" || mode === "liveness" || mode === "stop-round") && !o.round) {
     fail("bad_argument", "--round N is required for this mode.");
   }
+  // The round stays a string for paths and labels; its shape is checked once here so that no mode
+  // ever compares "abc" or "-1" against the cap or builds a directory from it.
+  if (o.round !== undefined && !/^[1-9]\d*$/.test(String(o.round))) {
+    fail("bad_argument", `--round must be a positive integer; got ${o.round}`);
+  }
 
   let out;
   if (mode === "spawn") out = await modeSpawn(o);
-  else if (mode === "submissions") out = modeSubmissions(o);
+  else if (mode === "submissions") out = await modeSubmissions(o);
   else if (mode === "liveness") out = await modeLiveness(o);
   else if (mode === "archive") out = await modeArchive(o);
   else if (mode === "stop-round") out = await modeStopRound(o);

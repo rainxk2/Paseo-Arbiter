@@ -240,6 +240,39 @@ export function assertFastMode(value, field = "fast") {
 // Alias for callers that prefer validation terminology; both names share one implementation.
 export const validateFastMode = assertFastMode;
 
+// The committee round cap. It lives here, not in the seat runner, because two programs act on it:
+// the seat runner refuses to open a round above it, and the loop driver scales its judgement
+// deadline by it. One range, one default, so the two can never disagree about what "3..10" means.
+//
+// The default is the floor. Until the operator raises `maxRounds` in seats.json, a judgement still
+// has exactly the three rounds it always had.
+export const MIN_ROUNDS = 3;
+export const MAX_ROUNDS = 10;
+export const DEFAULT_MAX_ROUNDS = MIN_ROUNDS;
+
+/**
+ * Validate a persisted round cap at a boundary shared by every reader.
+ *
+ * `undefined` is the legacy state and reads as the default. A present value must be an integer in
+ * `MIN_ROUNDS..MAX_ROUNDS`; anything else is refused by name so a cap that is "4" (a string) or 3.5
+ * cannot slip through a `>` comparison as if it were a number.
+ */
+export function assertMaxRounds(value, field = "maxRounds") {
+  const range = `${field} must be an integer from ${MIN_ROUNDS} to ${MAX_ROUNDS}`;
+  if (value === undefined) return { ok: true, value: DEFAULT_MAX_ROUNDS };
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    return {
+      ok: false,
+      reason: "max_rounds_invalid",
+      detail: `${range}; got ${typeof value === "number" ? String(value) : JSON.stringify(value) ?? typeof value}`,
+    };
+  }
+  if (value < MIN_ROUNDS || value > MAX_ROUNDS) {
+    return { ok: false, reason: "max_rounds_out_of_range", detail: `${range}; got ${value}` };
+  }
+  return { ok: true, value };
+}
+
 // A directory travels both inside a worker's prompt and as --cwd, so an unsafe one is rejected once
 // with a named reason rather than as a per-worker spawn refusal later.
 export function isPathShellSafe(dir) {

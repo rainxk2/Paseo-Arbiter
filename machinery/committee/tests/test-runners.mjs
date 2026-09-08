@@ -123,6 +123,579 @@ section("committee — a seat counts as submitted only when its evidence is seal
   rmSync(dir, { recursive: true, force: true });
 }
 
+// ---------------------------------------------------------------- committee: the round-1 prompt is frozen, later rounds may name a handoff
+
+// The first-round prompt is pinned byte for byte to what the runner produced before the handoff
+// existed. Nothing about the handoff may reach a first-round member through the prompt: the
+// obligation to WRITE one comes from the installed member skill, and the path to READ one is
+// appended only for a round that has a predecessor, only for the same seat.
+section("committee — R1 is byte-identical to the pre-handoff runner; a handoff is named only to the same seat's successor");
+{
+  const s = src("committee/spawn-round.mjs");
+  const memberPrompt = new Function(`${lift(s, "memberPrompt")}; return memberPrompt;`)();
+  const D = "D:\\j\\judgement-001";
+  const R1_PROMPT_PRE_HANDOFF =
+    "Use the committee-member skill and follow it exactly. Judgement directory: D:\\j\\judgement-001. Round: 1. Your seat id: c1. " +
+    "Read round-1/document-1.md in that directory and write your evidence to round-1/c1/evidence1-c1.md, then its .done sentinel. " +
+    "This is analysis only: do not edit the repository, its worktree, or any working file. " +
+    'Never run "paseo daemon stop" or "paseo daemon restart", and never send a shutdown RPC: you are an agent inside that daemon, so stopping it kills you before it can start again and takes down every seat in this judgement. Every other paseo command is allowed. ' +
+    "Do not read the committee skill; it is the Arbiter's guide, not yours. " +
+    "Your only browser is the Playwright MCP toolset (mcp__playwright__browser_*, headless Edge); the bundled in-app Browser skill and node_repl are unavailable here.";
+  eq(memberPrompt(D, 1, "c1"), R1_PROMPT_PRE_HANDOFF, "R1 prompt is byte-identical to the pre-handoff runner");
+  eq(memberPrompt(D, 1, "c1", true), R1_PROMPT_PRE_HANDOFF, "R1 has no predecessor, so even a handed flag changes nothing");
+  eq(memberPrompt(D, 2, "c1"), memberPrompt(D, 2, "c1", null), "a later round without a handoff is the plain prompt");
+  check(!memberPrompt(D, 2, "c1").includes("handoff"), "  and says nothing about a handoff");
+
+  const p1 = memberPrompt(D, 2, "c1", true);
+  const p2 = memberPrompt(D, 2, "c2", true);
+  check(!/[\r\n]/.test(p1), "the handed prompt stays a single line");
+  check(p1.startsWith(memberPrompt(D, 2, "c1")), "the handed prompt is today's prompt with a sentence appended, never a rewrite");
+  check(p1.includes("round-1/c1/R1-C1-handoff.md"), "names the same seat's previous-round handoff by its exact path");
+  check(!p1.includes("c2") && !p1.includes("C2"), "c1's prompt never names the other seat");
+  check(/re-verify/i.test(p1) && /do not redo/i.test(p1), "tells the successor to re-verify before relying and not to redo established basics");
+  check(/nothing is deleted|never delete/i.test(p1), "tells the successor the handoff is cumulative");
+  check(/other seat never sees it/i.test(p1), "tells the successor the handoff never crosses seats");
+  const neutral = (p) => p.split("c1").join("SEAT").split("C1").join("SEAT").split("c2").join("SEAT").split("C2").join("SEAT");
+  eq(neutral(p1), neutral(p2), "both seats receive byte-identical handed prompts apart from the seat id");
+  check(!/claude|codex|sonnet|luna|gpt|opus|fable|anthropic|openai/i.test(p1), "the handed prompt carries no provider or model — blinding holds");
+  check(!/\bfast\b/i.test(p1), "the handed prompt has no fast setting");
+}
+
+// ---------------------------------------------------------------- committee: the handoff file, its seal, and the never-delete rule
+
+// The handoff is the same seat's investigation record, carried forward whole from round to round.
+// The runner never reads it for content — it hashes it, checks the item set is a superset of what
+// the seat was handed, checks every recurring item gained this round's mark, and scans it for a
+// provider or model name. Every answer is a status word so the result stays blinded.
+section("committee — handoff parsing, blinding scan, seal, tamper detection, and the superset rule");
+{
+  const s = src("committee/spawn-round.mjs");
+  const { createHash } = await import("node:crypto");
+  const same = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
+  const constants = s.slice(s.indexOf("const HANDOFF_MARKER"), s.indexOf("\n", s.indexOf("const HANDOFF_MAX_BYTES")) + 1);
+  check(/const HANDOFF_MARKER = "# Handoff"/.test(constants), "the handoff marker is a heading, not a hidden comment");
+  const source = [
+    'const STUB_MARKER = "<!-- committee-member evidence stub";',
+    constants,
+    lift(s, "evidencePath"),
+    lift(s, "handoffPath"),
+    lift(s, "submissionState"),
+    lift(s, "seatKey"),
+    lift(s, "sha256File"),
+    lift(s, "parseHandoff"),
+    lift(s, "inspectHandoffBlinding"),
+    lift(s, "inspectHandoffFile"),
+    lift(s, "buildSeal"),
+    lift(s, "predecessorHandoff"),
+    lift(s, "handoffReport"),
+    "return { HANDOFF_MAX_BYTES, handoffPath, parseHandoff, inspectHandoffBlinding, inspectHandoffFile, buildSeal, predecessorHandoff, handoffReport, sha256File };",
+  ].join("\n");
+  const H = new Function("existsSync", "readFileSync", "createHash", "path", source)(existsSync, readFileSync, createHash, path);
+
+  eq(H.handoffPath("D:\\j", 2, "c1"), path.join("D:\\j", "round-2", "c1", "R2-C1-handoff.md"), "the handoff sits beside the evidence under the operator's name");
+  eq(H.HANDOFF_MAX_BYTES, 65536, "the size cap is one named constant");
+
+  // ---- parsing: bracketed item ids, a status per item, and the per-round check mark on recurring items
+  const HANDOFF = [
+    "# Handoff — round 2, seat C1",
+    "",
+    "## Items",
+    "",
+    "### [R1-C1-01] Scheduler takes the mutex before the read",
+    "- Status: done — R1: checked",
+    "- Need: whether scheduler.ts reads state under the lock",
+    "- Sources: `C:\\src\\app\\src\\main\\runtime\\scheduler.ts` L40-72",
+    "- Established: the mutex is taken at L45 before the read at L51",
+    "",
+    "### [R1-C1-02] CI image pins Node 22",
+    "- Status: recurring",
+    "- Checks: R1 checked, R2 checked",
+    "- Need: re-check each round; the answer changes how the test failures read",
+    "",
+    "### [R2-C1-01] Retry budget is three",
+    "- Status: open",
+    "- Sources: https://example.test/docs/retries section 3.2",
+    "",
+    "### [R1-C1-03] Cache invalidation order",
+    "- Status: recurring",
+    "- Checks: R1 checked",
+    "",
+  ].join("\n");
+  const parsed = H.parseHandoff(HANDOFF, 2);
+  eq(parsed.marker, true, "a file whose first line is the handoff heading carries the marker");
+  same(parsed.ids, ["R1-C1-01", "R1-C1-02", "R2-C1-01", "R1-C1-03"], "every bracketed heading is an item id");
+  same(parsed.recurring, ["R1-C1-02", "R1-C1-03"], "recurring items are those whose status says so");
+  same(parsed.unchecked, ["R1-C1-03"], "a recurring item without this round's mark is unchecked");
+  same(H.parseHandoff(HANDOFF, 1).unchecked, [], "  and the same file read as round 1 has every recurring item checked");
+  same(H.parseHandoff(HANDOFF, 12).unchecked, ["R1-C1-02", "R1-C1-03"], "  R1 checked does not satisfy R12");
+  same(H.parseHandoff("\n\n# Handoff\n### [A] x\n- Status: recurring — R1: checked\n", 1).unchecked, [], "a check mark on the Status line itself counts, and leading blank lines do not hide the marker");
+  same(H.parseHandoff("# Handoff\n### [A] x\n- Status: recurring\n", 1).unchecked, ["A"], "a recurring item with no mark at all is unchecked");
+  eq(H.parseHandoff("Investigation notes\n### [A] x\n", 1).marker, false, "a file that does not open with the heading has no marker");
+  same(H.parseHandoff("", 1).ids, [], "an empty file has no items");
+  same(H.parseHandoff("# Handoff\n### [A] one\n- Status: Recurring\n- Checks: r1: CHECKED\n", 1).unchecked, [], "status and check marks are case-insensitive");
+
+  // ---- blinding scan: self-identification and metadata are flagged; paths, code spans, and
+  // fixture names that carry vendor strings are not, because a judgement on an LLM-tooling repository
+  // cites them honestly. The pinned seat's own ids are flagged as bare tokens.
+  const seatCfg = { provider: "claude", model: "claude-opus-5" };
+  const flagged = (text, cfg = seatCfg) => H.inspectHandoffBlinding(text, cfg);
+  eq(flagged("As Claude, I established that the lock is taken first.", seatCfg), true, "self-identification is flagged");
+  // The scan must be the same for every seat, or the flag itself is a tell. The first version
+  // flagged only the writing seat's own ids: one sentence naming a provider appeared in both
+  // handoffs, only the seat running that provider was flagged, and the Arbiter reads the flags —
+  // which un-blinded the seat the flag reported on. Now every configured id and every vendor word
+  // is flagged whoever wrote it, so a flag means "mentioned a vendor word", never "named itself".
+  const bothSeats = { c1: { provider: "claude", model: "claude-opus-5" }, c2: { provider: "codex", model: "gpt-5.6-luna" } };
+  const sentence = "The claude provider maps to a skills home.";
+  eq(flagged(sentence, bothSeats), true, "a sentence naming a provider is flagged when scanned for c1");
+  eq(flagged(sentence, { c1: bothSeats.c2, c2: bothSeats.c1 }), true, "  and identically when the seats are swapped — the scan is seat-independent");
+  eq(flagged("The gpt-5.6-luna model was slow here.", { provider: "claude", model: "claude-opus-5" }), true, "the OTHER seat's model id is flagged from a single-seat record too, via the vendor list");
+  for (const t of [
+    "I was built by Anthropic and read the file.",
+    "This seat runs on an Anthropic model.",
+    "This seat runs on OpenAI's flagship reasoning model.",
+    "I am a large language model trained by OpenAI.",
+    "Vendor - Anthropic",
+    "(this member = Opus)",
+    "Written by the Sonnet-class member.",
+  ]) {
+    eq(flagged(t, bothSeats), true, `vendor wording is flagged: ${JSON.stringify(t)}`);
+  }
+  eq(flagged("The retry budget lives in the scheduler; see scheduler.ts:42.", bothSeats), false, "ordinary prose with no vendor word is not flagged");
+  eq(flagged("model: gpt-5.6-luna\n", { provider: "codex", model: "gpt-5.6-luna" }), true, "a model metadata line is flagged");
+  eq(flagged("- Provider: codex\n", { provider: "codex", model: null }), true, "a bulleted provider line is flagged");
+  eq(flagged("I am Codex and I read the file.", { provider: "codex", model: null }), true, "'I am <name>' is flagged");
+  eq(flagged("My provider rate-limited the run.", seatCfg), true, "'my provider' is flagged");
+  eq(flagged("The seat config names claude-opus-5 for c1.", seatCfg), true, "the pinned model id bare in prose is flagged");
+  eq(flagged("The claude provider maps to a skills home.", seatCfg), true, "the pinned provider id bare in prose is flagged");
+  eq(flagged("The runner reads C:\\Users\\x\\.claude\\skills\\committee\\spawn-round.mjs L215.", seatCfg), false, "a path carrying the provider name is a citation, not a leak");
+  eq(flagged("See tests/fixtures-paseo/feature-claude-opus-5.json for the captured shape.", seatCfg), false, "a fixture path carrying the model id is not a leak");
+  eq(flagged("The API shape is at https://example.test/claude/reference and C:/tools/claude-opus-5/bin.", seatCfg), false, "a URL or path whose separator directly precedes the id is still a citation — this is what the path stripping is for");
+  eq(flagged("The config line is `provider: \"claude\"` and the model key is `claude-opus-5`.", seatCfg), false, "inline code spans are citations");
+  eq(flagged("```json\n{ \"provider\": \"claude\", \"model\": \"claude-opus-5\" }\n```\n", seatCfg), false, "fenced blocks are citations");
+  eq(flagged("The retry budget is three; established from the docs.", seatCfg), false, "ordinary prose is not flagged");
+  eq(flagged("The data model is the aggregate; the model: field on the row is unrelated.", seatCfg), false, "'model:' mid-sentence is not a metadata line");
+
+  // ---- the seal: evidence and handoff hashed at first sight of the sentinel, recorded outside the
+  // judgement directory, and re-verified before the successor launches
+  const dir = path.join(os.tmpdir(), "runner-test-handoff");
+  rmSync(dir, { recursive: true, force: true });
+  const seatDir = (r, seat) => path.join(dir, `round-${r}`, seat);
+  const submit = (r, seat, handoff) => {
+    mkdirSync(seatDir(r, seat), { recursive: true });
+    writeFileSync(path.join(seatDir(r, seat), `evidence${r}-${seat}.md`), `# Evidence R${r} ${seat}\n\nReal analysis.\n`);
+    if (handoff !== null) writeFileSync(path.join(seatDir(r, seat), `R${r}-${seat.toUpperCase()}-handoff.md`), handoff);
+    writeFileSync(path.join(seatDir(r, seat), `evidence${r}-${seat}.md.done`), "");
+  };
+  const pin = { seats: { c1: seatCfg, c2: { provider: "codex", model: "gpt-5.6-luna" } }, seals: {}, handoffs: {} };
+  const R1_HANDOFF = HANDOFF.replace("round 2", "round 1").replace("R1 checked, R2 checked", "R1 checked").replace(/### \[R2-C1-01\][\s\S]*?\n\n/, "");
+  submit(1, "c1", R1_HANDOFF);
+  submit(1, "c2", "# Handoff — round 1, seat C2\n\n### [R1-C2-01] Something\n- Status: open\n");
+
+  const before = readdirSync(dir).sort();
+  const seal1 = H.buildSeal(dir, 1, "c1", pin, "await");
+  same(readdirSync(dir).sort(), before, "sealing writes nothing into the judgement directory — a runner-written file there would read as member progress");
+  eq(seal1.handoffStatus, "ok", "a well-formed handoff seals as ok");
+  eq(seal1.evidence, H.sha256File(path.join(seatDir(1, "c1"), "evidence1-c1.md")), "the seal carries the evidence hash");
+  eq(seal1.handoff, H.sha256File(path.join(seatDir(1, "c1"), "R1-C1-handoff.md")), "the seal carries the handoff hash");
+  same(seal1.items, ["R1-C1-01", "R1-C1-02", "R1-C1-03"], "the seal records the item ids");
+  same(seal1.violations, [], "a compliant round-1 handoff has no violations");
+  eq(seal1.baseline, null, "round 1 has no baseline to be a superset of");
+  eq(seal1.sealedBy, "await", "the seal records which path first saw the sentinel");
+  same(H.handoffReport(seal1), { status: "ok", items: 3 }, "the report carries counts and a status word, never item text");
+
+  // Blinding on the seal: a handoff that names its own provider is a violation reported by name,
+  // with no matched text in the record.
+  pin.seals["1:c2"] = H.buildSeal(dir, 1, "c2", pin, "await");
+  writeFileSync(path.join(seatDir(1, "c2"), "R1-C2-handoff.md"), "# Handoff — round 1, seat C2\n\nAs Codex I checked this.\n### [R1-C2-01] Something\n- Status: open\n");
+  const leaky = H.buildSeal(dir, 1, "c2", pin, "await");
+  same(leaky.violations, ["names_provider"], "a handoff naming its seat's provider is a names_provider violation");
+  check(!JSON.stringify(leaky).includes("Codex"), "  and the seal never records the matched text");
+  same(H.handoffReport(leaky), { status: "ok", items: 1, violations: ["names_provider"] }, "  the report names the violation only");
+
+  // ---- the handoff decision for round 2, seat c1
+  pin.seals["1:c1"] = seal1;
+  const decide = () => H.predecessorHandoff({ dir, round: 2, seat: "c1", pin });
+  const handed = decide();
+  eq(handed.handed, true, "an intact, sealed predecessor handoff is handed to the same seat's successor");
+  same(handed.report, { evidence: "verified", handoff: "handed" }, "  and the launch report says so");
+  // Guarded reads: two mutations (seal without the handoff hash; predecessor read from the other
+  // seat) leave no "2:c1" record, and an unguarded `.items` crashed the suite here instead of
+  // failing by name — the same class the plugin suite fixed in 2134ba6.
+  same(pin.handoffs["2:c1"]?.items ?? null, ["R1-C1-01", "R1-C1-02", "R1-C1-03"], "  recording what was handed as the successor's baseline");
+  eq(pin.handoffs["2:c1"]?.from ?? null, "round-1/c1/R1-C1-handoff.md", "  by its relative path");
+  same(H.predecessorHandoff({ dir, round: 1, seat: "c1", pin }), { handed: false }, "round 1 has no predecessor and no report");
+
+  const handoffFile = path.join(seatDir(1, "c1"), "R1-C1-handoff.md");
+  const original = readFileSync(handoffFile);
+  writeFileSync(handoffFile, original + "\n### [R1-C1-99] Added after the sentinel\n- Status: open\n");
+  const tampered = decide();
+  eq(tampered.handed, false, "a handoff changed after its seal is withheld");
+  eq(tampered.report.handoff, "tampered", "  and reported as tampered");
+  writeFileSync(handoffFile, original);
+  eq(decide().handed, true, "restoring the bytes restores the handoff");
+
+  const evidenceFile = path.join(seatDir(1, "c1"), "evidence1-c1.md");
+  const originalEvidence = readFileSync(evidenceFile);
+  writeFileSync(evidenceFile, originalEvidence + "\nA line added after the seal.\n");
+  eq(decide().report.evidence, "tampered", "evidence changed after its seal is reported as tampered");
+  writeFileSync(evidenceFile, originalEvidence);
+
+  rmSync(handoffFile, { force: true });
+  const missing = decide();
+  eq(missing.handed, false, "a missing predecessor handoff is withheld");
+  eq(missing.report.handoff, "missing", "  and reported as missing");
+  writeFileSync(handoffFile, original);
+
+  // A predecessor sealed only now (the spawn call that ran it died, nobody ran --submissions) is
+  // sealed at handoff and the late seal is reported: the tamper window was open until this moment.
+  delete pin.seals["1:c1"];
+  const late = decide();
+  eq(late.report.seal, "late", "a predecessor first seen at handoff is reported as sealed late");
+  eq(late.handed, true, "  and is still handed over");
+  eq(late.report.evidence, "verified", "  with its evidence verified against the seal just taken");
+  eq(pin.seals["1:c1"].sealedBy, "handoff", "  and the pin records that the handoff took the seal");
+
+  rmSync(path.join(seatDir(1, "c1"), "evidence1-c1.md.done"), { force: true });
+  same(decide(), { handed: false, report: { handoff: "no_predecessor" } }, "a predecessor that never submitted is no predecessor");
+  writeFileSync(path.join(seatDir(1, "c1"), "evidence1-c1.md.done"), "");
+
+  // ---- size and shape: oversize and malformed handoffs are withheld by name at the boundary
+  const oversizeDir = seatDir(3, "c1");
+  const body = "# Handoff — round 3, seat C1\n\n### [R3-C1-01] Big\n- Status: open\n";
+  submit(3, "c1", body + "x".repeat(H.HANDOFF_MAX_BYTES - Buffer.byteLength(body)));
+  eq(H.inspectHandoffFile(dir, 3, "c1", seatCfg).status, "ok", `a handoff of exactly ${H.HANDOFF_MAX_BYTES} bytes is ok`);
+  writeFileSync(path.join(oversizeDir, "R3-C1-handoff.md"), body + "x".repeat(H.HANDOFF_MAX_BYTES - Buffer.byteLength(body) + 1));
+  eq(H.inspectHandoffFile(dir, 3, "c1", seatCfg).status, "oversize", "one byte more is oversize");
+  pin.seals["3:c1"] = H.buildSeal(dir, 3, "c1", pin, "submissions");
+  eq(pin.seals["3:c1"].handoffStatus, "oversize", "  the seal records oversize");
+  const oversized = H.predecessorHandoff({ dir, round: 4, seat: "c1", pin });
+  eq(oversized.handed, false, "  and an oversize handoff is withheld from the successor");
+  eq(oversized.report.handoff, "oversize", "  by name");
+  writeFileSync(path.join(oversizeDir, "R3-C1-handoff.md"), "Notes without the heading\n### [R3-C1-01] Big\n");
+  delete pin.seals["3:c1"];
+  pin.seals["3:c1"] = H.buildSeal(dir, 3, "c1", pin, "submissions");
+  eq(pin.seals["3:c1"].handoffStatus, "malformed", "a handoff without the heading seals as malformed");
+  eq(H.predecessorHandoff({ dir, round: 4, seat: "c1", pin }).report.handoff, "malformed", "  and is withheld by name");
+
+  // ---- the never-delete rule at the successor's seal: every id handed at launch must still be
+  // present, and every recurring item must carry this round's check mark
+  pin.handoffs["2:c1"] = { from: "round-1/c1/R1-C1-handoff.md", sha: seal1.handoff, items: seal1.items };
+  submit(2, "c1", HANDOFF);
+  const seal2 = H.buildSeal(dir, 2, "c1", pin, "await");
+  same(seal2.baseline, ["R1-C1-01", "R1-C1-02", "R1-C1-03"], "the successor's seal compares against what it was handed");
+  same(seal2.dropped, [], "a handoff carrying every handed item drops nothing");
+  same(seal2.unchecked, ["R1-C1-03"], "a recurring item without an R2 mark is unchecked");
+  same(seal2.violations, ["recurring_unchecked"], "  which is a violation by name");
+  same(H.handoffReport(seal2), { status: "ok", items: 4, violations: ["recurring_unchecked"], unchecked: 1 }, "  reported as a count");
+  writeFileSync(path.join(seatDir(2, "c1"), "R2-C1-handoff.md"), HANDOFF.replace(/### \[R1-C1-02\][\s\S]*?\n\n/, "").replace("- Checks: R1 checked\n", "- Checks: R1 checked, R2 checked\n"));
+  const pruned = H.buildSeal(dir, 2, "c1", pin, "await");
+  same(pruned.dropped, ["R1-C1-02"], "a handoff that lost a handed item names the loss");
+  same(pruned.violations, ["items_dropped"], "  as an items_dropped violation");
+  same(H.handoffReport(pruned), { status: "ok", items: 3, violations: ["items_dropped"], dropped: 1 }, "  reported as a count, never as item text");
+  delete pin.handoffs["2:c1"];
+  const noBaseline = H.buildSeal(dir, 2, "c1", pin, "await");
+  same(noBaseline.violations, [], "with nothing handed at launch there is no superset to check");
+  eq(noBaseline.baseline, null, "  and the seal says so");
+
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- committee: launch preparation clears a dead generation's residue
+
+section("committee — a relaunched seat starts without a dead generation's seal or handoff");
+{
+  const s = src("committee/spawn-round.mjs");
+  const dir = path.join(os.tmpdir(), "runner-test-launch-prep");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(path.join(dir, "round-2", "c1"), { recursive: true });
+  const stale = path.join(dir, "round-2", "c1", "R2-C1-handoff.md");
+  writeFileSync(stale, "# Handoff — round 2, seat C1\n### [R2-C1-01] Written by a member that was stopped before its sentinel\n");
+  let reserved = null;
+  let decided = null;
+  const prepareLaunch = new Function(
+    "guardSeat",
+    "mkdirSync",
+    "existsSync",
+    "unlinkSync",
+    "path",
+    "seatKey",
+    "handoffPath",
+    "predecessorHandoff",
+    "reserveLaunch",
+    `${lift(s, "prepareLaunch")}; return prepareLaunch;`,
+  )(
+    async () => null,
+    mkdirSync,
+    existsSync,
+    (await import("node:fs")).unlinkSync,
+    path,
+    (round, seat) => `${round}:${seat}`,
+    (d, round, seat) => path.join(d, `round-${round}`, seat, `R${round}-${seat.toUpperCase()}-handoff.md`),
+    (args) => { decided = args; return { handed: true, report: { evidence: "verified", handoff: "handed" } }; },
+    (args) => { reserved = args; return { nonce: "n", labels: ["seat=c1"] }; },
+  );
+  const pin = { agents: {}, reservations: {}, seals: { "2:c1": { evidence: "stale" } }, handoffs: { "2:c1": { items: ["stale"] } } };
+  const prepared = await prepareLaunch({ dir, judgement: 1, round: 2, seat: "c1", pin });
+  check(!existsSync(stale), "a dead generation's handoff does not survive into the next");
+  check(!("2:c1" in pin.seals), "a seal for a seat that is not submitted is residue and is cleared");
+  check(!("2:c1" in pin.handoffs), "  and so is its handed-baseline record");
+  check(decided && decided.round === 2 && decided.seat === "c1", "the handoff decision runs for the seat being launched");
+  check(reserved && reserved.pin === pin, "the reservation is taken on the same pin, after the decision");
+  eq(prepared.launch.handoff, true, "the launch carries the handed flag to the prompt builder");
+  check(JSON.stringify(prepared.predecessor) === JSON.stringify({ evidence: "verified", handoff: "handed" }), "the launch report is passed back for the seat result");
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- committee: the round cap is enforced by the runner, by name
+
+// Until this section existed, `--round 99` passed every argument check, created round-99/c1 and
+// round-99/c2, reserved both seats, and reached the launch bridge. The guide said the cap was
+// enforced by code; it was prose. These run the real runner as a child, with a throwaway home that
+// has no launch bridge and a fake paseo CLI on PASEO_CLI, so a gate that fails to fire produces a
+// named bridge failure rather than an agent.
+section("committee — the runner refuses a round above the cap, an incomplete previous round, and a missing document, before touching disk");
+{
+  const root = path.join(os.tmpdir(), `runner-test-round-cap-${process.pid}-${Date.now()}`);
+  const home = path.join(root, "home");
+  const judgementDir = path.join(root, "judgements", "judgement-001");
+  const seatsFile = path.join(root, "seats.json");
+  const binDir = path.join(root, "bin");
+  try {
+    mkdirSync(path.join(home, "lib"), { recursive: true });
+    mkdirSync(judgementDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    // The transport only: without paseo-fast-launch.mjs beside it, any launch path ends in the
+    // named fast_bridge_unavailable failure before a daemon is contacted.
+    copyFileSync(path.join(TEST_ROOTS.committeeHome, "lib", "paseo-transport.mjs"), path.join(home, "lib", "paseo-transport.mjs"));
+    writeFileSync(path.join(binDir, "paseo.cmd"), "@echo []\r\n");
+    writeFileSync(path.join(binDir, "paseo"), "#!/bin/sh\necho []\n", { mode: 0o755 });
+    const fakePaseo = path.join(binDir, process.platform === "win32" ? "paseo.cmd" : "paseo");
+    const seats = (extra) => writeFileSync(seatsFile, JSON.stringify({ c1: { provider: "codex" }, c2: { provider: "claude" }, ...extra }));
+    // Three layers keep a gate that fails to fire from ever reaching a daemon: the child's home is
+    // the throwaway root, so no member skill is installed for any provider and a seat that reaches
+    // the launch refuses member_skill_missing first; the throwaway lib has no bridge file, so a
+    // launch that somehow passed that ends in fast_bridge_unavailable; and PASEO_CLI names a fake
+    // that answers every listing with an empty array.
+    const childEnv = {
+      ...process.env,
+      HOME: root,
+      USERPROFILE: root,
+      COMMITTEE_HOME: home,
+      COMMITTEE_SEATS: seatsFile,
+      PASEO_CLI: fakePaseo,
+      COMMITTEE_STAGGER_MS: "0",
+    };
+    const runner = (args, env = {}) => {
+      const res = spawnSync(process.execPath, [TEST_ROOTS.committeeRunner, "--dir", judgementDir, "--judgement", "1", ...args], {
+        cwd: TEST_ROOTS.tests,
+        encoding: "utf8",
+        env: { ...childEnv, ...env },
+      });
+      let parsed = null;
+      try {
+        parsed = JSON.parse(res.stdout.trim());
+      } catch {
+        /* reported by the failing check */
+      }
+      return { code: res.status, parsed, out: `${res.stdout}${res.stderr}`.trim().slice(0, 400) };
+    };
+    const refusal = (args, reason, label) => {
+      const { code, parsed, out } = runner(args);
+      check(parsed && parsed.reason === reason, label, parsed && parsed.reason === reason ? "" : parsed ? JSON.stringify(parsed).slice(0, 400) : out);
+      eq(code, 1, `${label}: exits non-zero`);
+      return parsed;
+    };
+    const submit = (r, seat) => {
+      mkdirSync(path.join(judgementDir, `round-${r}`, seat), { recursive: true });
+      writeFileSync(path.join(judgementDir, `round-${r}`, seat, `evidence${r}-${seat}.md`), `# Evidence\n\nReal.\n`);
+      writeFileSync(path.join(judgementDir, `round-${r}`, seat, `evidence${r}-${seat}.md.done`), "");
+    };
+    const document = (r) => {
+      mkdirSync(path.join(judgementDir, `round-${r}`), { recursive: true });
+      writeFileSync(path.join(judgementDir, `round-${r}`, `document-${r}.md`), `# Round ${r}\n`);
+    };
+
+    // Shape first: a round that is not a positive integer is a bad argument in every round-taking
+    // mode, before any file or pin is touched.
+    seats({});
+    for (const bad of ["0", "abc", "-1", "1.5"]) {
+      refusal(["--round", bad, "--submissions"], "bad_argument", `--round ${bad} is refused as a bad argument`);
+    }
+    check(!existsSync(path.join(home, "pins")), "a bad round argument creates no pin");
+
+    // A malformed cap is refused where a malformed fast flag is, by the same reason.
+    seats({ maxRounds: "4" });
+    refusal(["--round", "1"], "seats_config_invalid", "a string maxRounds is refused as seats_config_invalid");
+    seats({ maxRounds: 11 });
+    refusal(["--round", "1"], "seats_config_invalid", "a cap above ten is refused as seats_config_invalid");
+    check(!existsSync(path.join(home, "pins")), "a refused config creates no pin");
+
+    // The cap itself. Round 5 against a cap of 4 is refused by name and leaves no directory.
+    seats({ maxRounds: 4 });
+    const above = refusal(["--round", "5"], "round_above_cap", "round 5 above cap 4 is refused by name");
+    check(/cap of 4/.test(String(above && above.message)), "  and the refusal states the cap in force", above && above.message);
+    check(!existsSync(path.join(judgementDir, "round-5")), "  and creates no round-5 directory");
+    // Round 4 is inside the cap: it passes the cap gate and is refused by the NEXT gate instead,
+    // which proves the cap check let it through without launching anything.
+    refusal(["--round", "4"], "previous_round_incomplete", "round 4 inside cap 4 passes the cap and is refused because round 3 has not been sealed");
+    check(!existsSync(path.join(judgementDir, "round-4")), "  and creates no round-4 directory");
+    submit(3, "c1");
+    refusal(["--round", "4"], "previous_round_incomplete", "one sealed seat is a partial, and a partial is not a round");
+    submit(3, "c2");
+    refusal(["--round", "4"], "round_document_missing", "with round 3 sealed, round 4 is refused only for its missing document");
+    document(4);
+    writeFileSync(path.join(judgementDir, "round-4", "document-4.md"), "   \n");
+    refusal(["--round", "4"], "round_document_missing", "an empty round document is a missing one");
+
+    // Gate refusals never pin: every call above was refused before the pin, so nothing is frozen
+    // yet. The first call that gets past the gates freezes the cap — here a --submissions seal of
+    // the evidence that submit() wrote, the same path a real judgement takes after round 1 launches.
+    // Lowering the file to 3 afterwards must not lower this judgement's cap.
+    const pinFile = path.join(home, "pins", "judgements", "judgement-001.json");
+    check(!existsSync(pinFile), "gate refusals wrote no pin", pinFile);
+    // Round 1 has only the cap gate and the document gate in front of it, and touches no other
+    // round on the way in — so a round-1 spawn with a real document is the cleanest "past the
+    // gates" call available here. Its seats answer per seat (already sealed, or no member skill
+    // to launch); the whole-call shape does not matter, the pin does.
+    document(1);
+    const pastGates = runner(["--round", "1"]);
+    check(pastGates.parsed && pastGates.parsed.seats && pastGates.parsed.seats.c1, "a round-1 spawn with a real document gets past every gate into the seat loop", JSON.stringify(pastGates.parsed));
+    check(existsSync(pinFile), "  and passing the gates is what pinned the judgement", pinFile);
+    eq(JSON.parse(readFileSync(pinFile, "utf8")).maxRounds, 4, "  with the cap frozen in it");
+    seats({});
+    refusal(["--round", "4"], "round_document_missing", "an existing pin's cap of 4 beats a seat file that now says 3 (round 4 still passes the cap gate)");
+    const raised = JSON.parse(readFileSync(pinFile, "utf8"));
+    raised.maxRounds = 6;
+    writeFileSync(pinFile, JSON.stringify(raised, null, 2));
+    refusal(["--round", "5"], "previous_round_incomplete", "a pin raised to 6 admits round 5 (refused by the next gate, round 4 being unsealed)");
+    raised.maxRounds = "6";
+    writeFileSync(pinFile, JSON.stringify(raised, null, 2));
+    refusal(["--round", "5"], "pin_max_rounds_invalid", "a hand-corrupted pin cap is refused by name");
+    raised.maxRounds = 6;
+    writeFileSync(pinFile, JSON.stringify(raised, null, 2));
+
+    // The diagnostic modes answer for any positive round, and report the cap in force.
+    const submissions = runner(["--round", "3", "--submissions"]);
+    eq(submissions.code, 0, "--submissions answers for a round inside the cap");
+    eq(submissions.parsed && submissions.parsed.maxRounds, 6, "  and reports the pinned cap");
+    eq(submissions.parsed && submissions.parsed.seats.c1.status, "submitted", "  with the seat states");
+    check(submissions.parsed && submissions.parsed.seats.c1.handoff && submissions.parsed.seats.c1.handoff.status === "missing", "  and seals each submitted seat, reporting its missing handoff", JSON.stringify(submissions.parsed && submissions.parsed.seats.c1));
+    eq(runner(["--round", "99", "--submissions"]).code, 0, "--submissions still answers for a round above the cap: it opens nothing");
+    const sealed = JSON.parse(readFileSync(pinFile, "utf8"));
+    check(sealed.seals && sealed.seals["3:c1"] && sealed.seals["3:c1"].sealedBy === "submissions", "the seal lives in the pin, taken by the submissions path", JSON.stringify(sealed.seals));
+    // Sealed evidence that later changes is refused before the next round launches anything.
+    document(4);
+    appendFileSync(path.join(judgementDir, "round-3", "c1", "evidence3-c1.md"), "\nEdited after the seal.\n");
+    refusal(["--round", "4"], "previous_evidence_changed", "evidence changed after its seal refuses the next round by name");
+    check(!existsSync(path.join(judgementDir, "round-4", "c1")), "  before any seat directory is created");
+
+    // Absent key: a fresh judgement pins the default of 3, and the refusal says so.
+    const fresh = path.join(root, "judgements", "judgement-002");
+    mkdirSync(fresh, { recursive: true });
+    seats({});
+    const freshRun = spawnSync(process.execPath, [TEST_ROOTS.committeeRunner, "--dir", fresh, "--judgement", "2", "--round", "4"], {
+      cwd: TEST_ROOTS.tests,
+      encoding: "utf8",
+      env: childEnv,
+    });
+    const freshParsed = (() => { try { return JSON.parse(freshRun.stdout.trim()); } catch { return null; } })();
+    eq(freshParsed && freshParsed.reason, "round_above_cap", "with no maxRounds key the cap is 3, so round 4 is refused");
+    // A refused call leaves no trace. The first version pinned on entry, so this very refusal froze
+    // the cap for the judgement: an operator who raised maxRounds after an Arbiter's mistaken early
+    // call found the old cap kept, and the guide's "nothing on disk has changed" was false.
+    check(!existsSync(path.join(home, "pins", "judgements", "judgement-002.json")), "  and the refused call wrote no pin — the cap is frozen only when round 1 launches");
+
+    // The control for every refusal above: a round that passes every gate reaches the seat loop
+    // and is refused per seat as member_skill_missing by the throwaway home, before any stagger,
+    // bridge, or daemon. If this ever reports anything else, the safety layering has changed.
+    mkdirSync(path.join(fresh, "round-1"), { recursive: true });
+    writeFileSync(path.join(fresh, "round-1", "document-1.md"), "# Round 1\n");
+    const control = spawnSync(process.execPath, [TEST_ROOTS.committeeRunner, "--dir", fresh, "--judgement", "2", "--round", "1"], {
+      cwd: TEST_ROOTS.tests,
+      encoding: "utf8",
+      env: childEnv,
+    });
+    const controlParsed = (() => { try { return JSON.parse(control.stdout.trim()); } catch { return null; } })();
+    check(
+      controlParsed && controlParsed.result === "failure" && controlParsed.seats.c1.status === "member_skill_missing" && controlParsed.seats.c2.status === "member_skill_missing",
+      "a round that passes every gate is refused per seat as member_skill_missing under the throwaway home — the launch path is never reached",
+      controlParsed ? JSON.stringify(controlParsed).slice(0, 400) : `${control.stdout}${control.stderr}`.slice(0, 400),
+    );
+    eq(controlParsed && controlParsed.maxRounds, 3, "  and a spawn result carries the cap in force");
+
+    // --submissions with no pin at all leaves no pin behind: it must never read the seat config.
+    const home2 = path.join(root, "home2");
+    mkdirSync(path.join(home2, "lib"), { recursive: true });
+    copyFileSync(path.join(TEST_ROOTS.committeeHome, "lib", "paseo-transport.mjs"), path.join(home2, "lib", "paseo-transport.mjs"));
+    const noPin = spawnSync(process.execPath, [TEST_ROOTS.committeeRunner, "--dir", judgementDir, "--judgement", "1", "--round", "3", "--submissions"], {
+      cwd: TEST_ROOTS.tests,
+      encoding: "utf8",
+      env: { ...childEnv, COMMITTEE_HOME: home2, COMMITTEE_SEATS: path.join(root, "absent-seats.json") },
+    });
+    eq(noPin.status, 0, "--submissions without a pin still answers");
+    check(!existsSync(path.join(home2, "pins")), "  and creates no pin (it never reads the seat config)");
+    check(!("maxRounds" in (JSON.parse(noPin.stdout.trim()) || {})), "  and reports no cap it could not know");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------- committee: the member skill carries the handoff protocol
+
+// The prompt never says how to write a handoff; the installed skill does. So the skill text is the
+// contract, and these pin the parts of it the runner's checks depend on.
+section("committee — the member skill states the handoff protocol");
+{
+  const member = src("committee-member/SKILL.md");
+  check(/R<round>-<SEAT>-handoff\.md/.test(member), "the member skill names the handoff file by its exact pattern");
+  check(/before (you create|creating) the sentinel/i.test(member) || /then the sentinel/i.test(member), "the member skill orders the handoff before the sentinel");
+  check(/re-verif/i.test(member), "the member skill tells a successor to re-verify before relying");
+  check(/never delete|nothing .* is (ever )?deleted|is never deleted/i.test(member), "the member skill states the never-delete rule");
+  check(/recurring/.test(member) && /checked/.test(member), "the member skill defines recurring items and their per-round check mark");
+  check(/### \[R1-C1-01\]/.test(member), "the member skill pins the item format with an example heading");
+  check(/omit every provider, model, and vendor name/i.test(member), "the member skill extends the blinding rule to the handoff");
+  check(/backticks/i.test(member), "the member skill tells members to quote cited identifiers so the scan reads them as citations");
+  check(/64 KB|64 KiB|65536/.test(member), "the member skill states the size cap the runner enforces");
+  check(/start from the document\s+alone/i.test(member) && /no handoff was handed/i.test(member), "the member skill tolerates a missing predecessor, and says the runner never names an unverified one");
+}
+
+// ---------------------------------------------------------------- committee: the Arbiter guide tells the truth about the cap
+
+// The guide said "Maximum of three rounds | Code" while nothing enforced it. These pin the rows
+// and sentences that make the guide true, the convergence rule the operator asked for, and the
+// vocabulary the runner now answers with, so a guide edit cannot quietly reopen the gap.
+section("committee — the Arbiter guide states the enforced cap, the convergence rule, and the handoff vocabulary");
+{
+  const arbiter = src("committee/SKILL.md");
+  check(/\| Maximum of `maxRounds` rounds[^|]*\| Runner/.test(arbiter), "the transitions table says the runner enforces the cap");
+  check(!/\| Maximum of three rounds\s+\| Code/.test(arbiter), "the false 'enforced by Code' row is gone");
+  check(/nothing\s+enforced it/i.test(arbiter), "the guide records that the old claim was false, in one sentence");
+  check(/round_above_cap/.test(arbiter), "the guide names the runner's cap refusal");
+  check(/previous_round_incomplete/.test(arbiter) && /round_document_missing/.test(arbiter) && /previous_evidence_changed/.test(arbiter), "the guide names the other spawn-time refusals");
+  check(/`maxRounds`.*only way the Arbiter knows it/s.test(arbiter), "the guide says the result field is the only way the Arbiter learns the cap");
+  check(!/After R3, do not open another round/.test(arbiter), "the fixed-R3 close is gone");
+  check(/## Rounds 3 to the cap/.test(arbiter), "rounds 3 to the cap are narrowing rounds");
+  check(/only if the previous round moved something/.test(arbiter), "  opened only on movement");
+  check(/## Ending the judgement/.test(arbiter), "the guide has a convergence section");
+  check(/no material disagreement remains/i.test(arbiter), "  ending on agreement by the existing disagreement definition");
+  check(/\*\*Modularity\*\*[\s\S]*\*\*Simplicity\*\*/.test(arbiter), "  settling code-approach disputes by modularity, then simplicity");
+  check(/apply to code questions only/.test(arbiter), "  and only for code questions — facts are settled by evidence");
+  check(/violating the protocol/.test(arbiter), "  an Arbiter re-rounding a rule-settleable dispute is called a violation");
+  check(/Rounds: 2 of 3/.test(arbiter) && /Decided by:/.test(arbiter), "the verdict template carries the round count and the decided-by line");
+  check(/does not adjudicate from/.test(arbiter), "the guide says the Arbiter does not adjudicate from handoffs");
+  check(/handoffs are not among what\s+the Arbiter reads/i.test(arbiter), "  and that handoffs are not among what it reads between rounds");
+  check(/c1\/R1-C1-handoff\.md/.test(arbiter) && /c2\/R1-C2-handoff\.md/.test(arbiter), "the tree shows both handoff files");
+  check(/only to that member/.test(arbiter), "the guide says a handoff goes only to the same seat's successor");
+  check(/is not the decision ledger/i.test(arbiter), "the guide carves the handoff out of the decision-ledger prohibition");
+  check(/names_provider/.test(arbiter) && /items_dropped/.test(arbiter) && /recurring_unchecked/.test(arbiter), "the guide names every handoff violation the runner can report");
+  check(/Do not open the handoff to see what matched/.test(arbiter), "  and tells the Arbiter not to open a violating handoff");
+  check(/never un-submits a seat/.test(arbiter), "a missing handoff never un-submits a seat");
+  check(/seal: "late"/.test(arbiter), "the guide explains a late seal");
+  check(/fifty-five minutes a round/.test(arbiter), "the guide names the driver's scaled judgement timeout");
+  check(!/three-round cap/.test(arbiter), "no sentence still calls it the three-round cap");
+}
+
 // ---------------------------------------------------------------- orchestration: role prompt
 
 section("orchestration — each role is told where its work is");
@@ -2251,6 +2824,136 @@ section("every launch rides the bridge: config boundaries, payload threading, an
       eq(childReason(result), "loop_config_fast_invalid", `loop rejects ${JSON.stringify(value)} after fallback merge`);
       eq(result.status, 1, `loop ${JSON.stringify(value)} exits before stage spawn`);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------- loop: the judgement deadline scales with the round cap
+
+// The deadline is hard and the liveness probe never extends it, so a flat 60m under a cap of ten
+// would kill a legitimate judgement in its fourth round. The default keeps the budget the flat
+// figure always embedded — twenty minutes a round — and an explicit --judgement-timeout is never
+// touched. Scaling lives in main(), never in runChain (which test-reopen drives with its own 1m)
+// and never at module level (which this suite imports with no seat file in reach).
+section("loop — the judgement deadline scales with the round cap, and an explicit one is never overridden");
+{
+  const s = src("arbiter-loop/loop-run.mjs");
+  const perRound = /const JUDGEMENT_MINUTES_PER_ROUND = (\d+);/.exec(s);
+  // 45m member ceiling + ~10m of Arbiter work between rounds: the guide's own arithmetic. A
+  // reviewer showed twenty (the old flat 60m spread over cap 3) killed a live ten-round judgement
+  // started from the plugin, which passes no --judgement-timeout.
+  check(perRound && Number(perRound[1]) === 55, "the per-round budget is fifty-five minutes — the member ceiling plus the Arbiter's turn", perRound && perRound[1]);
+  check(/const DEFAULT_JUDGEMENT_TIMEOUT = "60m";/.test(s), "the parse-time default is still the literal 60m, so a chain with no seat file is unchanged");
+  const defaultJudgementTimeout = new Function("JUDGEMENT_MINUTES_PER_ROUND", `${lift(s, "defaultJudgementTimeout")}; return defaultJudgementTimeout;`)(55);
+  eq(defaultJudgementTimeout(3), "165m", "cap 3 gets 165m — a full three-round judgement fits, which the flat 60m never did");
+  eq(defaultJudgementTimeout(5), "275m", "cap 5 gets 275m");
+  eq(defaultJudgementTimeout(10), "550m", "cap 10 gets 550m — the guide's stated figure");
+  eq(defaultJudgementTimeout(TRANSPORT.DEFAULT_MAX_ROUNDS), "165m", "the transport's default cap yields the cap-3 figure, not the parse-time literal");
+
+  const parseArgs = new Function(
+    "DEFAULT_MAX_JUDGEMENTS", "DEFAULT_JUDGEMENT_TIMEOUT", "DEFAULT_RUN_TIMEOUT", "fail",
+    `${lift(s, "parseArgs")}; return parseArgs;`,
+  )(3, "60m", "90m", (reason) => { throw new Error(reason); });
+  const plain = parseArgs(["--problem", "p.md", "--repo", "r"]);
+  eq(plain.judgementTimeout, "60m", "without the flag the parsed default is 60m");
+  check(!plain.judgementTimeoutExplicit, "  and it is not marked explicit");
+  const explicit = parseArgs(["--problem", "p.md", "--repo", "r", "--judgement-timeout", "5m"]);
+  eq(explicit.judgementTimeout, "5m", "the flag sets the deadline");
+  eq(explicit.judgementTimeoutExplicit, true, "  and marks it explicit");
+
+  const resolveSource = [
+    "const JUDGEMENT_MINUTES_PER_ROUND = 20;",
+    lift(s, "defaultJudgementTimeout"),
+    lift(s, "seatsRoundCap"),
+    lift(s, "resolveJudgementTimeout"),
+    "return resolveJudgementTimeout;",
+  ].join("\n");
+  const resolveJudgementTimeout = new Function(
+    "existsSync", "readFileSync", "path", "homedir", "assertMaxRounds", "DEFAULT_MAX_ROUNDS",
+    resolveSource,
+  )(existsSync, readFileSync, path, os.homedir, TRANSPORT.assertMaxRounds, TRANSPORT.DEFAULT_MAX_ROUNDS);
+  const dir = path.join(os.tmpdir(), `runner-test-deadline-${process.pid}`);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const seatsFile = path.join(dir, "seats.json");
+  const previousSeats = process.env.COMMITTEE_SEATS;
+  const same = (got, want, label) => check(JSON.stringify(got) === JSON.stringify(want), label, JSON.stringify(got));
+  try {
+    process.env.COMMITTEE_SEATS = seatsFile;
+    same(resolveJudgementTimeout({ judgementTimeout: "60m" }), { ok: true, timeout: "60m", cap: 3, source: "default" }, "no seat file: the default cap and 60m");
+    writeFileSync(seatsFile, JSON.stringify({ c1: { provider: "codex" }, c2: { provider: "claude" } }));
+    same(resolveJudgementTimeout({ judgementTimeout: "60m" }), { ok: true, timeout: "60m", cap: 3, source: "seats" }, "a seat file without the key: cap 3, 60m");
+    writeFileSync(seatsFile, JSON.stringify({ maxRounds: 10, c1: { provider: "codex" }, c2: { provider: "claude" } }));
+    same(resolveJudgementTimeout({ judgementTimeout: "60m" }), { ok: true, timeout: "200m", cap: 10, source: "seats" }, "a cap of 10 scales the default to 200m");
+    same(
+      resolveJudgementTimeout({ judgementTimeout: "5m", judgementTimeoutExplicit: true }),
+      { ok: true, timeout: "5m", cap: null, source: "argument" },
+      "an explicit --judgement-timeout 5m is never overridden, whatever the cap",
+    );
+    writeFileSync(seatsFile, JSON.stringify({ maxRounds: "4", c1: { provider: "codex" }, c2: { provider: "claude" } }));
+    eq(resolveJudgementTimeout({ judgementTimeout: "60m" }).reason, "seats_config_invalid", "a string cap is refused by name");
+    writeFileSync(seatsFile, "{ not json");
+    eq(resolveJudgementTimeout({ judgementTimeout: "60m" }).reason, "seats_config_unreadable", "an unreadable seat file is refused by name");
+  } finally {
+    if (previousSeats === undefined) delete process.env.COMMITTEE_SEATS;
+    else process.env.COMMITTEE_SEATS = previousSeats;
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Where it lives: after the config gates, before detaching, and nowhere near runChain.
+  const mainBody = lift(s, "main");
+  check(
+    /if \(fastError\) fail\(fastError\.reason, fastError\.message\);\s*const deadline = resolveJudgementTimeout\(o\);\s*if \(!deadline\.ok\) fail\(deadline\.reason, deadline\.message\);\s*o\.judgementTimeout = deadline\.timeout;\s*if \(o\.detach\) return relaunchDetached\(argv\);/.test(mainBody),
+    "main resolves the deadline after the config gates and before detaching — validate first, detach second",
+  );
+  check(!lift(s, "runChain").includes("resolveJudgementTimeout"), "runChain never rescales: the reopen suite drives it with its own explicit deadline");
+  const moduleLevel = s.slice(0, s.indexOf("function loopConfig()"));
+  check(!/seatsRoundCap\(|resolveJudgementTimeout\(/.test(moduleLevel), "nothing reads the seat file at module level");
+
+  // Through the real entry point: an invalid cap fails the driver at entry, before anything
+  // detaches or launches. The throwaway home has no bridge file, so a chain that somehow got
+  // past the gate would end in a named bridge failure with no daemon contact.
+  const root = path.join(os.tmpdir(), `runner-test-deadline-cli-${process.pid}-${Date.now()}`);
+  const home = path.join(root, "home");
+  try {
+    mkdirSync(path.join(home, "lib"), { recursive: true });
+    copyFileSync(path.join(TEST_ROOTS.committeeHome, "lib", "paseo-transport.mjs"), path.join(home, "lib", "paseo-transport.mjs"));
+    writeFileSync(
+      path.join(home, "loop.json"),
+      JSON.stringify({
+        arbiter: { provider: "claude", model: "claude-opus-5", mode: "bypassPermissions" },
+        orchestrator: { provider: "claude", model: "claude-opus-5", mode: "bypassPermissions" },
+      }),
+    );
+    const badSeats = path.join(root, "seats.json");
+    writeFileSync(badSeats, JSON.stringify({ maxRounds: 11, c1: { provider: "codex" }, c2: { provider: "claude" } }));
+    const repo = path.join(root, "repo");
+    mkdirSync(repo, { recursive: true });
+    const problem = path.join(root, "problem.md");
+    writeFileSync(problem, "# Problem\n\nThe scheduler is one function.\n");
+    const binDir = path.join(root, "bin");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(path.join(binDir, "paseo.cmd"), "@echo []\r\n");
+    writeFileSync(path.join(binDir, "paseo"), "#!/bin/sh\necho []\n", { mode: 0o755 });
+    const res = spawnSync(process.execPath, [TEST_ROOTS.driver, "--problem", problem, "--repo", repo], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HOME: root,
+        USERPROFILE: root,
+        COMMITTEE_HOME: home,
+        COMMITTEE_SEATS: badSeats,
+        COMMITTEE_DOCS: path.join(root, "docs"),
+        PASEO_CLI: path.join(binDir, process.platform === "win32" ? "paseo.cmd" : "paseo"),
+        COMMITTEE_STAGGER_MS: "0",
+      },
+    });
+    let parsed = null;
+    try { parsed = JSON.parse((/\{[\s\S]*\}\s*$/.exec(res.stdout || "") || [""])[0]); } catch { /* reported below */ }
+    eq(parsed && parsed.reason, "seats_config_invalid", "the driver refuses an invalid round cap at entry", parsed ? "" : `${res.stdout}${res.stderr}`.slice(0, 300));
+    eq(res.status, 1, "  and exits non-zero");
+    check(!existsSync(path.join(root, "docs")), "  before creating any judgement directory");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

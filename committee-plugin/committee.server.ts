@@ -204,6 +204,21 @@ const SLOTS = [
 const field = (prefix: string, name: string) =>
   prefix ? prefix + name[0].toUpperCase() + name.slice(1) : name;
 
+// The committee's round cap, a top-level key in seats.json beside the seats. The range mirrors the
+// machinery's shared `assertMaxRounds`; this file cannot import that library (Paseo loads the
+// plugin from its own directory), so the numbers are repeated here and pinned by the plugin suite.
+const MIN_ROUNDS = 3;
+const MAX_ROUNDS = 10;
+const DEFAULT_MAX_ROUNDS = 3;
+
+function maxRoundsError(value: unknown): string | null {
+  if (value === undefined) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < MIN_ROUNDS || value > MAX_ROUNDS) {
+    return `seats.json key maxRounds must be an integer from ${MIN_ROUNDS} to ${MAX_ROUNDS}; got ${JSON.stringify(value)}`;
+  }
+  return null;
+}
+
 function readJson(name: ConfigName): Record<string, any> {
   const p = configPath(name);
   if (!existsSync(p)) return {};
@@ -253,7 +268,37 @@ export function readSettingsImpl() {
       fast: fastValue === true,
     };
   });
-  return { home: committeeHome(), slots, error: errors.length ? errors.join(" | ") : null };
+  // Named, like a non-boolean fast: an invalid cap reads as the default here but refuses the next
+  // spawn by name, and the card should say so before that happens.
+  const seatsDoc = load("seats");
+  const capError = maxRoundsError(seatsDoc.maxRounds);
+  if (capError) errors.push(capError);
+  const maxRounds = capError || seatsDoc.maxRounds === undefined ? DEFAULT_MAX_ROUNDS : (seatsDoc.maxRounds as number);
+  return { home: committeeHome(), slots, maxRounds, error: errors.length ? errors.join(" | ") : null };
+}
+
+/**
+ * Writes the round cap back, leaving every seat untouched.
+ *
+ * The same read-modify-write as a slot save: the cap and the seats share one document, and the
+ * seat-card save above preserves the cap for the same reason this preserves the seats.
+ */
+export function writeMaxRoundsImpl(input: { maxRounds: number }) {
+  const error = maxRoundsError(input.maxRounds);
+  if (error) return { ok: false, error };
+  const p = configPath("seats");
+  let doc: Record<string, any> = {};
+  if (existsSync(p)) {
+    try {
+      doc = JSON.parse(readFileSync(p, "utf8"));
+    } catch (e: any) {
+      return { ok: false, error: `refusing to overwrite seats.json, which is not valid JSON: ${e.message}` };
+    }
+  }
+  doc.maxRounds = input.maxRounds;
+  mkdirSync(path.dirname(p), { recursive: true });
+  writeFileSync(p, JSON.stringify(doc, null, 2) + "\n");
+  return { ok: true, error: null };
 }
 
 /**

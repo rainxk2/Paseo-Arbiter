@@ -19,6 +19,7 @@ import {
   readSettingsImpl,
   startLoopImpl,
   writeConfigImpl,
+  writeMaxRoundsImpl,
   writeSettingsImpl,
 } from "./committee.server";
 import { MainSurface } from "./main.client";
@@ -34,6 +35,7 @@ import {
   readSettings,
   startLoop,
   writeConfig,
+  writeMaxRounds,
   writeSettings,
 } from "./rpc";
 
@@ -42,6 +44,7 @@ export default function contribute(plugin: PluginContext) {
   plugin.handle(writeConfig, ({ name, text }) => writeConfigImpl(name, text));
   plugin.handle(readSettings, () => readSettingsImpl());
   plugin.handle(writeSettings, (input) => writeSettingsImpl(input));
+  plugin.handle(writeMaxRounds, (input) => writeMaxRoundsImpl(input));
   // The provider catalogue comes from the daemon this plugin is installed on, so the handler needs
   // its `paseo` handle rather than a list compiled here.
   plugin.handle(readProviderOptions, (_input, { paseo }) => readProviderOptionsImpl(paseo));

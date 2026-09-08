@@ -114,11 +114,35 @@ const SlotSchema = z.object({
   fast: z.boolean(),
 });
 
-/** Every configurable agent, grouped by what it does rather than by which file holds it. */
+/**
+ * The committee's round cap: a top-level `maxRounds` in seats.json beside the seats, an integer from
+ * 3 to 10, absent meaning 3. The seat runner refuses a round above it by name and freezes it per
+ * judgement at the first round; the loop driver's default judgement deadline is twenty minutes per
+ * round of it. The range is the transport's `assertMaxRounds` range, repeated here because a plugin
+ * cannot import the machinery's library.
+ */
+export const MIN_ROUNDS = 3;
+export const MAX_ROUNDS = 10;
+export const DEFAULT_MAX_ROUNDS = 3;
+
+/** Every configurable agent, grouped by what it does rather than by which file holds it, plus the cap. */
 export const readSettings = defineRpc({
   name: "committee.settings.read",
   input: z.object({}),
-  output: z.object({ home: z.string(), slots: z.array(SlotSchema), error: z.string().nullable() }),
+  output: z.object({
+    home: z.string(),
+    slots: z.array(SlotSchema),
+    maxRounds: z.number().int(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const writeMaxRounds = defineRpc({
+  // Paseo validates RPC names against /^[a-z][a-z0-9._-]*$/ at load: a capital letter here made
+  // the whole plugin fail to load and took the Committee sidebar down until it was renamed.
+  name: "committee.settings.write-max-rounds",
+  input: z.object({ maxRounds: z.number().int().min(MIN_ROUNDS).max(MAX_ROUNDS) }),
+  output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
 });
 
 export const writeSettings = defineRpc({

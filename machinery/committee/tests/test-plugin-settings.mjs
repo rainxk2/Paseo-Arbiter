@@ -172,6 +172,16 @@ try {
       eq(bound(rpcSource, name), bound(serverSource, name), `rpc.ts and the server agree on ${name}`);
     }
     eq(bound(rpcSource, "MAX_ROUNDS"), 10, "  and the shared ceiling is ten rounds");
+
+    // Paseo validates every RPC name at plugin load against /^[a-z][a-z0-9._-]*$/ and a single bad
+    // name fails the WHOLE plugin — "committee.settings.writeMaxRounds" took the Committee sidebar
+    // down until it was renamed. Typecheck cannot see this; only the daemon did. Pin it here.
+    const RPC_NAME = /^[a-z][a-z0-9._-]*$/;
+    const names = [...rpcSource.matchAll(/name:\s*"([^"]+)"/g)].map((m) => m[1]);
+    check(names.length >= 13, "rpc.ts declares the plugin's RPC names", `${names.length} found`);
+    for (const name of names) {
+      check(RPC_NAME.test(name), `RPC name is one Paseo will load: ${name}`);
+    }
   }
   eq(readJson("seats").maxRounds, 10, "  and lands beside the seats");
   eq(readJson("seats").c1 && readJson("seats").c1.provider, "claude", "  which are still there");

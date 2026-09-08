@@ -138,7 +138,9 @@ export const readSettings = defineRpc({
 });
 
 export const writeMaxRounds = defineRpc({
-  name: "committee.settings.writeMaxRounds",
+  // Paseo validates RPC names against /^[a-z][a-z0-9._-]*$/ at load: a capital letter here made
+  // the whole plugin fail to load and took the Committee sidebar down until it was renamed.
+  name: "committee.settings.write-max-rounds",
   input: z.object({ maxRounds: z.number().int().min(MIN_ROUNDS).max(MAX_ROUNDS) }),
   output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
 });

@@ -15,7 +15,10 @@ resolved by a fresh implementer in its own worktree, re-merged clean. The four a
 **unattended under the loop driver** — problem file to merged commit with nobody in the middle.
 
 Still not exercised, in a live run: escalation, the implementer blocker file, and two reviews
-disagreeing. Treat claims about those as design. Escalation being rare is the system working rather
+disagreeing on what to build (a review-2 overturning a review-1 pass on a defect has happened, and
+went to rework). Treat claims about those as design. Two changes of 2026-09-03 are also unproven
+live at the time of writing: the orchestrator no longer surveys the repository itself, and every
+attempt now gets both reviews before a merge. Escalation being rare is the system working rather
 than a gap — the committee has settled every question put to it — but it does mean the path below
 is verified deterministically and not in production.
 
@@ -27,7 +30,7 @@ is about keeping that writing bounded, reviewed, and reversible.
 
 | Role             | Lifetime      | Writes                        | Reads                         |
 | ---------------- | ------------- | ----------------------------- | ----------------------------- |
-| **Orchestrator** | the whole run | plan, decisions, outcome      | everything                    |
+| **Orchestrator** | the whole run | plan, decisions, outcome      | verdict, findings, briefs, results, reviews; the repository only to cross-verify a review or diagnose a merge conflict |
 | **Finder**       | one query     | one findings file             | the repository, read-only     |
 | **Implementer**  | one task      | code in its worktree, result  | repo, findings, task brief    |
 | **Reviewer**     | one review    | one review file               | the diff, the brief, findings |
@@ -49,7 +52,7 @@ committee learned: a role that carries a conversation defends what it already di
                    ┌───────────────┐
         ┌─────────▶│  Orchestrator │◀────────────┐
         │          └───────┬───────┘             │
-        │                  │ 1. what exists?     │ 5. review result
+        │                  │ 1. what exists?     │ 5. both reviews 
         │                  ▼                     │
         │            ┌──────────┐                │
         │       ┌───▶│  Finder  │────────┐       │
@@ -85,10 +88,24 @@ Three edges matter more than they look:
   is reviewed like any other change. A task is finished when a review passes, not when an
   implementer reports it is done.
 
+**The orchestrator never surveys the repository.** "What exists", "where does X live", "does the
+verdict's premise hold in the code" — each of those is a finder query, and the orchestrator reads
+the findings file, not the files. It opens repository files for two purposes only: to cross-verify
+a review claim mechanically (run the test the review names, read the diff it names), and to read
+the conflicting hunks of a merge it has just aborted. The reason is
+cost and context: the orchestrator runs on the most expensive model with the longest life, and the
+run-002 orchestrator that read forty files itself before dispatching anything spent its own context
+on work a finder does for a fraction of the price.
+
 ## Writing a task brief
 
 The brief is the orchestrator's real output. A role is fresh, reads nothing of the conversation
 that produced it, and knows only what the brief says.
+
+**Start with a one-line heading that names the work.** `# Patching UI`, `# Port The Docx Walk` —
+a few words in Title Case, no task id. The runner lifts that heading into the task's sidebar
+workspace title, `Orchestration - 001 - T001 (Patching UI)`, so a person can tell tasks apart at a
+glance. A brief without one still runs; its workspace is just titled by number.
 
 **Carry context, not procedure.** Say what is wrong, what should be true afterward, what you
 already ruled out. State the goal and the constraints and let the role plan; prescriptive
@@ -124,14 +141,29 @@ acting on it.** Verification is mechanical first, independent second.
 
 1. **Mechanical.** Every review claim must be checkable. A claim that a test fails is checked by
    running the test. A claim that a file changed is checked by reading the diff. The orchestrator
-   runs those checks itself. A claim it cannot check mechanically is not yet a finding.
-2. **Independent.** For anything the mechanical check cannot settle — design judgement, "this is
-   the wrong abstraction", "this will not scale" — the orchestrator spawns a second reviewer from a
-   different provider, blind to the first review's text, given the same diff and brief. Two
-   independent reviews that agree is evidence; one review is an opinion.
+   runs those checks itself. A claim it cannot check mechanically is not yet a finding. A claim
+   about what a page shows is checked in the browser: the orchestrator and every role have the
+   Playwright MCP tools (`mcp__playwright__browser_*`, headless Edge), so "nobody had a browser"
+   is no longer a reason to leave the UI untested.
+2. **Independent — every attempt, no exceptions.** Once review-1 is sealed, the orchestrator
+   spawns the `--independent` cross-review: a second reviewer from a different provider (the runner
+   enforces the swap), blind to the first review's text, given the same diff and brief. Two
+   independent reviews that agree is evidence; one review is an opinion. The orchestrator does not
+   decide that a second review is unnecessary — a run whose every review claim was "mechanically
+   checkable" merged on one review that way, and this rule exists so that the judgement is never
+   the orchestrator's alone. The driver checks the files afterwards and logs any task that shipped
+   without a sealed review-2.
 
-If the two reviews disagree on a point that matters, that point is a committee question, not an
-orchestration question. Escalate it rather than picking a side.
+That includes an attempt review-1 rejected: spawn review-2 anyway, then cross-verify both before
+writing the rework brief.
+
+**A task merges only when both reviews of its latest attempt accept and the mechanical checks
+pass.** A rejection blocks the merge even when the orchestrator cannot reproduce it: the
+orchestrator never overrides a review on its own judgement. Put what was tried into the rework
+brief — the implementer either fixes the point or shows it does not exist — and let the next
+attempt's two reviews settle it. If the two reviews disagree on a point that changes what to build,
+that point is a committee question, not an orchestration question: escalate it rather than picking
+a side.
 
 ## When a review finds a defect: rework, then review again
 
@@ -139,17 +171,19 @@ A review that rejects is not the end of the task. It is one turn of a loop that 
 is clean or a brake fires:
 
 ```
-implementer ──▶ reviewer ──▶ orchestrator (cross-verify)
-     ▲                                │
-     │         defect confirmed       │  no defect
-     └────────── rework brief ────────┤
-                                      ▼
-                                    merge
+implementer ──▶ reviewer ──▶ independent reviewer ──▶ orchestrator (cross-verify)
+     ▲                                                       │
+     │              defect confirmed                         │  both accept
+     └────────────── rework brief ───────────────────────────┤
+                                                             ▼
+                                                           merge
 ```
 
 1. **Cross-verify the defect before acting on it.** A rejection is a claim like any other. Run what
-   the review says it ran. A defect that does not reproduce is not a defect, and sending an
-   implementer after it wastes a turn and teaches it to distrust the brief.
+   the review says it ran, so the rework brief can say what reproduces and what does not. A defect
+   that does not reproduce still stands as a rejection — the orchestrator does not overrule a
+   review alone — but the brief says so plainly, and asks the implementer to fix it or show it is
+   absent, so the next attempt's reviews can close it.
 2. **Write the rework brief from the diagnosis, not from the complaint.** The reviewer has already
    located the code, shown the failure, and usually named the fix. That material *is* the brief.
    Restate what must be true afterwards and what must not regress; do not re-derive the problem.
@@ -158,8 +192,9 @@ implementer ──▶ reviewer ──▶ orchestrator (cross-verify)
    `--repo <the path recorded in tasks/<task>/.worktree>` and **omit `--worktree`** — that flag
    creates a *new* worktree, which would branch from the repository's starting point and silently
    discard the work under review.
-4. **Review the rework.** A fix is a code change and earns the same review and cross-verification as
-   the change it fixes. Nothing merges on the strength of "the implementer says it is fixed."
+4. **Review the rework.** A fix is a code change and earns the same two reviews and cross-verification
+   as the change it fixes, at the new attempt number. Nothing merges on the strength of "the
+   implementer says it is fixed."
 
 **The brake: three attempts at one defect, never a fourth.** The original implementation and two
 reworks are three tries at the same thing; if the reviewer still finds it, stop sending implementers.
@@ -242,7 +277,10 @@ not write the committee's document.
 repository's `.git` with one branch checked out; two implementers working at once need two
 directories whose files cannot collide, so worktree granularity and branch granularity are the same
 decision. The first implementer launch names both the worktree and branch `rNNN-tNNN`, where `NNN`
-is the zero-padded run number and the task is `tNNN`. Per task, not per run.
+is the zero-padded run number and the task is `tNNN`. Per task, not per run. In Paseo that worktree
+is a workspace of its own, titled `Orchestration - NNN - TNNN (<brief heading>)` and filed under
+the repository's project beside the run's workspace (`Orchestration - NNN`) — the title, not the
+branch name, is what the sidebar shows.
 
 The orchestrator decides that division before dispatching anything: which tasks are independent
 enough to run in parallel, and which must be sequential because they touch the same files. Getting
@@ -255,42 +293,46 @@ without a human in the middle.
 
 ### Cleanup after a successful merge
 
-After a task's merge succeeds, and after its sealed result, passed review, merge commit, and
+After a task's merge succeeds, and after its sealed result, both passed reviews, merge commit, and
 `.workspace.json` record exist, run the cleanup mode immediately:
 
 ```text
 node RUNNER --dir RUNDIR --run N --cleanup-task --task tNNN --repo <repo>
 ```
 
-This mode spawns no agent. It archives the recorded workspace, runs `git worktree prune` in
-`<repo>`, and deletes the recorded branch with `git branch -d`. The runner records the `archive`,
-`prune`, and `branch` phases in `.workspace.json`, so a process death between phases can be
-resumed safely.
+This mode spawns no agent and, by default, **deletes nothing**. The task's worktree, branch, and
+workspace stay after the merge, so the sidebar keeps one row per finished task; the operator
+archives them by hand when they are no longer wanted. What cleanup does is verify that the recorded
+branch is merged into the repository's `HEAD` and write that into `.workspace.json` as the
+`cleanup` record the outcome's `Leftovers` block reads.
 
 The cleanup result is one of:
 
-- `cleaned`: cleanup completed and the runner recorded a state change during this invocation.
-- `already-clean`: all three phases were already complete; there was nothing left to change.
-- `refused`: cleanup stopped for a safety or recording failure, with a named `reason` and the
-  completed phase records preserved.
+- `kept`: the branch is merged and the keep record was written during this invocation. It carries
+  `worktreeMissing: true` when the recorded worktree directory is no longer on disk; note that in
+  `Leftovers` with reason `worktreeMissing`.
+- `already-kept`: the keep record already existed; nothing changed.
+- `already-clean`: an earlier `--archive` already deleted the worktree and branch; nothing to keep.
+- `refused`: cleanup stopped, with a named `reason`. `branch_not_merged` means cleanup was invoked
+  too early — the branch is not yet merged into `HEAD`; merge first, then rerun. Other reasons are
+  `workspace_record_missing`, `workspace_record_unreadable`, `workspace_record_incomplete`,
+  `branch_merge_check_failed`, and `cleanup_record_failed`.
 
-For every `refused` result, leave any unresolved resource in place and record the result, phase
-statuses, and reason in `Leftovers`.
-`agent_alive` is a `refused` result when a recorded agent is still alive or its liveness cannot be
-read. Leave the workspace and branch in place, never stop an agent to clean it, and make recovery
-an explicit human action before rerunning cleanup. `branch_not_merged` means cleanup was invoked too
-early: the safe `git branch -d` was called before the branch was fully merged; leave the branch in
-place and do not replace it with a force delete. Other runner refusal reasons are
-`workspace_record_missing`,
-`workspace_record_unreadable`, `workspace_archive_failed`, `worktree_prune_failed`,
-`branch_delete_failed`, and `cleanup_record_failed`. Re-running the same command is idempotent and
-resumes any incomplete phase. A successful response can still carry `lingeringCwd: true` when the
-recorded worktree path exists; preserve that fact in `Leftovers`.
+`--cleanup-task --archive` is the explicit reclaim: it archives the recorded workspace, runs
+`git worktree prune` in `<repo>`, and deletes the branch with the safe `git branch -d`, recording
+the `archive`, `prune`, and `branch` phases so a process death between phases can be resumed. Its
+results are `cleaned`, `already-clean`, or `refused` with `agent_alive` (a recorded agent is still
+alive — never stop an agent to clean it), `branch_not_merged`, `workspace_archive_failed`,
+`worktree_prune_failed`, `branch_delete_failed`, or `cleanup_record_failed`, and a successful
+response can carry `lingeringCwd: true` when the worktree path still exists. Nothing in the
+protocol calls `--archive`; it is there for a person who wants the disk back.
 
-Before writing `outcome.md`, perform a run-level sweep: reattempt cleanup for every merged task
-whose recorded result is not `cleaned` or `already-clean`. Tasks in runs ending `escalated`,
-`failed-procedural`, or `stopped` that were not merged deliberately keep their worktrees and
-unmerged branches as evidence; name those tasks in the outcome instead of sweeping them away.
+For every `refused` result, leave the resources in place and record the result, phase statuses,
+and reason in `Leftovers`. Before writing `outcome.md`, perform a run-level sweep: rerun cleanup for
+every merged task whose recorded result is not `kept` or `already-kept` (or, if `--archive` was
+used, `cleaned` or `already-clean`). Tasks in runs ending `escalated`, `failed-procedural`, or
+`stopped` that were not merged deliberately keep their worktrees and unmerged branches as evidence;
+name those tasks in the outcome instead of sweeping them away.
 
 ### The orchestrator never edits a file
 
@@ -306,7 +348,7 @@ So when a merge fails:
 3. **Send it back to the implementer** as a new task whose brief *is* the diagnosis: the conflicting
    files and hunks, what the other side changed and why, and what a correct resolution must
    preserve. A fresh implementer resolves it in its worktree.
-4. **Re-review and re-merge.** A conflict resolution is a code change and gets the same review and
+4. **Re-review and re-merge.** A conflict resolution is a code change and gets the same two reviews and
    cross-verification as any other.
 
 The orchestrator diagnosing and the implementer resolving is not ceremony. An orchestrator that
@@ -331,7 +373,7 @@ system checks.
       .workspace.json       runner-owned workspace, branch, agent, and cleanup record
       blocker.md            optional: implementer stopped and why
       review-1.md           reviewer
-      review-2.md           independent cross-review, only when needed
+      review-2.md           independent cross-review, every attempt (review-2-aN.md for reworks)
   decisions.md              downstream choices the orchestrator made
   escalation-001.md         optional: the question sent back to committee
   outcome.md                exactly one terminal file
@@ -375,9 +417,11 @@ only when work genuinely needs a new committee decision.
 ## Leftovers
 
 Every `outcome.md` must contain this block, even when it is empty. The block is one fenced JSON
-object with a `tasks` array. Add exactly one entry for every task that is not fully cleaned or is
-deliberately retained, carrying the task id, branch, recorded worktree path, workspace identity,
-all three cleanup phase outcomes, and a named reason:
+object with a `tasks` array. Add exactly one entry for every task whose cleanup did not end
+`kept` or `already-kept` (or, under `--archive`, `cleaned` or `already-clean`), and for every task
+deliberately retained unmerged, carrying the task id, branch, recorded worktree path, workspace
+identity, all three cleanup phase outcomes, and a named reason. A merged task whose worktree was
+kept is the normal case, not a leftover:
 
 ```json
 {
@@ -387,11 +431,7 @@ all three cleanup phase outcomes, and a named reason:
       "branch": "r001-t001",
       "worktree": "<recorded cwd>",
       "workspaceId": "<recorded workspace id>",
-      "phases": {
-        "archive": "archived",
-        "prune": "pruned",
-        "branch": "branch_not_merged"
-      },
+      "phases": { "archive": null, "prune": null, "branch": null },
       "reason": "branch_not_merged"
     }
   ]
@@ -405,14 +445,17 @@ For an empty run, the block is:
 ```
 
 Copy each phase's `status` from the cleanup response and
-use JSON `null` when that phase has no record. Keep the required identity/path keys with JSON
+use JSON `null` when that phase has no record — which is every phase of a keep-mode refusal, as
+above; only `--archive` produces `archived`, `pruned`, `deleted`, or a phase failure. Keep the required identity/path keys with JSON
 `null` when a missing or unreadable record cannot supply them, and use
-`workspace_record_missing` or `workspace_record_unreadable` as the reason. Use the runner's named
+`workspace_record_missing`, `workspace_record_unreadable`, or `workspace_record_incomplete` as the
+reason. Use the runner's named
 refusal reason, such as
 `agent_alive` or `branch_not_merged`; for a deliberately retained unmerged task, use the terminal
-status (`escalated`, `failed-procedural`, or `stopped`) as its reason. A `lingeringCwd: true` result
-is also a `Leftovers` entry with reason `lingeringCwd`. The fixed first-line `status:` contract is
-unchanged: this block makes a `shipped` run's remaining cleanup state explicit and machine-readable.
+status (`escalated`, `failed-procedural`, or `stopped`) as its reason. Under `--archive`, a
+`lingeringCwd: true` result is also a `Leftovers` entry with reason `lingeringCwd`. The fixed
+first-line `status:` contract is unchanged: this block makes a `shipped` run's remaining cleanup
+state explicit and machine-readable.
 
 ## Running roles
 
@@ -426,13 +469,16 @@ node RUNNER --dir RUNDIR --run 1 --role implementer --task t001 --brief tasks/t0
 node RUNNER --dir RUNDIR --run 1 --role reviewer    --task t001 --brief tasks/t001/brief.md
 node RUNNER --dir RUNDIR --run 1 --role reviewer    --task t001 --brief tasks/t001/brief.md --independent
 
-# after a successful merge: clean the recorded workspace, worktree metadata, and branch
+# after a successful merge: record it; the worktree, branch, and workspace stay in the sidebar
 node RUNNER --dir RUNDIR --run 1 --cleanup-task --task t001 --repo <repo>
+# (a person reclaiming the disk adds --archive; the protocol never does)
 
 # rework after a confirmed defect: the recorded worktree as --repo, no --worktree, next attempt
 node RUNNER --dir RUNDIR --run 1 --role implementer --task t001 --brief tasks/t001/rework-1.md \
             --repo "$(cat RUNDIR/tasks/t001/.worktree)" --attempt 2
 node RUNNER --dir RUNDIR --run 1 --role reviewer    --task t001 --brief tasks/t001/rework-1.md --attempt 2
+# both reviews again, at the new attempt number
+node RUNNER --dir RUNDIR --run 1 --role reviewer    --task t001 --brief tasks/t001/rework-1.md --attempt 2 --independent
 ```
 
 On the first implementer launch, the runner passes `--worktree-slug rNNN-tNNN`,
@@ -465,6 +511,9 @@ Unlike the committee, orchestration is **not blinded**. There is no decorrelatio
 protect here; knowing that the implementer is a particular model is useful for the orchestrator's
 judgement. The one exception is `--independent`: a cross-review must come from a different provider
 than the review it is checking, and the runner enforces that rather than the orchestrator choosing.
+"Different" means a different family: a Paseo provider that `extends` another (`codex-sub`, Codex
+behind a subscription login, extends `codex`) is the same provider for this rule, because the same
+model on a different bill is not a second opinion.
 
 Each role in `~/.committee/roles.json` may set `fast` to a boolean; absent means off. The reviewer
 also has `independentFast`, which is read separately for the provider-swapped cross-review and never
@@ -475,7 +524,7 @@ Every role — fast or not — launches through the payload-file bridge: the rol
 payload file and never crosses a shell or a command line, and `fast` rides the payload as a feature
 flag on the create request rather than choosing a launch path. The old launch refusals
 `argument_contains_newline`, `argument_contains_percent`, and `command_line_too_long` no longer
-occur for launches; they still guard the CLI vectors that remain (inspect, workspace ls/archive). A
+occur for launches; they still guard the CLI vectors that remain (inspect, workspace ls/create/archive). A
 bridge failure is a named failure with no silent fallback to the CLI, so any role can refuse with
 `fast_bridge_*`, `fast_creation_rejected`, `fast_workspace_*`, `fast_payload_invalid`,
 `paseo_cli_missing`, or `paseo_runtime_*` — the `fast_` prefix on those reasons is a

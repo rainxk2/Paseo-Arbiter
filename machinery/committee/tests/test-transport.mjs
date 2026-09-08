@@ -435,6 +435,45 @@ section("assertFastMode ??absent and false pass, every other present type fails"
   }
 }
 
+// The round cap used to exist only as prose: the committee guide said "enforced by code" while
+// nothing in any runner compared `--round` to anything. The validator is the one place the range
+// lives, shared by the seat runner (which refuses a round above it) and the loop driver (which
+// scales its judgement deadline by it), so both read the same truth.
+section("assertMaxRounds — absent means 3, integers 3..10 pass, everything else fails by name");
+{
+  eq(T.MIN_ROUNDS, 3, "the floor is three rounds");
+  eq(T.MAX_ROUNDS, 10, "the ceiling is ten rounds");
+  eq(T.DEFAULT_MAX_ROUNDS, 3, "the default is the floor, so today's three-round behaviour is unchanged");
+  const absent = T.assertMaxRounds(undefined, "maxRounds");
+  check(absent.ok === true && absent.value === 3, "absent maxRounds is legal and reads as 3", JSON.stringify(absent));
+  for (const n of [3, 4, 7, 10]) {
+    const r = T.assertMaxRounds(n, "maxRounds");
+    check(r.ok === true && r.value === n, `shared maxRounds validator handles ${n}`, JSON.stringify(r));
+  }
+  for (const [value, reason] of [
+    [2, "max_rounds_out_of_range"],
+    [11, "max_rounds_out_of_range"],
+    [0, "max_rounds_out_of_range"],
+    [-1, "max_rounds_out_of_range"],
+    ["5", "max_rounds_invalid"],
+    [3.5, "max_rounds_invalid"],
+    [null, "max_rounds_invalid"],
+    [true, "max_rounds_invalid"],
+    [{}, "max_rounds_invalid"],
+    [[], "max_rounds_invalid"],
+    [NaN, "max_rounds_invalid"],
+  ]) {
+    const r = T.assertMaxRounds(value, "maxRounds");
+    eq(r.ok, false, `shared maxRounds validator handles ${JSON.stringify(value) ?? String(value)}`);
+    eq(r.reason, reason, `  and names it ${reason}`);
+    check(
+      typeof r.detail === "string" && /maxRounds must be an integer from 3 to 10/.test(r.detail),
+      "  with the range in the detail",
+      r.detail,
+    );
+  }
+}
+
 section("fast workspace parity ??explicit, caller-scoped, and new worktree branches");
 {
   let existingCalls = 0;

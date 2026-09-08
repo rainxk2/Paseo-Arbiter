@@ -1,2 +1,11 @@
 node_modules/
 *.log
+
+# Machine-generated code index (39 MB SQLite DB); rebuilt per machine with `codegraph init`.
+.codegraph/
+
+# Third-party skills vendored into the project's skill mirrors. The source and content hash are
+# recorded in skills-lock.json, which IS tracked; restore them per machine rather than syncing
+# 15 MB of duplicated upstream content through this repository.
+.claude/skills/
+.agents/skills/

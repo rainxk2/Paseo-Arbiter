@@ -494,6 +494,13 @@ fallback shape supplies `fast: false`; a present non-boolean is rejected after t
   `fast === true` additionally requires the exact provider/model capability and may return
   `fast_mode_unsupported`, `fast_mode_unsupported_provider`, `fast_mode_unsupported_model`, or
   `fast_mode_capability_unanswerable`; the capability probe never runs for a fast-off slot.
+- **A stage can be refused for memory before it launches** — `memory_low`, `memory_brake_held`,
+  `memory_floor_unreachable`, `memory_limit_invalid`. The shared brake reads free memory
+  immediately before every launch and refuses when what is left would not carry the new runtime
+  above the floor. It waits, bounded, before giving up, and the wait sits before the stage deadline
+  so it is never billed to the stage. A `memory_low` refusal means no agent was created and the
+  machine is full: it is **not** a reason to relaunch. An arbiter launched into 0.8 GB free is the
+  launch that took a machine down.
 - **`assertPromptSane` still runs on every stage prompt** before the bridge — it guards the
   prompts this driver builds against interpolation bugs. The command-line guard is gone from this
   driver entirely: its remaining CLI vectors (inspect, archive, the label-ANDed `ls -g` probes)

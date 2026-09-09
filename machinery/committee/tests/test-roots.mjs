@@ -44,6 +44,13 @@ const skills = requestedSkills || (HAS_REPO_SOURCES ? REPO_SKILLS : LIVE_SKILLS)
 // aggregate runner passes this resulting value explicitly to its children as well.
 if (!process.env.COMMITTEE_HOME) process.env.COMMITTEE_HOME = committeeHome;
 
+// The memory brake defaults to reading the host's real free memory, which would make every suite's
+// result depend on what else happens to be running on the machine — a flaky suite is worse than no
+// guard. Off by default here: the transport suite tests the brake with injected readings, and the
+// runner suites prove the refusal is plumbed through with COMMITTEE_MEMORY_BRAKE=refuse, so nothing
+// is left untested by turning it off.
+if (!process.env.COMMITTEE_MEMORY_BRAKE) process.env.COMMITTEE_MEMORY_BRAKE = "off";
+
 export const TEST_ROOTS = Object.freeze({
   tests: TESTS,
   committeeHome,

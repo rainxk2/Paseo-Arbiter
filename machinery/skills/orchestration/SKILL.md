@@ -371,6 +371,7 @@ system checks.
       result.md             implementer's report
       .worktree             runner-recorded checkout path
       .workspace.json       runner-owned workspace, branch, agent, and cleanup record
+      agent-<role>.log      a reaped agent's transcript, saved before its runtime was reclaimed
       blocker.md            optional: implementer stopped and why
       review-1.md           reviewer
       review-2.md           independent cross-review, every attempt (review-2-aN.md for reworks)
@@ -533,6 +534,65 @@ additionally refuse with `fast_mode_unsupported`, `fast_mode_unsupported_provide
 `fast_mode_unsupported_model`, or `fast_mode_capability_unanswerable`; the capability probe runs
 only for fast roles. The bridge returns the workspace identity in its result, so implementer
 worktree launches record `.workspace.json` without parsing any CLI preamble.
+
+A role can also refuse before the launch for **memory**: `memory_low`, `memory_brake_held`,
+`memory_floor_unreachable`, or `memory_limit_invalid`. **A `memory_low` refusal is not a reason to
+retry.** No agent was created; the machine is full, and dispatching a replacement beside the
+runtimes already resident is the death spiral that froze a machine — 83 of one run's 200 agents
+were retries. Wait for running roles to finish, or reduce how many you dispatch at once.
+`memory_brake_held` means the operator is holding launches; the other two are misconfiguration and
+want a person. A refused launch releases its reservation, so the same dispatch can be reissued later
+without `alreadyRunning`.
+
+### The runtime reaper
+
+A Paseo agent that finishes its turn goes idle and **its runtime process stays resident**. The
+runner reclaims them at two points, both on by default:
+
+- **A rework supersedes.** When `--attempt N` launches, the runner deletes every recorded agent of
+  attempts 1..N-1 of that task — the implementer and both reviewers — before the replacement is
+  created, so peak memory never holds the superseded attempt and its replacement at once.
+- **A merged task.** `--cleanup-task` reaps every attempt of a task once the cleanup result says the
+  branch merged (`kept`, `already-kept`, `cleaned`, `already-clean`).
+
+An agent is deleted only when it is finished **by this runner's own definition of finished**, which
+is the one `awaitCompletion` already uses and nothing weaker:
+
+1. its status is explicitly terminal — an unreadable status counts as alive; **and**
+2. either its own output file is sealed (non-empty, past the stub, `.done` beside it), or its task
+   directory and `findings/` have gone unwritten for ten minutes.
+
+The second condition is the same *shape* as the idle-plus-no-progress test `awaitCompletion`
+settles on, and uses the same ten-minute constant, but it is not the same reading: `awaitCompletion`
+watches the whole run directory where this watches only the task's corner of it. It is also close to
+dead in practice, because the runner writes into that directory just before every reap. Sealed
+output is what actually retires an agent; treat the quiet branch as a floor, not a promise.
+
+Note what this leaves resident on purpose. "Terminal" means a status in the replaceable set —
+`idle`, `closed`, `complete`, `completed`, `archived`. A role that **errored** is not in that set,
+reads as alive, and is never reaped, so the wreckage of a failed attempt survives the run that
+retried it. That is the conservative direction and it is the one chosen deliberately, but it means
+the reaper reclaims successful work, not failures: the memory brake, not the reaper, is what stands
+between a run of failing attempts and the machine.
+
+`idle` alone is never enough. An agent that starts a background command and ends its turn to wait
+for it reports idle for the whole of that command, so idle-means-dead would delete a working agent —
+and a retry issued because the previous attempt *timed out* is exactly the case where the
+predecessor may still be running. Anything uncertain is **skipped** with its record left intact, and
+a later pass picks it up; leaving a runtime resident costs memory, deleting a working agent costs
+work that cannot be recovered.
+
+Each transcript is written to `tasks/<task>/agent-<role>.log` before the delete, because
+`paseo delete` is a hard delete that takes the chat with it, and a failed export blocks its own
+delete. Both passes report a `reap` block of counters and named skips (`alive`,
+`liveness_unreadable`, `not_finished`) in the runner's JSON result, and neither can fail a dispatch
+or change a cleanup outcome.
+
+Configure it with an optional top-level `reap` object in `roles.json` —
+`{"onRetry": true, "onTaskComplete": true, "exportLogs": true}` — where absent means all three ON,
+`"reap": false` turns everything off, and a malformed value stays ON and names itself in the result
+rather than silently disabling the guard. `ARBITER_REAP=off` is the panic switch and needs no edit
+to the operator's config.
 
 ## Rules carried over from the committee
 

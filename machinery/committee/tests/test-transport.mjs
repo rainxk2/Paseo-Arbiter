@@ -17,6 +17,8 @@ import { chmodSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync }
 import path from "node:path";
 import os from "node:os";
 import { TEST_ROOTS, pathToFileURL } from "./test-roots.mjs";
+// The ledger is append-only, so its tests append too.
+import { appendFileSync } from "node:fs";
 
 const HERE = TEST_ROOTS.tests;
 const FIX = path.join(HERE, "fixtures-paseo");
@@ -1592,6 +1594,578 @@ section("makeProgressWatcher — idle is not finished, so progress is measured o
   check(T.PERMISSION_GRACE_MS >= 15 * 1000, "the permission grace default is at least fifteen seconds", `${T.PERMISSION_GRACE_MS}ms`);
   eq(T.newestMtimeUnder(path.join(dir, "does-not-exist")), 0, "a missing directory is zero, not a throw");
   rmSync(dir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- memory brake
+
+// Every reading is injected. The night this guard was written for is reproduced here as two
+// numbers — 0.8 GB free of 15.92 — rather than as pressure, so the check that matters runs on any
+// machine, at any memory level, in microseconds.
+section("assertMemoryHeadroom — the freeze reproduced as numbers");
+{
+  const GB = 1024 * 1024 * 1024;
+  const providers = { "codex-sub": { extends: "codex" } };
+  const limits = T.readMemoryLimits({ env: {}, file: path.join(os.tmpdir(), "no-such-limits.json") });
+  const gate = (provider, freeGb, totalGb = 15.92, extra = {}) =>
+    T.assertMemoryHeadroom({ provider, freeBytes: freeGb * GB, totalBytes: totalGb * GB, limits, providers, ...extra });
+
+  eq(T.DEFAULT_MIN_FREE_MB, 3072, "the floor is 3 GB, above the ~2 GB where the machine was still healthy");
+  eq(T.DEFAULT_MIN_FREE_PCT, 15, "and a fraction for a machine these numbers were not measured on");
+  eq(limits.state, "on", "absent configuration reads as the brake being on");
+  eq(limits.source, "default", "  from the defaults, with no file and no environment");
+
+  const healthy = gate("claude", 7);
+  check(healthy.ok === true, "7 GB free on a 16 GB machine launches a claude role", JSON.stringify(healthy));
+  eq(healthy.floorMb, 3072, "  the absolute floor binds on this machine, not the 15%");
+  eq(healthy.requiredMb, 3840, "  3072 floor plus a 768 claude reserve");
+
+  // The measurement the whole guard exists for.
+  const freeze = gate("claude", 0.8);
+  eq(freeze.ok, false, "0.8 GB free — the freeze — refuses a claude launch");
+  eq(freeze.reason, "memory_low", "  by name");
+  eq(freeze.waitable, true, "  and says waiting could change the answer");
+  check(/819 MB usable/.test(freeze.detail) && /3840 MB/.test(freeze.detail), "  carrying the arithmetic", freeze.detail);
+
+  // The death spiral, at the exact moment it used to start: an agent has just died of OOM and
+  // freed its 263 MB, and the machinery wants to launch its replacement.
+  eq(gate("claude", 1.06).ok, false, "an agent dying of OOM does not free enough to launch its replacement");
+
+  // The asymmetry the census demands: the reviewer role spawns two agents per review and the
+  // claude half is the one that died first, 19 of 19 errored agents.
+  const tight = 3.7;
+  eq(gate("codex-sub", tight).reserveMb, 512, "codex-sub is priced as codex, by family");
+  eq(gate("claude", tight).reserveMb, 768, "claude is priced as claude");
+  eq(gate("copilot", tight).reserveMb, 768, "an unknown provider is priced as the fattest known one, never cheaper");
+  eq(gate("codex-sub", tight).ok, true, "at 3.7 GB free the codex seat launches");
+  eq(gate("claude", tight).ok, false, "  and the claude one does not");
+
+  const big = T.assertMemoryHeadroom({ provider: "claude", freeBytes: 8 * GB, totalBytes: 64 * GB, limits, providers });
+  eq(big.floorMb, 9831, "on a 64 GB machine the percentage binds instead of the constant");
+  eq(big.requiredMb, 10599, "  so a launch needs 10599 MB there, where 3840 would do on 16 GB");
+  eq(big.ok, false, "  and 8 GB free — plenty on this machine — is not enough on that one");
+
+  const debtFree = gate("claude", 4.2);
+  eq(debtFree.ok, true, "4.2 GB free grants with no debt");
+  const inDebt = gate("claude", 4.2, 15.92, { inFlightMb: 768 });
+  eq(inDebt.ok, false, "  and refuses once a launch granted seconds ago is counted against it");
+  eq(inDebt.inFlightMb, 768, "  with the debt reported");
+
+  const unreachable = T.assertMemoryHeadroom({ provider: "claude", freeBytes: 1 * GB, totalBytes: 4 * GB, limits, providers });
+  eq(unreachable.reason, "memory_floor_unreachable", "a floor this machine can never reach is a misconfiguration");
+  eq(unreachable.waitable, false, "  and nobody is told to wait for memory that does not exist");
+}
+
+section("readMemoryLimits — the file is the live knob, and a bad value never disables the brake");
+{
+  const GB = 1024 * 1024 * 1024;
+  const none = path.join(os.tmpdir(), "no-such-limits.json");
+  const file = path.join(os.tmpdir(), "committee-test-limits.json");
+  rmSync(file, { force: true });
+
+  const bad = T.readMemoryLimits({ env: { COMMITTEE_MIN_FREE_MB: "lots" }, file: none });
+  eq(bad.error && bad.error.reason, "memory_limit_invalid", "a non-numeric environment limit is refused by name");
+  const refusedByBadLimit = T.assertMemoryHeadroom({ freeBytes: 9 * GB, totalBytes: 16 * GB, limits: bad });
+  eq(refusedByBadLimit.ok, false, "  and that limits object refuses a launch on a machine with 9 GB free");
+  eq(refusedByBadLimit.waitable, false, "  because a bad limit is a statement, not pressure");
+
+  eq(
+    T.readMemoryLimits({ env: { COMMITTEE_MIN_FREE_PCT: "95" }, file: none }).error.reason,
+    "memory_limit_out_of_range",
+    "a percentage above the allowed range is refused by its own reason",
+  );
+  eq(
+    T.readMemoryLimits({ env: { COMMITTEE_MEMORY_BRAKE: "maybe" }, file: none }).error.reason,
+    "memory_limit_invalid",
+    "an unrecognised brake state is refused rather than read as truthy",
+  );
+
+  eq(T.readMemoryLimits({ env: { COMMITTEE_MEMORY_BRAKE: "off" }, file: none }).state, "off", "off is off");
+  eq(T.readMemoryLimits({ env: { COMMITTEE_MEMORY_BRAKE: "refuse" }, file: none }).state, "refuse", "refuse is the operator's hold");
+  const off = T.assertMemoryHeadroom({
+    provider: "claude",
+    freeBytes: 1024 * 1024,
+    totalBytes: 16 * GB,
+    limits: T.readMemoryLimits({ env: { COMMITTEE_MEMORY_BRAKE: "off" }, file: none }),
+  });
+  check(off.ok === true && off.skipped === true, "a brake turned off grants at 1 MB free and says it skipped", JSON.stringify(off));
+  const held = T.assertMemoryHeadroom({
+    provider: "claude",
+    freeBytes: 12 * GB,
+    totalBytes: 16 * GB,
+    limits: T.readMemoryLimits({ env: { COMMITTEE_MEMORY_BRAKE: "refuse" }, file: none }),
+  });
+  eq(held.reason, "memory_brake_held", "a held brake refuses at 12 GB free");
+  eq(held.waitable, false, "  and waiting cannot lift an operator's hold");
+
+  // limits.json is the surface that takes effect on a running machine: a runner is a grandchild of
+  // the Paseo daemon and inherits the environment the daemon was started with, and the machinery
+  // may not restart the daemon.
+  writeFileSync(file, JSON.stringify({ memory: { minFreeMb: 1024, reserveMb: { claude: 256 } } }));
+  const fromFile = T.readMemoryLimits({ env: {}, file });
+  eq(fromFile.minFreeMb, 1024, "limits.json lowers the floor");
+  eq(fromFile.reserveMb.claude, 256, "  and the per-family reserve");
+  eq(fromFile.reserveMb.codex, 512, "  leaving the families it did not name at their defaults");
+  eq(fromFile.source, "limits", "  and says where it came from");
+  eq(T.readMemoryLimits({ env: { COMMITTEE_MIN_FREE_MB: "2048" }, file }).minFreeMb, 2048, "the environment wins over the file");
+
+  writeFileSync(file, JSON.stringify({ memory: { minFreeMb: "3072" } }));
+  eq(T.readMemoryLimits({ env: {}, file }).error.reason, "memory_limit_invalid", 'a quoted "3072" in the file is refused, not coerced');
+
+  writeFileSync(file, "{ not json");
+  const unreadable = T.readMemoryLimits({ env: {}, file });
+  eq(unreadable.minFreeMb, 3072, "an unparsable optional file leaves the defaults standing");
+  eq(unreadable.error, null, "  and is a warning rather than a refusal — the defaults ARE the guard");
+  check(/limits_unreadable/.test(unreadable.warning || ""), "  with the warning named", unreadable.warning);
+  rmSync(file, { force: true });
+}
+
+section("awaitMemoryHeadroom — a bounded wait that runs the reaper between tries");
+{
+  const GB = 1024 * 1024 * 1024;
+  const limits = T.readMemoryLimits({ env: {}, file: path.join(os.tmpdir(), "no-such-limits.json") });
+  const noSleep = async () => {};
+
+  // Blocked twice; the reaper frees room before the third read. This is the deadlock guard: memory
+  // is freed by an agent finishing or by a runner deleting an idle one, and during the wait this
+  // process is the only thing awake to do the second.
+  let reaps = 0;
+  let reading = 1 * GB;
+  const freed = await T.awaitMemoryHeadroom({
+    provider: "claude",
+    limits,
+    attempts: 3,
+    pollMs: 1000,
+    read: () => ({ freeBytes: reading, totalBytes: 16 * GB }),
+    inFlight: () => 0,
+    grant: () => 1,
+    sleepFn: noSleep,
+    providers: {},
+    onBlocked: async () => {
+      reaps += 1;
+      if (reaps === 2) reading = 9 * GB;
+    },
+  });
+  eq(freed.ok, true, "room that appears while waiting is taken");
+  eq(freed.attempts, 3, "  on the third try");
+  eq(reaps, 2, "  and the reaper ran between every blocked pair");
+
+  let starvedReaps = 0;
+  const starved = await T.awaitMemoryHeadroom({
+    provider: "claude",
+    limits,
+    attempts: 3,
+    pollMs: 1000,
+    read: () => ({ freeBytes: 1 * GB, totalBytes: 16 * GB }),
+    inFlight: () => 0,
+    grant: () => 1,
+    sleepFn: noSleep,
+    providers: {},
+    onBlocked: async () => { starvedReaps += 1; },
+  });
+  eq(starved.reason, "memory_low", "a machine that frees nothing fails by name rather than hanging");
+  eq(starved.attempts, 3, "  after its bounded number of tries");
+  eq(starvedReaps, 2, "  having run the reaper on every blocked check but the last");
+  eq(starved.waitedMs, 2000, "  and reports how long it waited");
+
+  let heldReaps = 0;
+  const held = await T.awaitMemoryHeadroom({
+    provider: "claude",
+    limits: T.readMemoryLimits({ env: { COMMITTEE_MEMORY_BRAKE: "refuse" }, file: path.join(os.tmpdir(), "none.json") }),
+    attempts: 3,
+    pollMs: 1000,
+    read: () => ({ freeBytes: 12 * GB, totalBytes: 16 * GB }),
+    inFlight: () => 0,
+    grant: () => 1,
+    sleepFn: async () => { throw new Error("a non-waitable refusal must not sleep"); },
+    providers: {},
+    onBlocked: async () => { heldReaps += 1; },
+  });
+  eq(held.reason, "memory_brake_held", "a refusal waiting cannot fix returns at once");
+  eq(held.attempts, 1, "  on the first try");
+  eq(heldReaps, 0, "  without reaping anything");
+
+  // A grant charges the ledger exactly what it was judged against, so the next runner sees the
+  // launch before freemem does.
+  let charged = null;
+  const granted = await T.awaitMemoryHeadroom({
+    provider: "codex-sub",
+    limits,
+    attempts: 1,
+    read: () => ({ freeBytes: 9 * GB, totalBytes: 16 * GB }),
+    inFlight: () => 0,
+    grant: (mb) => { charged = mb; return 1; },
+    sleepFn: noSleep,
+    providers: { "codex-sub": { extends: "codex" } },
+  });
+  eq(granted.ok, true, "a codex-sub launch is granted with 9 GB free");
+  eq(charged, 512, "  and charges the ledger the codex reserve it was judged against");
+}
+
+section("the in-flight ledger — what freemem cannot see yet");
+{
+  const marks = path.join(TEST_ROOTS.committeeHome, "spawn-marks");
+  const file = path.join(marks, "memory-grants.json");
+  rmSync(file, { force: true });
+
+  eq(T.readInFlightMb({ file }), 0, "a missing ledger is no debt, never a throw");
+  const now = Date.now();
+  T.noteLaunchGranted(768, { file, now });
+  T.noteLaunchGranted(512, { file, now });
+  eq(T.readInFlightMb({ file, now }), 1280, "two fresh grants are both counted");
+  eq(T.readInFlightMb({ file, now: now + 90000 }), 0, "and both have been paid off ninety seconds later");
+  writeFileSync(file, "{ half-writ");
+  eq(T.readInFlightMb({ file }), 0, "a half-written ledger reads as no debt — the floor still stands");
+  rmSync(file, { force: true });
+}
+
+// ---------------------------------------------------------------- runtime reclamation
+
+section("deleteAgent — the only operation that frees a runtime, and its two traps");
+{
+  const ok = { code: 0, out: JSON.stringify({ deletedCount: 1, agentIds: ["04b20d64-1111-2222-3333-444455556666"] }), err: "" };
+  let vector = null;
+  const deleted = await T.deleteAgent("04b20d64-1111-2222-3333-444455556666", {
+    run: async (args) => { vector = args; return ok; },
+  });
+  eq(deleted.status, "deleted", "a delete that reports one agent deleted is a delete");
+  eq(JSON.stringify(vector), JSON.stringify(["delete", "04b20d64-1111-2222-3333-444455556666", "--json"]), "the vector is exactly the id and --json");
+  check(!vector.includes("--all") && !vector.includes("--cwd"), "  never --all, never --cwd");
+
+  // `paseo delete` takes --all and --cwd, which delete every agent on the machine or in a
+  // directory, and commander would read an id of "--all" as that option — exiting 0 with a large
+  // deletedCount and nothing looking unusual anywhere downstream.
+  let cliCalls = 0;
+  const counting = async () => { cliCalls += 1; return ok; };
+  for (const hostile of ["--all", "--cwd", "-f", " --all", "", null]) {
+    const refused = await T.deleteAgent(hostile, { run: counting });
+    eq(refused.reason, "not_an_agent_id", `an id of ${JSON.stringify(hostile)} never reaches the CLI`);
+  }
+  eq(cliCalls, 0, "  and none of them spent a CLI call");
+  eq((await T.deleteAgent("abc", { run: counting })).reason, "not_an_agent_id", "a truncated id is refused: delete resolves a PREFIX, and a prefix can resolve to the wrong agent");
+  eq(cliCalls, 0, "  also without reaching the CLI");
+
+  // EXIT 0 IS NOT PROOF. A per-agent failure inside `paseo delete` is swallowed into a stderr
+  // warning and the command still exits 0 with deletedCount 0.
+  const silent = await T.deleteAgent("04b20d64-1111-2222-3333-444455556666", {
+    run: async () => ({ code: 0, out: JSON.stringify({ deletedCount: 0, agentIds: [] }), err: "Warning: Failed to delete agent 04b20d6: busy" }),
+  });
+  eq(silent.status, "error", "exit 0 with deletedCount 0 is not a delete");
+  eq(silent.reason, "delete_reported_none", "  and says so by name rather than reporting freed memory that is still held");
+
+  for (const err of [
+    JSON.stringify({ error: { code: "AGENT_NOT_FOUND", message: "No agent found matching: 04b20d64" } }),
+    JSON.stringify({ error: { code: "DELETE_AGENT_FAILED", message: "Failed to delete agent(s): Agent not found: 04b20d64" } }),
+  ]) {
+    const gone = await T.deleteAgent("04b20d64-1111-2222-3333-444455556666", { run: async () => ({ code: 1, out: "", err }) });
+    eq(gone.status, "gone", "an agent that is already gone is success, not failure — a reaper must be idempotent");
+  }
+
+  const mismatch = await T.deleteAgent("04b20d64-1111-2222-3333-444455556666", {
+    run: async () => ({ code: 0, out: JSON.stringify({ deletedCount: 1, agentIds: ["someone-else-entirely"] }), err: "" }),
+  });
+  eq(mismatch.reason, "delete_target_mismatch", "a delete that names a different agent is a fact to stop on");
+
+  const timedOut = await T.deleteAgent("04b20d64-1111-2222-3333-444455556666", {
+    run: async () => ({ code: null, out: "", err: "", timedOut: true, reason: "launch_timeout" }),
+  });
+  eq(timedOut.reason, "launch_timeout", "a timed-out delete is an unknown outcome, never an assumed one");
+  eq(
+    (await T.deleteAgent("04b20d64-1111-2222-3333-444455556666", { run: async () => ({ code: 0, out: "not json", err: "" }) })).reason,
+    "delete_unparsable",
+    "and unparsable output is reported rather than read as success",
+  );
+}
+
+section("exportAgentTranscript — the transcript is written before the hard delete, or not at all");
+{
+  const dir = path.join(os.tmpdir(), "committee-test-transcripts");
+  rmSync(dir, { recursive: true, force: true });
+  const file = path.join(dir, "R1-C1.txt");
+  const id = "04b20d64-1111-2222-3333-444455556666";
+
+  let vector = null;
+  const exported = await T.exportAgentTranscript(id, file, {
+    run: async (args) => { vector = args; return { code: 0, out: "member said things\n", err: "" }; },
+  });
+  eq(exported.status, "exported", "a timeline is written to the file it was asked for");
+  eq(readFileSync(file, "utf8"), "member said things\n", "  verbatim");
+  eq(JSON.stringify(vector), JSON.stringify(["logs", id]), "the vector is the id alone");
+  check(!vector.includes("--json"), "  never --json: paseo logs has no such option and would fail on it");
+  check(!vector.includes("-f") && !vector.includes("--follow"), "  and never --follow, which streams until interrupted");
+
+  const tailed = await T.exportAgentTranscript(id, file, {
+    tail: 40,
+    run: async (args) => { vector = args; return { code: 0, out: "tail\n", err: "" }; },
+  });
+  eq(tailed.status, "exported", "an explicit tail is honoured");
+  eq(JSON.stringify(vector), JSON.stringify(["logs", id, "--tail", "40"]), "  as the CLI's own option");
+
+  eq(
+    (await T.exportAgentTranscript(id, file, { run: async () => ({ code: 0, out: "   \n", err: "" }) })).status,
+    "empty",
+    "an empty timeline is not a failure and writes nothing",
+  );
+  eq(
+    (await T.exportAgentTranscript(id, file, { run: async () => ({ code: 1, out: "", err: "Error: No agent found matching: 04b20d64" }) })).status,
+    "gone",
+    "an agent already deleted has no transcript to lose",
+  );
+  eq(
+    (await T.exportAgentTranscript(id, file, { run: async () => ({ code: 1, out: "", err: "daemon is down" }) })).reason,
+    "logs_failed",
+    "any other failure is named",
+  );
+  eq((await T.exportAgentTranscript("--all", file, { run: async () => ({ code: 0, out: "x", err: "" }) })).reason, "not_an_agent_id", "the id guard covers the logs vector too");
+  eq((await T.exportAgentTranscript(id, "", { run: async () => ({ code: 0, out: "x", err: "" }) })).reason, "bad_transcript_path", "and a caller must name a file");
+
+  const big = await T.exportAgentTranscript(id, file, {
+    maxBytes: 32,
+    run: async () => ({ code: 0, out: "x".repeat(200) + "END", err: "" }),
+  });
+  eq(big.status, "exported", "an oversized transcript still lands");
+  check(/truncated to the last 32/.test(readFileSync(file, "utf8")), "  truncated, and saying so");
+  check(/END/.test(readFileSync(file, "utf8")), "  keeping the tail, which is what a person opens it to see");
+  rmSync(dir, { recursive: true, force: true });
+}
+
+section("reapAgent — the order is the invariant");
+{
+  const dir = path.join(os.tmpdir(), "committee-test-reap");
+  rmSync(dir, { recursive: true, force: true });
+  const id = "04b20d64-1111-2222-3333-444455556666";
+  const sequence = [];
+  const outcome = await T.reapAgent(id, {
+    transcriptFile: path.join(dir, "R1-C1.txt"),
+    run: async (args) => {
+      sequence.push(args[0]);
+      if (args[0] === "logs") return { code: 0, out: "a transcript\n", err: "" };
+      return { code: 0, out: JSON.stringify({ deletedCount: 1, agentIds: [id] }), err: "" };
+    },
+  });
+  eq(JSON.stringify(sequence), JSON.stringify(["logs", "delete"]), "the export runs BEFORE the delete — a hard delete takes the timeline with it");
+  eq(outcome.status, "deleted", "  and the runtime is ended");
+  eq(outcome.transcript.status, "exported", "  with the transcript reported beside it");
+
+  const withoutFile = await T.reapAgent(id, {
+    run: async () => ({ code: 0, out: JSON.stringify({ deletedCount: 1, agentIds: [id] }), err: "" }),
+  });
+  eq(withoutFile.transcript.status, "skipped", "a caller that wants no transcript spends no CLI call on one");
+
+  const exportFailed = await T.reapAgent(id, {
+    transcriptFile: path.join(dir, "R1-C2.txt"),
+    run: async (args) => (args[0] === "logs"
+      ? { code: 1, out: "", err: "daemon is down" }
+      : { code: 0, out: JSON.stringify({ deletedCount: 1, agentIds: [id] }), err: "" }),
+  });
+  eq(exportFailed.status, "deleted", "a failed export does not veto the delete here");
+  eq(exportFailed.transcript.reason, "logs_failed", "  and the loss is named for the caller to weigh");
+  rmSync(dir, { recursive: true, force: true });
+}
+
+section("assertReapPolicy — absent means ON, because absent is what filled 13.5 GB");
+{
+  const absent = T.assertReapPolicy(undefined);
+  check(absent.ok === true && absent.value.members === "sealed", "an absent policy reaps", JSON.stringify(absent));
+  eq(absent.value.keepRounds, 1, "  keeping the round whose evidence is being read right now");
+  eq(absent.value.transcripts, true, "  and exporting the timeline before the hard delete");
+  eq(T.assertReapPolicy({}).value.members, "sealed", "an empty object is the default too");
+  eq(T.assertReapPolicy({ members: "never" }).value.members, "never", "never restores the old behaviour");
+  eq(T.assertReapPolicy({ keepRounds: 0 }).value.keepRounds, 0, "keepRounds 0 keeps no finished round alive");
+  for (const [value, reason] of [
+    [{ members: "maybe" }, "reap_members_invalid"],
+    [{ keepRounds: -1 }, "reap_keep_rounds_invalid"],
+    [{ keepRounds: 11 }, "reap_keep_rounds_invalid"],
+    [{ keepRounds: "2" }, "reap_keep_rounds_invalid"],
+    [{ transcripts: "yes" }, "reap_policy_invalid"],
+    [[], "reap_policy_invalid"],
+    [null, "reap_policy_invalid"],
+    [3, "reap_policy_invalid"],
+  ]) {
+    const r = T.assertReapPolicy(value);
+    eq(r.ok, false, `a present ${JSON.stringify(value)} policy is refused`);
+    eq(r.reason, reason, `  by the reason ${reason}`);
+  }
+}
+
+// ---------------------------------------------------------------- D4: the ledger cannot lose a grant
+
+// THE DEFECT. noteLaunchGranted was a read-modify-write of one JSON document through a temporary
+// file and a rename, and it swallowed every failure and returned 0. On Windows a rename over an
+// existing file transiently fails — a scanner or an indexer holding the destination open — so a
+// grant that had already been recorded was silently dropped when the NEXT grant's rename failed.
+// The full suite failed on one invocation in four with "two fresh grants are both counted — got
+// 768, want 1280", and the underlying loss reproduced at about one in four hundred raw iterations.
+//
+// Retrying the rename would only make it rarer. What makes it IMPOSSIBLE is that no operation here
+// rewrites another grant's record: one line appended per grant, and the only writer that touches an
+// existing line is the pruner, which drops nothing that has not already expired.
+section("D4 — a recorded grant cannot be lost by a later write failing");
+{
+  const file = path.join(os.tmpdir(), "committee-test-ledger-d4.json");
+  rmSync(file, { force: true });
+
+  // The exact sequence that failed, five hundred times over. A single green run was never evidence
+  // for this defect: the loss was non-deterministic, so the proof has to be a loop.
+  const ITERATIONS = 600;
+  let wrong = 0;
+  let firstWrong = null;
+  for (let i = 0; i < ITERATIONS; i++) {
+    rmSync(file, { force: true });
+    const now = Date.now();
+    T.noteLaunchGranted(768, { file, now });
+    T.noteLaunchGranted(512, { file, now });
+    const got = T.readInFlightMb({ file, now });
+    if (got !== 1280) {
+      wrong += 1;
+      if (firstWrong === null) firstWrong = { i, got };
+    }
+  }
+  eq(wrong, 0, `${ITERATIONS} runs of the sequence that used to lose a grant, and not one loss`, firstWrong ? JSON.stringify(firstWrong) : "");
+
+  // The structural proof, which no number of iterations can give: make the SECOND write fail
+  // outright and the first grant is still there. Under the read-modify-write this was impossible —
+  // the failing operation was the same operation that rewrote the surviving grant.
+  rmSync(file, { force: true });
+  const now = Date.now();
+  eq(T.noteLaunchGranted(768, { file, now }).ok, true, "the first grant is recorded");
+  const refused = T.noteLaunchGranted(512, {
+    file,
+    now,
+    append: () => { const e = new Error("EPERM: operation not permitted, open"); e.code = "EPERM"; throw e; },
+  });
+  eq(refused.ok, false, "a write that cannot be made is REPORTED, not swallowed");
+  eq(refused.reason, "grant_unrecorded", "  by name, so a caller can say the ledger is short");
+  eq(T.readInFlightMb({ file, now }), 768, "  and the grant already on disk is untouched by the failure");
+
+  // A torn line costs its own grant and nothing else. One bad character used to cost every grant in
+  // the file, because the whole document was one JSON.parse.
+  appendFileSync(file, '{"at":' + now + ',"mb":25');
+  eq(T.readInFlightMb({ file, now }), 768, "a half-written final line loses only itself");
+  T.noteLaunchGranted(512, { file, now });
+  eq(T.readInFlightMb({ file, now }), 1280, "  and the next grant lands correctly beside it");
+
+  // The retry is belt to the append-only braces: a transient failure that clears is not even a
+  // reported failure.
+  rmSync(file, { force: true });
+  let tries = 0;
+  const flaky = T.noteLaunchGranted(768, {
+    file,
+    now,
+    append: (f, line) => {
+      tries += 1;
+      if (tries < 3) { const e = new Error("EPERM"); e.code = "EPERM"; throw e; }
+      appendFileSync(f, line);
+    },
+  });
+  eq(flaky.ok, true, "a transient write failure that clears on retry is not a loss at all");
+  eq(tries, 3, "  after the retries the append is allowed");
+  eq(T.readInFlightMb({ file, now }), 768, "  and the grant is on disk");
+
+  // Every grant of a full window is counted; nothing is dropped by volume.
+  rmSync(file, { force: true });
+  for (let i = 0; i < 64; i++) T.noteLaunchGranted(100, { file, now: now + i });
+  eq(T.readInFlightMb({ file, now: now + 64 }), 6400, "sixty-four grants inside one window are all counted");
+
+  // A prune only ever removes what has already expired, and only after the new grant is durable.
+  rmSync(file, { force: true });
+  for (let i = 0; i < T.MEMORY_GRANT_MAX_LINES + 5; i++) T.noteLaunchGranted(10, { file, now: now - 120000 });
+  T.noteLaunchGranted(768, { file, now });
+  eq(T.readInFlightMb({ file, now }), 768, "expired grants are pruned away; the live one survives the prune");
+  rmSync(file, { force: true });
+}
+
+// ---------------------------------------------------------------- D6: the ledger charges once
+
+// THE DEFECT, measured on this host with no limits.json: free 7541 MB of 16307, a 3072 MB floor and
+// a 768 MB claude reserve, each launch really costing 250 MB. The ledger charged the FULL reserve on
+// top of the resident set the launch was already showing in freemem, for sixty seconds, with no cap
+// on how many grants could stack — so the fifth launch inside the window was refused `memory_low`
+// with 6541 MB genuinely free. An accounting that refuses launches with 6.5 GB free is worse than
+// no accounting.
+section("D6 — a grant is charged once, not twice: what freemem already shows is not still owed");
+{
+  const MB = 1024 * 1024;
+  const file = path.join(os.tmpdir(), "committee-test-ledger-d6.json");
+  rmSync(file, { force: true });
+  const limits = T.readMemoryLimits({ env: {}, file: path.join(os.tmpdir(), "no-such-limits.json") });
+  const TOTAL = 16307;
+
+  const base = Date.now();
+  const REAL_COST = 250;
+  const granted = [];
+  let refusedAt = null;
+  for (let i = 0; i < 8; i++) {
+    const now = base + i * 1000;
+    const freeMb = 7541 - REAL_COST * i;
+    const gate = T.assertMemoryHeadroom({
+      provider: "claude",
+      freeBytes: freeMb * MB,
+      totalBytes: TOTAL * MB,
+      limits,
+      providers: {},
+      inFlightMb: T.readInFlightMb({ file, now, freeMb }),
+    });
+    if (gate.ok) {
+      granted.push({ freeMb, debt: gate.inFlightMb });
+      T.noteLaunchGranted(gate.reserveMb, { file, now, freeMb });
+    } else if (refusedAt === null) {
+      refusedAt = { freeMb, debt: gate.inFlightMb, usableMb: gate.usableMb, requiredMb: gate.requiredMb };
+      break;
+    }
+  }
+
+  eq(granted.length, 5, "five launches fit inside the grace window where the old ledger allowed four");
+  eq(granted[4].freeMb, 6541, "  the fifth is the one the double charge refused, at 6541 MB free");
+  eq(granted[4].debt, 2072, "  and it is judged against 2072 MB still owed, not the 3072 the old sum charged");
+  check(refusedAt !== null, "a refusal still comes");
+  eq(refusedAt.freeMb, 6291, "  once the outstanding reserves genuinely would breach the floor");
+  eq(refusedAt.requiredMb, 3840, "  against the same 3840 MB a claude launch needs");
+
+  // The subtraction itself, isolated: a promise that freemem has already shown is no longer owed.
+  rmSync(file, { force: true });
+  const now = base + 100000;
+  T.noteLaunchGranted(768, { file, now, freeMb: 7541 });
+  eq(T.readInFlightMb({ file, now, freeMb: 7541 }), 768, "the instant a launch is granted the whole reserve is owed");
+  eq(T.readInFlightMb({ file, now, freeMb: 7291 }), 518, "  250 MB of it having arrived leaves 518 owed");
+  eq(T.readInFlightMb({ file, now, freeMb: 6773 }), 0, "  and the promise is paid off exactly when it has fully materialised");
+  eq(T.readInFlightMb({ file, now, freeMb: 6000 }), 0, "  never going negative into a credit for memory somebody else spent");
+
+  // Memory freed inside the window — an agent exiting — must not become extra debt.
+  eq(T.readInFlightMb({ file, now, freeMb: 9000 }), 768, "a rise in free memory does not inflate the debt");
+
+  // Without a reading, the conservative answer: the plain sum. This is the shape the old callers
+  // used, and it is what the existing ledger checks above assert.
+  eq(T.readInFlightMb({ file, now }), 768, "with no free reading to compare against, the whole reserve is still counted");
+
+  // And the wait plumbs the reading through, so the correction is live rather than theoretical.
+  rmSync(file, { force: true });
+  let chargedFree = null;
+  await T.awaitMemoryHeadroom({
+    provider: "claude",
+    limits,
+    attempts: 1,
+    read: () => ({ freeBytes: 9000 * MB, totalBytes: TOTAL * MB }),
+    inFlight: ({ freeMb }) => { chargedFree = freeMb; return 0; },
+    grant: (mb, opts) => ({ ok: true, seen: opts.freeMb }),
+    sleepFn: async () => {},
+    providers: {},
+  });
+  eq(chargedFree, 9000, "the free reading the gate used is the one the ledger is asked about");
+
+  // A ledger write that cannot be made is surfaced on the result rather than hidden.
+  const short = await T.awaitMemoryHeadroom({
+    provider: "claude",
+    limits,
+    attempts: 1,
+    read: () => ({ freeBytes: 9000 * MB, totalBytes: TOTAL * MB }),
+    inFlight: () => 0,
+    grant: () => ({ ok: false, reason: "grant_unrecorded", detail: "EPERM" }),
+    sleepFn: async () => {},
+    providers: {},
+  });
+  eq(short.ok, true, "a launch the gate approved still proceeds when the ledger cannot be written");
+  eq(short.ledger, "unrecorded", "  but the answer says the ledger is short, rather than pretending it is not");
+  rmSync(file, { force: true });
 }
 
 // ---------------------------------------------------------------- report

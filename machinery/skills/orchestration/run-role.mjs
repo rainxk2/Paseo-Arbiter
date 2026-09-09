@@ -23,6 +23,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   unlinkSync,
   writeFileSync,
@@ -41,6 +42,7 @@ const {
   resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
   lastJsonObject, inspectAgent, readAgentState, findAgentByLabels, outputState, awaitCompletion,
   parseDuration, staggerSameProvider, assertFastMode, sameProviderFamily,
+  awaitMemoryHeadroom, deleteAgent, exportAgentTranscript, newestMtimeUnder, IDLE_GRACE_MS,
 } = T;
 
 async function launchFastAgent(options, dependencies) {
@@ -532,6 +534,33 @@ function writeReservation(file, reservation) {
   }
 }
 
+// Push a held reservation's clock forward, so a wait this runner is deliberately performing cannot
+// be mistaken by a second runner for an abandoned one.
+//
+// `reserveLaunch` treats a reservation that carries no agent id as merely "launching" for sixty
+// seconds and then, past that age, unlinks it and takes the generation.  The memory brake's wait is
+// bounded at six polls of twenty seconds, which is up to a hundred — so without this, an
+// overlapping dispatch of the same task, role and attempt could sweep a reservation out from under
+// a runner that is still going to launch, and the result is two agents on one role with one of them
+// referenced by nothing and therefore unreapable.  The committee got the equivalent protection at
+// the same point (`restampReservation` there, which throws when its nonce is gone); this is that
+// protection, and the caller's check of the return value is the second half of it.
+//
+// Returns false when the reservation is gone or now belongs to somebody else, which is the only
+// answer that matters: it is no longer ours to launch into.
+function restampReservation(file, nonce) {
+  const current = readReservation(file);
+  if (!current || current.invalid || current.nonce !== nonce) return false;
+  try {
+    writeReservation(file, { ...current, createdAt: Date.now() });
+    return true;
+  } catch {
+    // The reservation is still ours — the write failed, not the claim — but its clock did not move,
+    // so report the loss rather than launch on a claim we could not renew.
+    return false;
+  }
+}
+
 function releaseReservation(file, nonce) {
   const current = readReservation(file);
   if (!current || current.invalid || current.nonce !== nonce) return;
@@ -577,6 +606,430 @@ async function inspectLiveness(agentId) {
     return readAgentState(await inspectAgent(agentId));
   } catch {
     return { status: null, error: "unreadable" };
+  }
+}
+
+// ---------------------------------------------------------------- runtime reaper
+
+// A Paseo agent that finishes its turn goes `idle` and its runtime process STAYS RESIDENT.  On the
+// night this was written for, the daemon reported `withActiveForegroundTurn: 0` — nothing working —
+// while 561 processes held 13.5 GB, free memory reached 0.8 GB of 15.9, and allocation failed
+// everywhere: eighteen "Claude runtime exited unexpectedly", "out of memory allocating heap", even
+// `git status`.  Of that run's 200 agents, 175 were orchestration roles and 83 were retries —
+// because when an agent died the machinery launched a replacement while the corpse stayed resident.
+//
+// `paseo archive` does not free the runtime (measured twice: 0 processes, 0 MB — it hides the
+// record).  `paseo stop` is documented as a no-op for an idle agent.  `paseo delete` does, and the
+// transport owns that operation, its `--all` guard and the export that has to precede it.
+const REAP_DEFAULTS = Object.freeze({ onRetry: true, onTaskComplete: true, exportLogs: true });
+
+// The orchestrator's own proof that a task merged, and the same four strings the loop driver treats
+// as merged when it audits which tasks shipped.  `modeCleanupKeep` writes kept/already-kept only
+// after `git branch --merged HEAD` names the branch, and the deleting mode writes
+// cleaned/already-clean only after all three phases finished.
+const MERGED_CLEANUP_RESULTS = new Set(["kept", "already-kept", "cleaned", "already-clean"]);
+
+// Absent configuration means ON, the way an absent `maxRounds` means the default rather than "no
+// cap".  The operator's live roles.json predates this setting, and a machine must not have to be
+// reconfigured to stop killing itself.  `"reap": false` turns everything off; so does
+// ARBITER_REAP=off, without editing the operator's row.
+//
+// A malformed setting ALSO defaults to on and names itself in the result.  That is a deliberate
+// departure from assertFastMode's fail-hard style: for a memory guard, silently off is the failure
+// mode that froze the machine, so a typo must be loud rather than disabling — and the constraint
+// here is that the reaper never aborts a run.
+//
+// Read from the roles file directly rather than through readRolesConfig, so that a cleanup
+// invocation — which has no reason to load and validate role providers — can ask this question
+// without inheriting `roles_config_missing` as a new way to fail.
+function readReapConfig({ env = process.env, read = readFileSync, exists = existsSync } = {}) {
+  const off = { onRetry: false, onTaskComplete: false, exportLogs: false };
+  if (String(env.ARBITER_REAP ?? "").trim().toLowerCase() === "off") return { ...off, source: "env" };
+  let raw;
+  try {
+    const p = rolesConfigPath();
+    raw = exists(p) ? JSON.parse(read(p, "utf8")).reap : undefined;
+  } catch {
+    return { ...REAP_DEFAULTS, invalid: "reap_config_unreadable" };
+  }
+  if (raw === false) return { ...off, source: "config" };
+  if (raw === undefined || raw === true) return { ...REAP_DEFAULTS };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...REAP_DEFAULTS, invalid: "reap_setting_not_object" };
+  }
+  const settings = { ...REAP_DEFAULTS };
+  for (const key of ["onRetry", "onTaskComplete", "exportLogs"]) {
+    if (raw[key] === undefined) continue;
+    if (typeof raw[key] !== "boolean") return { ...REAP_DEFAULTS, invalid: `reap_${key}_not_boolean` };
+    settings[key] = raw[key];
+  }
+  return settings;
+}
+
+// Every launch this runner has ever made for a task left its reservation marker behind:
+// `.agent-implementer`, `.agent-reviewer-1-a2`, `.agent-finder` — one per role, review generation
+// and attempt, each carrying the agent id `recordAgent` wrote into it.  THAT is the complete
+// per-task agent ledger, retries included.  `.workspace.json` is not: it records implementer ids
+// only, and only for a task that asked for a worktree.
+//
+// The `.tmp` exclusion is not cosmetic: `writeReservation` renames through
+// `<marker>.<pid>.<uuid>.tmp`, which also begins with `.agent-`.
+function readTaskMarkers(dir, task, { readdir = readdirSync, readMarker = readReservation } = {}) {
+  let names;
+  try {
+    names = readdir(path.join(dir, "tasks", task));
+  } catch {
+    return [];
+  }
+  const markers = [];
+  for (const name of names) {
+    if (!String(name).startsWith(".agent-") || String(name).endsWith(".tmp")) continue;
+    const file = path.join(dir, "tasks", task, name);
+    const record = readMarker(file);
+    if (!record || record.invalid) continue;
+    const suffix = /-a(\d+)$/.exec(name);
+    const attempt = Number.isFinite(Number(record.attempt))
+      ? Number(record.attempt)
+      : suffix
+        ? Number(suffix[1])
+        : 1;
+    markers.push({
+      file,
+      name: String(name),
+      attempt,
+      agentId: agentIdOf(record.agentId),
+      reaped: record.reaped && typeof record.reaped === "object" ? record.reaped : null,
+      record,
+    });
+  }
+  return markers;
+}
+
+// THE DELETE-SET RULE.  Nothing else decides what dies.
+//
+//   retry-supersedes (`maxAttempt` = the attempt now launching): markers of a STRICTLY EARLIER
+//   attempt of this task, and nothing else.  An attempt-N dispatch is only issued after attempt
+//   N-1's outputs were read and judged, so those agents are finished forever; anything at attempt N
+//   or later is the agent this invocation is about to create, or a sibling generation still working
+//   — reviewer-1 A2 and reviewer-2 A2 are separate processes, and an "everything but me" rule would
+//   let one delete the other mid-review.
+//
+//   task-complete (`maxAttempt` = null, no attempt filter): every attempt of a task whose cleanup
+//   record says the branch was merged.
+//
+// An entry whose attempt cannot be read is never chosen under an attempt filter.  That is the case
+// for an id recovered from `.workspace.json`, which records no per-id attempt: it waits for the
+// task-complete pass rather than being guessed into an attempt.
+//
+// `self` carries the caller's own agent id.  A role runner runs INSIDE an agent — deleting yourself
+// would kill the run — and while the caller is structurally unreachable here (this set is built
+// only from this task's own role markers, and the Orchestrator and the loop driver have none), a
+// structural argument is not a guard.
+function reapCandidates(markers, { maxAttempt = null, self = null, exclude = [] } = {}) {
+  const mine = new Set([self].filter((id) => typeof id === "string" && id.trim()));
+  const gone = new Set((exclude || []).filter((id) => typeof id === "string" && id.trim()));
+  const chosen = [];
+  const ineligible = [];
+  const seen = new Set();
+  for (const marker of markers) {
+    const note = (reason) => ineligible.push({ name: marker.name, agentId: marker.agentId || null, reason });
+    if (!marker.agentId) {
+      note("no_agent_id");
+      continue;
+    }
+    if (mine.has(marker.agentId)) {
+      note("self");
+      continue;
+    }
+    if (gone.has(marker.agentId)) {
+      note("already_reaped");
+      continue;
+    }
+    if (maxAttempt !== null && (!Number.isFinite(marker.attempt) || marker.attempt >= maxAttempt)) {
+      note("current_or_later_attempt");
+      continue;
+    }
+    if (marker.reaped && (marker.reaped.status === "deleted" || marker.reaped.status === "gone")) {
+      note("already_reaped");
+      continue;
+    }
+    if (seen.has(marker.agentId)) {
+      note("duplicate");
+      continue;
+    }
+    seen.add(marker.agentId);
+    chosen.push(marker);
+  }
+  return { chosen, ineligible };
+}
+
+// The marker that recorded the launch records its reap.  Two things depend on this write.
+//
+// Idempotence: a second pass reads `reaped` and skips before it spends a CLI call.
+//
+// And the agent id is CLEARED.  Left in place, a deleted id makes `reserveLaunch` inspect a record
+// the daemon no longer has, read `unreadable`, and refuse the next dispatch of that same generation
+// as `alreadyRunning` — permanently, because nothing would ever make that inspection readable
+// again.  With the id gone and the reservation older than its own sixty-second launching window,
+// `reserveLaunch`'s existing orphan path sweeps the dispatch labels, finds nothing, unlinks, and
+// re-creates the reservation cleanly.  `reapedAgentId` keeps the id legible to a person.
+function markMarkerReaped(marker, outcome, log, { write = writeReservation } = {}) {
+  if (!marker.file || !marker.record) return false;
+  try {
+    write(marker.file, {
+      ...marker.record,
+      agentId: null,
+      reapedAgentId: marker.agentId,
+      reaped: {
+        status: outcome,
+        at: Date.now(),
+        ...(log ? { log: path.basename(log) } : {}),
+      },
+    });
+    return true;
+  } catch {
+    // The delete already happened.  A marker that could not be rewritten costs one wasted delete on
+    // the next pass, which answers `gone`.
+    return false;
+  }
+}
+
+// Which file the role behind a marker was told to write.  `.agent-reviewer-2-a3` is the
+// independent reviewer of attempt 3, and its output is `review-2-a3.md`: the same `outputPath` the
+// dispatch used, so the reaper reads completion from the very file the runner waits on.  The
+// attempt comes from the NAME rather than from the record, because the name and the output path
+// were built from one `attempt` value at launch and a record that disagrees with its own filename
+// is exactly the case where guessing must not happen.
+const MARKER_ROLE_PATTERN = /^\.agent-(finder|implementer|reviewer-1|reviewer-2)(?:-a(\d+))?$/;
+
+function markerOutputPath(dir, task, marker) {
+  const m = MARKER_ROLE_PATTERN.exec(String((marker && marker.name) || ""));
+  if (!m) return null;
+  const role = m[1].startsWith("reviewer") ? "reviewer" : m[1];
+  const attempt = m[2] ? Number(m[2]) : 1;
+  if (!Number.isFinite(attempt) || attempt < 1) return null;
+  return outputPath(dir, role, task, m[1] === "reviewer-2", attempt);
+}
+
+// IS THIS AGENT FINISHED?  Reusing the runner's own answer, not a weaker one.
+//
+// `idle` alone is NOT that answer and never was.  The transport says so in as many words: an agent
+// that launches a background command and ends its turn to wait for it reports idle, legitimately,
+// for the whole of that command — a live arbiter did exactly that and a driver that read idle as
+// finished failed a chain seventy-five seconds in while the judgement went on to complete.  This
+// runner's own `awaitCompletion` therefore settles a role in exactly two ways, and those two are
+// what this function asks for:
+//
+//   the output is SEALED — non-empty, not the stub, and its `.done` sentinel present, which is the
+//   condition `awaitCompletion` short-circuits on before it ever looks at a status; or
+//
+//   the role is IDLE AND ITS TASK HAS GONE QUIET — nothing written under tasks/<task> or
+//   findings/ for IDLE_GRACE_MS.  This is the SAME SHAPE as `awaitCompletion`'s
+//   `status === "idle" && watcher.sinceChange() > IDLE_GRACE_MS`, against the same ten-minute
+//   constant, but NOT the same reading: `awaitCompletion` watches the whole run directory, and
+//   this samples only the task's own corner of it.  Narrower could in principle call an agent
+//   finished while the run at large is still moving, so this branch is the weaker of the two and
+//   is never the one relied on.  In practice it is close to dead: the caller writes into the very
+//   directory being sampled just before every reap — reserveLaunch drops a marker, a blocked
+//   memory poll restamps it, cleanup writes .workspace.json — so the reading is usually ~0 and the
+//   sealed-output condition above is what actually retires an agent.  Left in as a floor, not as a
+//   promise.
+//
+// Anything else is not-finished and is SKIPPED, with the record left intact for a later pass.  The
+// asymmetry is deliberate: the incident this reaper answers cost a reboot, while deleting a working
+// agent costs the user's in-flight work with no recovery at all, so uncertainty resolves to leaving
+// the runtime resident.  A retry issued because the previous attempt TIMED OUT is precisely the
+// case where the predecessor may still be executing, and it is precisely the case the old
+// idle-is-terminal rule would have destroyed.
+function markerFinished(marker, { dir, task, quietForMs, state = stateOf, graceMs = IDLE_GRACE_MS } = {}) {
+  const file = markerOutputPath(dir, task, marker);
+  if (file) {
+    let sealed = null;
+    try {
+      sealed = state(file);
+    } catch {
+      sealed = null;
+    }
+    if (sealed === "complete") return { finished: true, evidence: "output_sealed" };
+  }
+  if (Number.isFinite(quietForMs) && quietForMs > graceMs) {
+    return { finished: true, evidence: "idle_and_quiet" };
+  }
+  return { finished: false, evidence: file ? "output_not_sealed" : "no_output_file" };
+}
+
+// One agent.  Every refusal here is a named skip, never a throw.
+async function reapMarkerAgent(
+  marker,
+  { dir, task, exportLogs = true, quietForMs = 0, exportTranscript = exportAgentTranscript, deleteOne = deleteAgent, liveness = inspectLiveness, finished = markerFinished, timeoutMs = 60000 } = {},
+) {
+  const agentId = marker.agentId;
+  const entry = { name: marker.name, agentId, attempt: Number.isFinite(marker.attempt) ? marker.attempt : null };
+
+  // Liveness first, on exactly the rule the rest of this runner already uses: only an explicitly
+  // terminal status is replaceable (REPLACEABLE_AGENT_STATUSES), and a status that cannot be read
+  // is live.  A reaper that guesses is a reaper that kills a working agent.  This is a NECESSARY
+  // condition and nothing more — the transport documents `idle` as the state a working agent
+  // occupies for the whole duration of a background command, so the finished-check below is what
+  // actually decides, and this only screens out the states that are unambiguously still running.
+  let state;
+  try {
+    state = await liveness(agentId);
+  } catch (e) {
+    state = { status: null, error: String(e && e.message ? e.message : e) };
+  }
+  state = state || { status: null, error: "unreadable" };
+  if (state.error || !state.status) {
+    return { ...entry, status: "skipped", reason: "liveness_unreadable", detail: state.error || "no_status" };
+  }
+  if (agentIsAlive(state.status)) {
+    return { ...entry, status: "skipped", reason: "alive", detail: state.status };
+  }
+
+  // Terminal status AND the runner's own definition of done.  Weaker than `awaitCompletion` is not
+  // an option: this runner will not call a role finished on idleness alone, and a reaper that does
+  // is a reaper that deletes an agent the runner would still be waiting for.
+  const done = finished(marker, { dir, task, quietForMs });
+  if (!done.finished) {
+    return { ...entry, status: "skipped", reason: "not_finished", detail: done.evidence };
+  }
+
+  // `paseo delete` is a HARD delete: the daemon's persisted timeline goes with the record, and that
+  // timeline is the only copy of the role's reasoning.  The run's substance does not depend on it —
+  // result files, reviews, findings and their `.done` sentinels are already on disk, and a rework
+  // brief reads the review file, never the agent — so this is about the trail, not the work.
+  //
+  // Default on.  Measured transcripts run 7-25 KB against the 170-270 MB of resident runtime the
+  // delete reclaims.  An EMPTY timeline is not an error and does not block anything; an export that
+  // FAILS does block its own delete, because losing a transcript is unrecoverable while leaving one
+  // agent resident until the task-complete pass is not.
+  let log = null;
+  if (exportLogs) {
+    const target = marker.file
+      ? path.join(path.dirname(marker.file), `${marker.name.replace(/^\./, "")}.log`)
+      : path.join(dir, "tasks", task, `agent-${agentId.slice(0, 8)}.log`);
+    let exported;
+    try {
+      exported = await exportTranscript(agentId, target, { timeoutMs });
+    } catch (e) {
+      exported = { status: "error", reason: "log_export_failed", detail: String(e && e.message ? e.message : e).slice(0, 200) };
+    }
+    if (exported && exported.status === "error") {
+      return { ...entry, status: "skipped", reason: `log_export_${exported.reason || "failed"}`, detail: exported.detail };
+    }
+    log = exported && exported.file ? exported.file : null;
+  }
+
+  let outcome;
+  try {
+    outcome = await deleteOne(agentId, { timeoutMs });
+  } catch (e) {
+    return { ...entry, status: "failed", reason: "delete_failed", detail: String(e && e.message ? e.message : e).slice(0, 200) };
+  }
+  if (!outcome || outcome.status === "error") {
+    return {
+      ...entry,
+      status: "failed",
+      reason: (outcome && outcome.reason) || "delete_failed",
+      detail: String((outcome && (outcome.err || outcome.detail)) || "").trim().slice(0, 200),
+    };
+  }
+  markMarkerReaped(marker, outcome.status, log);
+  return { ...entry, status: outcome.status, ...(log ? { log } : {}) };
+}
+
+// `recordedAgentAlive` fences the deleting cleanup by inspecting every id the sidecar records — and
+// an id this reaper deleted inspects as unreadable, which that function correctly reads as alive.
+// Without this note, a reaped task could never be `--cleanup-task --archive`d again: it would
+// refuse with `agent_alive` naming an agent that no longer exists.  The ids stay in `agentIds`,
+// which is the launch history and part of the cleanup output contract; `reapedAgentIds` says which
+// of them are gone.  Only a CONFIRMED delete is recorded, so a failed one still fences.
+//
+// A record that is absent or unreadable is left alone.  Finder tasks have no sidecar, and writing
+// one here would turn `workspace_record_missing` into `workspace_record_incomplete` for a later
+// cleanup.
+function noteReapedAgentIds(dir, task, ids, { read = readWorkspaceRecord, write = writeWorkspaceRecord } = {}) {
+  const gone = new Set((ids || []).filter((id) => typeof id === "string" && id.trim()));
+  if (gone.size === 0) return false;
+  const record = read(dir, task);
+  if (!record || record.invalid) return false;
+  // Narrowed to the sidecar's own agents, so the field means exactly what its name says: which of
+  // `agentIds` are gone.  A reviewer's id has no business here — its marker carries its own `reaped`
+  // block, and `recordedAgentAlive` never looks at an id the sidecar does not record.
+  const wanted = recordedAgentIds(record).filter((id) => gone.has(id));
+  if (wanted.length === 0) return false;
+  const previous = Array.isArray(record.reapedAgentIds) ? record.reapedAgentIds : [];
+  const next = [...new Set([...previous, ...wanted])];
+  if (next.length === previous.length) return false;
+  try {
+    write(dir, task, { ...record, reapedAgentIds: next });
+    return true;
+  } catch {
+    // Best effort: each marker's own `reaped` block is the durable record.
+    return false;
+  }
+}
+
+// Best effort, always.  A reaper that can throw is a reaper that can abort a run, and the run is
+// worth far more than the memory.  Nothing here rejects, nothing here changes the caller's result,
+// and every refusal and failure is named in the summary the caller reports.
+async function reapTaskAgents(
+  { dir, task, maxAttempt = null, self = null, exclude = [], exportLogs = true, extraAgentIds = [] },
+  dependencies = {},
+) {
+  const empty = { deleted: 0, alreadyGone: 0, skipped: 0, failed: 0, considered: 0, ineligible: 0, notes: [] };
+  try {
+    // MEASURED ONCE, BEFORE ANY WRITE OF OUR OWN.  `markerFinished`'s second condition is "nothing
+    // has been written where the roles write for ten minutes", and this reaper writes there itself:
+    // a transcript beside each marker and the marker's own reap record.  Sampled per agent it would
+    // reset its own clock and only ever reap the first candidate; sampled here it is one honest
+    // reading of the run's quiescence for the whole pass.  A directory that reads as never having
+    // been written counts as NOT quiet, because unknown must never be the case that deletes.
+    const newest = Math.max(
+      newestMtimeUnder(path.join(dir, "tasks", task)),
+      newestMtimeUnder(path.join(dir, "findings")),
+    );
+    const quietForMs = newest > 0 ? Date.now() - newest : 0;
+    const markers = readTaskMarkers(dir, task);
+    const known = new Set(markers.map((m) => m.agentId).filter(Boolean));
+    for (const id of extraAgentIds || []) {
+      if (typeof id !== "string" || !id.trim() || known.has(id)) continue;
+      known.add(id);
+      // No marker and therefore no attempt: eligible only for the task-complete pass.
+      markers.push({ file: null, name: `agent-${id.slice(0, 8)}`, attempt: null, agentId: id, reaped: null, record: null });
+    }
+    const { chosen, ineligible } = reapCandidates(markers, { maxAttempt, self, exclude });
+    const entries = [];
+    for (const marker of chosen) {
+      let entry;
+      try {
+        entry = await reapMarkerAgent(marker, { dir, task, exportLogs, quietForMs, ...dependencies });
+      } catch (e) {
+        entry = {
+          name: marker.name,
+          agentId: marker.agentId,
+          status: "failed",
+          reason: "reap_failed",
+          detail: String(e && e.message ? e.message : e).slice(0, 200),
+        };
+      }
+      entries.push(entry);
+    }
+    const count = (status) => entries.filter((e) => e.status === status).length;
+    const gone = entries.filter((e) => e.status === "deleted" || e.status === "gone").map((e) => e.agentId);
+    noteReapedAgentIds(dir, task, gone);
+    return {
+      deleted: count("deleted"),
+      alreadyGone: count("gone"),
+      skipped: count("skipped"),
+      failed: count("failed"),
+      considered: markers.length,
+      ineligible: ineligible.length,
+      // Only what a person needs to act on: a clean sweep reports counters and nothing else.
+      notes: entries.filter((e) => e.status === "skipped" || e.status === "failed"),
+    };
+  } catch (e) {
+    return { ...empty, error: String(e && e.message ? e.message : e).slice(0, 200) };
   }
 }
 
@@ -775,6 +1228,8 @@ async function modeRun(o) {
     return { result: "success", role: o.role, task: o.task, status: "alreadyComplete", output: out };
   }
 
+  const reapSettings = readReapConfig();
+  let reapSummary = null;
   let recordedWorkspace = null;
   let reworkWarning = null;
   let workspaceWarning = null;
@@ -800,8 +1255,9 @@ async function modeRun(o) {
   }
   const withReworkWarning = (result) => {
     const warnings = [reworkWarning, workspaceWarning].filter(Boolean);
-    if (warnings.length === 0) return result;
-    return { ...result, warning: warnings.length === 1 ? warnings[0] : warnings };
+    const annotated = reapSummary ? { ...result, reap: reapSummary } : result;
+    if (warnings.length === 0) return annotated;
+    return { ...annotated, warning: warnings.length === 1 ? warnings[0] : warnings };
   };
 
   let provider = roleCfg.provider;
@@ -892,6 +1348,30 @@ async function modeRun(o) {
   }
   const { file: agentFile, nonce: reservationNonce, reservation } = reservationResult;
 
+  // REAP POINT (a) — RETRY SUPERSEDES.  Attempt N is launching, so attempts 1..N-1 of this task are
+  // finished forever: their outputs were read and judged before this dispatch was issued, and their
+  // runtimes are pure resident cost.  Retries were 83 of the 200 agents in the run that froze the
+  // machine, and relaunching while the corpse stayed resident IS the death spiral, so this is where
+  // it breaks.  Reclaimed BEFORE the new agent is created, so peak memory never holds the superseded
+  // attempt and the live one at once.
+  //
+  // After the reservation, so a second runner cannot be mid-launch at this same generation.  Best
+  // effort: reapTaskAgents never throws, never changes what this function returns, and reports every
+  // refusal in the summary withReworkWarning attaches.
+  const reapSuperseded = async () => {
+    if (o.attempt <= 1 || !reapSettings.onRetry) return null;
+    const summary = await reapTaskAgents({
+      dir: o.dir,
+      task: o.task,
+      maxAttempt: o.attempt,
+      self: process.env.PASEO_AGENT_ID || null,
+      exportLogs: reapSettings.exportLogs,
+    });
+    reapSummary = reapSettings.invalid ? { ...summary, config: reapSettings.invalid } : summary;
+    return reapSummary;
+  };
+  await reapSuperseded();
+
   let agentId = null;
   let completionState = null;
   let launchTimedOut = false;
@@ -899,6 +1379,55 @@ async function modeRun(o) {
   let launched = null;
   // The stagger is outside the role deadline: the role gets its full configured working time.
   await staggerSameProvider(provider);
+  // The memory brake sits between the stagger and the deadline for the same reason the stagger
+  // does: waiting for room must not bill against the role's working time.
+  //
+  // WHAT THE WAIT IS AND IS NOT.  The reaper ran above, before the first check, and `onBlocked`
+  // runs it again before every sleep — and that re-run is not ceremonial, because `reapTaskAgents`
+  // re-inspects each superseded agent's liveness and re-reads its output from disk on every pass:
+  // an agent of THIS task that was still working on the first poll and sealed its output by the
+  // fourth is deleted on the fourth, inside the wait.  What the wait cannot do is reclaim anything
+  // this run did not launch.  On the state the incident produced — everything idle and resident,
+  // nothing of ours left to delete — every poll frees exactly zero, the wait is a bounded sleep,
+  // and this returns a named `memory_low` failure that nothing retries automatically.  That is the
+  // designed outcome, not a gap: on a responsive machine a named refusal beats both a stall and a
+  // launch into 0.8 GB free.  It is also why the wait is bounded rather than patient.
+  //
+  // The reservation is re-stamped on every poll and re-checked after: see restampReservation.
+  const headroom = await awaitMemoryHeadroom({
+    provider,
+    onBlocked: async (blocked) => {
+      restampReservation(agentFile, reservationNonce);
+      return reapSuperseded(blocked);
+    },
+  });
+  if (!headroom.ok) {
+    releaseReservation(agentFile, reservationNonce);
+    return withReworkWarning({
+      result: "failure",
+      reason: headroom.reason,
+      role: o.role,
+      task: o.task,
+      output: out,
+      provider,
+      detail: String(headroom.detail || "").slice(0, 400),
+    });
+  }
+  // The wait can outlast the sixty-second window in which `reserveLaunch` calls an id-less
+  // reservation "launching", so the claim is renewed and RE-VALIDATED before anything is created.
+  // Launching on a reservation another runner has already swept is how one role ends up with two
+  // agents and one of them referenced by nothing — unfindable, unreapable, resident until reboot.
+  if (!restampReservation(agentFile, reservationNonce)) {
+    return withReworkWarning({
+      result: "failure",
+      reason: "reservation_lost",
+      role: o.role,
+      task: o.task,
+      output: out,
+      provider,
+      detail: `the launch reservation was taken over while waiting ${headroom.waitedMs || 0} ms for memory; no agent was created`,
+    });
+  }
   const deadlineMs = Date.now() + parseDuration(o.timeout);
 
   // Every role launches through the payload-file bridge: the prompt never crosses a shell or a
@@ -1282,7 +1811,13 @@ function recordedAgentIds(record) {
 }
 
 async function recordedAgentAlive(record) {
+  // An id the reaper deleted inspects as unreadable, which the rule below reads as alive — so
+  // without this a reaped task could never be `--cleanup-task --archive`d again: it would refuse
+  // with `agent_alive` naming an agent that no longer exists.  Only ids confirmed gone are listed,
+  // so a delete that failed still fences.
+  const reaped = new Set(Array.isArray(record && record.reapedAgentIds) ? record.reapedAgentIds : []);
   for (const agentId of recordedAgentIds(record)) {
+    if (reaped.has(agentId)) continue;
     let state;
     try {
       state = await inspectLiveness(agentId);
@@ -1651,6 +2186,25 @@ async function main() {
     o.repo = path.resolve(o.repo);
     if (!existsSync(o.repo)) fail("repo_missing", o.repo);
     const out = await modeCleanup(o);
+    // REAP POINT (b) — TASK COMPLETE.  These four results are the orchestrator's proof that the
+    // task merged, and every agent of every attempt is then done: nothing downstream reads one
+    // again.  Here rather than inside modeCleanup on purpose — one site covers both cleanup modes,
+    // and the cleanup result is fully computed and written before anything is deleted, so a reaper
+    // failure cannot alter a cleanup outcome.
+    const cleanupReap = readReapConfig();
+    if (MERGED_CLEANUP_RESULTS.has(out.result) && cleanupReap.onTaskComplete) {
+      const record = readWorkspaceRecord(o.dir, o.task) || {};
+      out.reap = await reapTaskAgents({
+        dir: o.dir,
+        task: o.task,
+        maxAttempt: null,
+        self: process.env.PASEO_AGENT_ID || null,
+        exclude: Array.isArray(record.reapedAgentIds) ? record.reapedAgentIds : [],
+        exportLogs: cleanupReap.exportLogs,
+        extraAgentIds: recordedAgentIds(record),
+      });
+      if (cleanupReap.invalid) out.reap.config = cleanupReap.invalid;
+    }
     process.stdout.write(JSON.stringify(out, null, 2) + "\n");
     process.exit(out.result === "refused" ? 1 : 0);
   }

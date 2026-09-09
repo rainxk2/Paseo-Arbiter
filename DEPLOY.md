@@ -58,6 +58,17 @@ move: Paseo version, provider CLIs, configs, plugin registration).
   default and the `.example`/`.expensive` variants; they flow live only on a fresh machine that has
   no `~/.committee` yet, and even then file-by-file, never over an existing file. The md5 rule
   above deliberately does not apply to this row: these files are *expected* to differ.
+- **`~/.committee/limits.json` is operator state and is not part of that row.** It is the memory
+  brake's optional override file — `{"memory": {"minFreeMb": 3072, "minFreePct": 15, "reserveMb":
+  {"claude": 768, "codex": 512}, "enabled": true}}` — and **absent is the intended normal state**,
+  because the defaults compiled into the transport are themselves the guard. Nothing seeds it, no
+  deploy writes it, and `install.mjs` does not know about it. It is a separate file rather than a
+  key in the config row because memory is one machine-level fact shared by all three runners, and
+  because it answers a different question from the row: the row says who runs, this says what the
+  machine can carry. It is also the surface that takes effect on a *running* machine — a runner is
+  a grandchild of the Paseo daemon and inherits the environment the daemon started with, so the
+  `COMMITTEE_*` variables reach a hand-run runner but not one the daemon spawned, and the machinery
+  may never restart the daemon.
 
   The one sanctioned way settings travel between machines is the **operator folder**,
   `machinery/committee/config/operator/`: `node machinery/install.mjs --export-configs` copies a

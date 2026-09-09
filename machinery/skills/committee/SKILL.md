@@ -45,8 +45,29 @@ than as a memory.
 
 Members run as Paseo agents. When the Arbiter's own session is a Paseo agent, each member is created
 as its own subagent of it and appears in the Arbiter's subagent panel, so the user can open either
-member and watch it work while the round runs and read it afterwards. Members are left in place at
-the end of a round for that reason; archive them only when the user asks.
+member and watch it work while the round runs and read it afterwards.
+
+A member that finishes its turn goes idle and **its runtime process stays resident**. Two seats
+times ten rounds is twenty resident runtimes for one judgement, and a loop chain opens judgement
+after judgement; a machine has been frozen by exactly that accumulation. `paseo archive` — what
+`--archive` and `--stop-round` use — is a soft delete that frees none of it; `paseo delete` is the
+only operation that ends the runtime, and the runner does it for you. Members are left in place
+while their round runs and for `reap.keepRounds` finished rounds after it (default 1, so the pair
+whose evidence you are interpreting is always still openable). Older members are deleted once their
+evidence file is sealed on disk — non-empty, past the stub, with its `.done` sentinel beside it,
+which is the identical `submissionState` test that lets the next round open — **and** the member's
+own runtime reports a state that is not running; a member whose status cannot be read is left alone.
+The handoff file is deliberately not part of that test: a member may legitimately hand nothing on,
+and a reaper that waited for a file that need never exist would never reap. Each timeline is
+written first to
+`~/.committee/transcripts/<repo>/judgement-NNN/R<round>-<SEAT>.txt` — beside the pin, never inside
+the judgement directory, because a runtime transcript names its provider. Nothing downstream reads
+a member agent: the evidence file is the report, the handoff is hashed from disk, and a reopen
+opens a new judgement directory from a file path.
+
+`--reap` ends the recorded runtimes of a judgement on demand — `node SPAWN --dir DIR --judgement N
+--reap [--round N] [--seat cN]`. Use it after `--stop-round`, which archives without freeing
+anything. `--archive` and `--stop-round` are unchanged and still soft.
 
 ## Seat blinding
 
@@ -198,6 +219,16 @@ can additionally refuse with `fast_mode_unsupported`, `fast_mode_unsupported_pro
 `fast_mode_unsupported_model`, or `fast_mode_capability_unanswerable`; the capability probe runs
 only for fast seats. Fast is never included as a configuration field in spawn results, and
 successful results still carry no provider or model.
+
+A seat can also refuse before the launch for **memory**: `memory_low`, `memory_brake_held`,
+`memory_floor_unreachable`, or `memory_limit_invalid`. **A `memory_low` refusal is not a reason to
+retry.** No process was started; the machine is full, and relaunching beside the agents already
+resident is the death spiral that froze it. Wait for running work to finish, reduce concurrency, or
+reap. `memory_brake_held` means the operator is holding launches (`COMMITTEE_MEMORY_BRAKE=refuse`);
+`memory_floor_unreachable` and `memory_limit_invalid` are misconfiguration and want a person.
+
+A spawn result may carry `reaped`: a map of `round:seat` to a status word (`deleted`, `gone`,
+`error`, `skipped`) and the status of its exported transcript. Nothing in it names a provider.
 
 `alreadyRunning` is a duplicate-launch refusal. Its `detail` says what blocked the launch:
 `running` means stop that named member with `--stop-round`; `permission` means stop it and repair
@@ -717,13 +748,16 @@ with `maxRounds` at fifty-five minutes a round — the 45-minute member ceiling 
 minutes of Arbiter reading and writing between rounds, so a full judgement at the cap fits by
 default; an explicit `--judgement-timeout` is never overridden, as the arbiter-loop guide explains.
 
-Members are left in place after a round so the user can read them. Archive them only when the user
-asks:
+Members of the current round and of the last `reap.keepRounds` finished rounds are left in place so
+the user can read them; older ones the runner has already reaped, after saving their transcripts.
+Archiving is the soft operation and frees no memory; `--reap` is what ends a runtime:
 
 ```text
 node SPAWN --dir DIR --judgement 1 --archive
 node SPAWN --dir DIR --judgement 1 --round 2 --archive
 node SPAWN --dir DIR --judgement 1 --round 2 --seat c1 --archive
+node SPAWN --dir DIR --judgement 1 --reap
+node SPAWN --dir DIR --judgement 1 --round 2 --seat c1 --reap
 ```
 
 For a human-ended run, scale the close to what happened. Choose a full audit when any completed

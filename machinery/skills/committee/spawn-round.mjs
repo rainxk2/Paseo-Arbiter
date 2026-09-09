@@ -39,6 +39,7 @@ const {
   runPaseo, isPathShellSafe,
   readAgentState, inspectAgent, awaitCompletion, parseDuration, staggerSameProvider,
   SPAWN_STAGGER_MS, findAgentByLabels, assertFastMode, assertMaxRounds, sameProviderFamily,
+  awaitMemoryHeadroom, reapAgent, assertReapPolicy,
 } = T;
 
 async function launchFastAgent(options, dependencies) {
@@ -99,6 +100,17 @@ function readSeatsConfig() {
   // an absent key is the default, so a seat file from before the cap existed still reads as today.
   const cap = assertMaxRounds(cfg.maxRounds, "maxRounds");
   if (!cap.ok) fail("seats_config_invalid", `${p}: ${cap.reason}: ${cap.detail}`);
+  // The reaper policy is a top-level key beside the cap, and reads as the default when absent —
+  // and that default is ON, because the state this machinery was in before the setting existed is
+  // the state that filled 13.5 GB.
+  //
+  // Deliberately NOT validated with `fail` here, unlike `fast` and `maxRounds`.  `fail` is a
+  // process.exit, this function runs on every `modeSpawn`, and the reap key is optional: a typo in
+  // it would otherwise kill round 6 of a pinned, in-progress judgement — an outage caused by an
+  // operations knob that was not even asked for.  `readReapPolicy` reads it live, refuses a
+  // malformed value by falling back to the default, and NAMES itself in the spawn result, which is
+  // the same trade the orchestration runner makes for the same reason: for a memory guard,
+  // silently off is the failure mode that froze the machine, so a typo must be loud, not fatal.
   return cfg;
 }
 
@@ -119,6 +131,8 @@ function loadOrCreatePin(dir, judgement) {
       pin.reservations ||= {};
       pin.seals ||= {};
       pin.handoffs ||= {};
+      pin.reaped ||= {};
+      pin.orphans ||= [];
       for (const seat of SEATS) {
         const fast = assertFastMode(pin.seats?.[seat]?.fast, `pin.seats.${seat}.fast`);
         if (!fast.ok) fail("pin_fast_invalid", `${p}: ${fast.reason}: ${fast.detail}`);
@@ -146,6 +160,8 @@ function loadOrCreatePin(dir, judgement) {
     reservations: {},
     seals: {},
     handoffs: {},
+    reaped: {},
+    orphans: [],
     disclosed: false,
   };
   for (const seat of SEATS) {
@@ -425,6 +441,297 @@ async function sealSeat({ dir, judgement, round, seat, sealedBy }) {
   });
 }
 
+// ---------------------------------------------------------------- the member reaper
+
+// A Paseo agent that finishes its turn goes idle and keeps its runtime process. Two seats times ten
+// rounds is twenty resident member runtimes for one judgement at a couple of hundred megabytes
+// each, and a loop chain opens judgement after judgement. On the night this was written for the
+// machine froze with 561 processes holding 13.5 GB while the daemon reported nothing working at all.
+//
+// A member is finished when its EVIDENCE is sealed — non-empty, past the stub, its `.done` sentinel
+// present — which is `submissionState`, the same predicate that lets round N+1 open, and when its
+// runtime no longer reports a running state. The handoff is deliberately NOT part of that test: a
+// member may legitimately hand nothing forward, so waiting on a file that need never exist would
+// mean never reaping. NOTHING downstream reads the agent: predecessorHandoff
+// hashes FILES, the Arbiter reads FILES ("the evidence file is the report", and it never inspects a
+// member agent), and a reopen opens a NEW judgement directory seeded with a file path. Once a seat
+// is submitted its runtime is pure residency.
+//
+// It is also a correctness fix rather than only a memory one. modeSpawn refuses round N+1 with
+// `previous_evidence_changed` if a sealed evidence file's hash moved, and a member left alive after
+// its seal still has the permission mode and the path to move it. Killing the writer is what makes
+// the seal mean something.
+
+// Beside the pin, never inside the judgement directory, for the reason the pin itself gives: an
+// Arbiter diagnosing a failed round reads the judgement directory, and a runtime transcript names
+// its provider in tool namespaces, banners and voice. A transcript written there would defeat the
+// blinding that the labels, the titles, inspectHandoffBlinding and modeDisclose all maintain.
+function transcriptPath(dir, judgement, round, seat) {
+  const repo = path.basename(path.dirname(path.resolve(dir))) || "unknown";
+  return path.join(
+    committeeHome(),
+    "transcripts",
+    repo,
+    `judgement-${String(judgement).padStart(3, "0")}`,
+    `R${round}-${String(seat).toUpperCase()}.txt`,
+  );
+}
+
+// Read without readSeatsConfig, which exits the process when the seat file is missing: a later
+// round must not start failing because the seat file moved after the pin was frozen. An unreadable
+// file reads as the default, which reaps — the safe direction for memory. A PRESENT but malformed
+// policy is still refused by name, at the same boundary as fast and maxRounds, because that is an
+// explicit operator statement and must not be silently ignored.
+//
+// The policy is deliberately NOT frozen into the pin the way maxRounds and fast are. A round cap is
+// a fact a verdict states; a reaper policy is an operations knob, and an operator who discovers
+// memory pressure at round 6 must be able to turn it on for the judgement that is already running.
+// A MALFORMED POLICY MUST NOT BE ABLE TO KILL A JUDGEMENT.  This function runs on every modeSpawn
+// and on every blocked poll of the memory brake; `fail` is a process.exit, not a throw.  An earlier
+// shape of this code called it, which meant a stray character in an OPTIONAL key could terminate a
+// pinned round-6 spawn mid-judgement — the guard taking down the thing it was added to protect.
+// So a bad value falls back to the default and names itself in `invalid`, and the caller reports
+// that name; the operator hears about it without losing the run.
+function readReapPolicy() {
+  let cfg = null;
+  try {
+    cfg = JSON.parse(readFileSync(seatsConfigPath(), "utf8"));
+  } catch {
+    return { ...T.DEFAULT_REAP_POLICY };
+  }
+  const policy = assertReapPolicy(cfg && cfg.reap, "reap");
+  if (!policy.ok) return { ...T.DEFAULT_REAP_POLICY, invalid: policy.reason };
+  return policy.value;
+}
+
+// Export the timeline, end the runtime, and record what happened in the pin.
+//
+// THE TWO GATES ARE HERE, not at one caller, because every path that can delete a member goes
+// through this function: the between-rounds sweep, the terminal sweep after disclosure, and the
+// `--reap` mode a person can type by hand with no round and no disclosure behind it.  A gate that
+// lives in one caller is a gate the other two do not have.
+//
+//   SUBMITTED.  The seat's evidence is non-empty, is not the stub, and its sentinel exists — the
+//   identical predicate that lets the next round open.  This matters most exactly where it is
+//   easiest to forget: disclosure accepts `jNNN-error.md` as terminal, and that file is what gets
+//   written when a member timed out, produced nothing, or blocked on a permission prompt, which are
+//   the three states in which a member is most likely to still be resident and executing.
+//
+//   NOT LIVE.  `isLiveAgentStatus` on a fresh inspection, with an unreadable status counting as
+//   live, which is the rule every other decision in this runner already makes about a member.
+//
+// A member that fails either gate is SKIPPED with its pin entry untouched, so a later pass sees it
+// again.  Leaving a runtime resident costs memory; deleting a working member costs a person's
+// in-flight judgement with no way back.
+//
+// THE DELETE COMES FIRST; THE BOOKKEEPING FOLLOWS IT.  An earlier shape claimed the entry — removed
+// it from `pin.agents`, wrote `pin.reaped[key] = {status:"claimed"}` and SAVED — before calling the
+// delete, so a delete that failed left its error in `pin.reaped`, which nothing ever reads again:
+// both sweeps and `modeArchive` iterate `pin.agents`, from which the id was already gone.  Every
+// failed delete orphaned a runtime permanently.  The orchestration reaper had this right — it
+// returns before marking, leaving the marker for the next pass — and this now matches it.
+//
+// The `attempting` note is the residue of the concern that ordering answers.  A deleted id left in
+// `pin.agents` is read by guardSeat as an unreadable prior generation and would refuse that seat;
+// the window for that is now the milliseconds between a successful delete and the pin write, and
+// the note records that a delete was in flight for that key so the state is diagnosable rather than
+// mysterious.  A failed delete keeps its id in `pin.agents`, which is the whole point.
+async function reapSeat({ dir, judgement, round, seat, transcripts, liveness = inspectedAgentStatus }) {
+  const key = seatKey(round, seat);
+  // Read, do not claim.
+  const found = await withPinLock(dir, judgement, async () => {
+    const latest = loadOrCreatePin(dir, judgement);
+    return { agentId: pinAgentId(latest.agents[key]) };
+  });
+  if (!found) return { status: "skipped", reason: "pin_lock_unavailable" };
+  if (!found.agentId) return { status: "none" };
+
+  if (submissionState(dir, round, seat) !== "submitted") {
+    return { status: "skipped", reason: "not_submitted" };
+  }
+  let state;
+  try {
+    state = await liveness(found.agentId);
+  } catch {
+    state = { status: null, error: "unreadable" };
+  }
+  state = state || { status: null, error: "unreadable" };
+  if (!state.status) return { status: "skipped", reason: "liveness_unreadable" };
+  if (isLiveAgentStatus(state.status)) return { status: "skipped", reason: "alive" };
+
+  await withPinLock(dir, judgement, async () => {
+    const latest = loadOrCreatePin(dir, judgement);
+    latest.reaped ||= {};
+    latest.reaped[key] = { agentId: found.agentId, at: Date.now(), status: "attempting" };
+    savePin(dir, judgement, latest);
+  });
+
+  const outcome = await reapAgent(found.agentId, {
+    ...(transcripts ? { transcriptFile: transcriptPath(dir, judgement, round, seat) } : {}),
+    timeoutMs: LAUNCH_TIMEOUT_MS,
+  });
+  const ended = outcome.status === "deleted" || outcome.status === "gone";
+  const record = {
+    agentId: found.agentId,
+    at: Date.now(),
+    status: outcome.status,
+    ...(outcome.reason ? { reason: outcome.reason } : {}),
+    transcript: outcome.transcript ? outcome.transcript.status : "skipped",
+  };
+  await withPinLock(dir, judgement, async () => {
+    const latest = loadOrCreatePin(dir, judgement);
+    latest.reaped ||= {};
+    latest.reaped[key] = record;
+    // Only a CONFIRMED end retires the id. A failure leaves it exactly where the next pass looks.
+    if (ended && pinAgentId(latest.agents[key]) === found.agentId) delete latest.agents[key];
+    savePin(dir, judgement, latest);
+  });
+  // Blinded, like every other answer this runner gives: a round:seat key, a status word, and the
+  // transcript's status word. No id, no path, no provider.
+  return { status: outcome.status, transcript: record.transcript };
+}
+
+// A displaced dispatch is a leak with no owner. `--stop-round` archives a member without ending its
+// runtime, the seat is relaunched, and recordAgent overwrites the pin entry — after which nothing
+// in the system knows that id. Whoever displaces an id parks it here; the reaper drains the list.
+//
+// READ THE LIST, DO NOT EMPTY IT.  The first shape of this function set `pin.orphans = []` under
+// the lock before any delete, so a delete that failed took its orphan off the only list anybody
+// would ever consult — the same defect as claiming a seat before deleting it, and with the same
+// consequence: a runtime resident until the machine reboots, referenced by nothing.  Entries are
+// removed one at a time, and only after the delete they name has been confirmed.
+//
+// An orphan gets the liveness gate too.  `--stop-round` archives a member without ending its
+// runtime, and archived is not the same as finished; if the id inspects as live, or cannot be
+// inspected at all, it stays on the list.  It gets no submission gate, because its seat has been
+// relaunched and the files under that key belong to its successor.
+async function reapOrphans({ dir, judgement, transcripts, liveness = inspectedAgentStatus }) {
+  const claimed = await withPinLock(dir, judgement, async () => {
+    const latest = loadOrCreatePin(dir, judgement);
+    return Array.isArray(latest.orphans) ? latest.orphans.slice() : [];
+  });
+  if (!claimed || claimed.length === 0) return 0;
+  let ended = 0;
+  const retire = new Set();
+  for (let i = 0; i < claimed.length; i++) {
+    const orphan = claimed[i];
+    const agentId = pinAgentId(orphan && orphan.agentId);
+    if (!agentId) {
+      // Nothing to delete and nothing to wait for: an entry with no readable id would otherwise sit
+      // on the list forever.
+      retire.add(orphan);
+      continue;
+    }
+    let state;
+    try {
+      state = await liveness(agentId);
+    } catch {
+      state = { status: null, error: "unreadable" };
+    }
+    state = state || { status: null, error: "unreadable" };
+    if (!state.status || isLiveAgentStatus(state.status)) continue;
+    const parts = String((orphan && orphan.key) || "").split(":");
+    const file =
+      transcripts && parts.length === 2
+        ? `${transcriptPath(dir, judgement, parts[0], parts[1])}.orphan-${i}.txt`
+        : null;
+    const outcome = await reapAgent(agentId, {
+      ...(file ? { transcriptFile: file } : {}),
+      timeoutMs: LAUNCH_TIMEOUT_MS,
+    }).catch(() => ({ status: "error" }));
+    if (outcome.status === "deleted" || outcome.status === "gone") {
+      ended++;
+      retire.add(orphan);
+    }
+  }
+  if (retire.size > 0) {
+    await withPinLock(dir, judgement, async () => {
+      const latest = loadOrCreatePin(dir, judgement);
+      const gone = new Set([...retire].map((o) => pinAgentId(o && o.agentId)).filter(Boolean));
+      const dropNoId = [...retire].some((o) => !pinAgentId(o && o.agentId));
+      latest.orphans = (Array.isArray(latest.orphans) ? latest.orphans : []).filter((o) => {
+        const id = pinAgentId(o && o.agentId);
+        if (!id) return !dropNoId;
+        return !gone.has(id);
+      });
+      savePin(dir, judgement, latest);
+    });
+  }
+  return ended;
+}
+
+// Which completed rounds are old enough to reap, given the round now opening. `keepRounds` is the
+// number of finished rounds whose members stay: 1 keeps the pair whose evidence the Arbiter is
+// interpreting right now, which is the pair a person opens in the subagent panel; 0 keeps none.
+function reapableRounds(round, keepRounds) {
+  const highest = Number(round) - 1 - Math.max(0, Number(keepRounds) || 0);
+  const rounds = [];
+  for (let r = 1; r <= highest; r++) rounds.push(r);
+  return rounds;
+}
+
+async function reapCompletedRounds({ dir, judgement, round, policy }) {
+  const active = policy || readReapPolicy();
+  if (!active || active.members !== "sealed") return undefined;
+  const reaped = {};
+  for (const r of reapableRounds(round, active.keepRounds)) {
+    for (const seat of SEATS) {
+      // Never reap a member whose files are not sealed on disk. This is the same predicate that
+      // lets a round open, and it is checked from the filesystem rather than from pin.seals so that
+      // a pin written before seals existed still reaps.
+      if (submissionState(dir, r, seat) !== "submitted") continue;
+      const outcome = await reapSeat({ dir, judgement, round: r, seat, transcripts: active.transcripts })
+        .catch(() => ({ status: "error", reason: "reap_failed" }));
+      if (outcome.status !== "none") reaped[seatKey(r, seat)] = outcome;
+    }
+  }
+  const orphans = await reapOrphans({ dir, judgement, transcripts: active.transcripts }).catch(() => 0);
+  if (orphans > 0) reaped.orphans = orphans;
+  return Object.keys(reaped).length ? reaped : undefined;
+}
+
+// Everything still recorded, whatever round it belongs to. Used after disclosure — when the
+// judgement is over, the last members are pure residency, and nothing will read one again — and by
+// the `--reap` mode.
+//
+// It applies NO gate of its own, and it must not: every id it names goes through `reapSeat`, which
+// refuses an unsubmitted seat and refuses a member whose runtime is live or unreadable.  That is
+// what makes this safe to reach from a bare `--reap` with no round and no disclosure behind it, and
+// safe to run after a disclosure that accepted `jNNN-error.md` — the case where a member is most
+// likely to be mid-turn.  An earlier shape deleted every id in `pin.agents` unconditionally here,
+// which is the one thing this whole mechanism must never do.
+async function reapJudgement({ dir, judgement, round, seat, policy }) {
+  const active = policy || readReapPolicy();
+  if (active.members !== "sealed") return undefined;
+  const pin = existsSync(pinPath(dir, judgement)) ? loadOrCreatePin(dir, judgement) : null;
+  if (!pin) return undefined;
+  const reaped = {};
+  for (const key of Object.keys(pin.agents || {})) {
+    const [r, s] = key.split(":");
+    if (round && String(round) !== r) continue;
+    if (seat && seat !== s) continue;
+    const outcome = await reapSeat({ dir, judgement, round: r, seat: s, transcripts: active.transcripts })
+      .catch(() => ({ status: "error", reason: "reap_failed" }));
+    if (outcome.status !== "none") reaped[key] = outcome;
+  }
+  const orphans = await reapOrphans({ dir, judgement, transcripts: active.transcripts }).catch(() => 0);
+  if (orphans > 0) reaped.orphans = orphans;
+  return Object.keys(reaped).length ? reaped : undefined;
+}
+
+// Ends recorded member runtimes for this judgement. `paseo archive` — what `--archive` and
+// `--stop-round` use — is a soft delete that leaves the process resident; this is the operation
+// that returns the memory, and it is a hard delete, so the timeline is exported first.
+async function modeReap({ dir, judgement, round, seat }) {
+  const reaped = await reapJudgement({ dir, judgement, round, seat });
+  return {
+    result: "success",
+    judgement: Number(judgement),
+    ...(round ? { round: Number(round) } : {}),
+    seats: reaped || {},
+  };
+}
+
 // Decides whether the same seat's previous-round handoff is handed to the member about to launch.
 // It goes only to the same seat: cross-seat transfer is the round document's job, verbatim and
 // Arbiter-controlled, and a cross-seat handoff would collapse the independence the rounds exist to
@@ -593,6 +900,14 @@ async function recordAgent({ dir, judgement, round, seat, pin, agentId }) {
   const key = seatKey(round, seat);
   const current = await withPinLock(dir, judgement, async () => {
     const latest = loadOrCreatePin(dir, judgement);
+    // A relaunch after --stop-round archives the old member without ending its runtime, and this
+    // assignment is the last moment anything in the system knows that id. Park it rather than drop
+    // it: an unreferenced runtime is the committee's shape of the death spiral.
+    const displaced = pinAgentId(latest.agents[key]);
+    if (displaced && displaced !== agentId) {
+      latest.orphans ||= [];
+      latest.orphans.push({ agentId: displaced, key, at: Date.now() });
+    }
     latest.agents[key] = agentId;
     const reservation = latest.reservations && latest.reservations[key];
     if (reservation && typeof reservation === "object") reservation.agentId = agentId;
@@ -798,6 +1113,31 @@ async function spawnSeat({ dir, judgement, round, seat, pin, workspace, timeout,
   // Both seats may share a provider, and two of its processes booting together corrupt the state
   // database they share. The committee staggered this by hand before the runner did it.
   await staggerSameProvider(cfg.provider);
+  // The memory brake stands here for the same reason the stagger does, and before the deadline for
+  // the same reason: waiting for room must not bill against the member's working time.
+  //
+  // WHAT THE WAIT CAN RECLAIM, EXACTLY. The reaper ran once at the top of modeSpawn before any seat
+  // reached this point, and `onBlocked` runs it again before every sleep. That re-run earns its
+  // place only because `reapCompletedRounds` re-reads `submissionState` from disk and re-inspects
+  // each member's status on every pass: a member of an earlier round that was still finishing on
+  // the first poll, and sealed its evidence by the fourth, is deleted on the fourth and its memory
+  // is genuinely returned inside this wait. It reclaims NOTHING ELSE — not another judgement's
+  // members, not the orchestration runner's roles, not an agent this judgement never launched. On
+  // the state the incident produced, every poll frees zero, the wait is a bounded sleep, and this
+  // returns a named refusal that nothing retries. That is deliberate: on a responsive machine a
+  // named `memory_low` beats a stalled judgement, and beats launching a member into 0.8 GB free.
+  const headroom = await awaitMemoryHeadroom({
+    provider: cfg.provider,
+    onBlocked: () => reapCompletedRounds({ dir, judgement, round }),
+  });
+  if (!headroom.ok) {
+    try {
+      await releaseReservation({ dir, judgement, round, seat, pin, nonce });
+    } catch {
+      // The reservation expires on its own; preserve the named pre-launch refusal.
+    }
+    return { seat, status: headroom.reason, detail: String(headroom.detail || "").slice(0, 400) };
+  }
   // The role deadline starts after the courtesy stagger, so waiting for another seat does not bill
   // against the member's working time.
   const deadlineMs = Date.now() + parseDuration(timeout);
@@ -968,6 +1308,13 @@ async function modeSpawn(opts) {
   }
   // Every gate passed: only now does a fresh judgement get its pin, freezing seats and cap.
   let pin = pinned ?? loadOrCreatePin(dir, judgement);
+  // Free the previous generations' runtimes BEFORE this round allocates its own. The ordering is
+  // the whole point: a reap after the launch returns memory nothing was waiting for, and the launch
+  // is the moment of peak pressure.
+  // Read once here so a malformed optional `reap` key is reported in this result rather than
+  // silently swallowed — the loud-but-not-fatal half of the trade readReapPolicy makes.
+  const reapPolicy = readReapPolicy();
+  const reaped = await reapCompletedRounds({ dir, judgement, round: n, policy: reapPolicy });
 
   const wanted = opts.seat ? [opts.seat] : SEATS;
   const seats = {};
@@ -1035,7 +1382,15 @@ async function modeSpawn(opts) {
 
   const submitted = Object.values(seats).filter((s) => s.status === "submitted" || s.status === "alreadySubmitted");
   const result = submitted.length === wanted.length ? "success" : submitted.length > 0 ? "partial" : "failure";
-  return { result, judgement: Number(judgement), round: Number(round), maxRounds: pin.maxRounds, seats };
+  return {
+    result,
+    judgement: Number(judgement),
+    round: Number(round),
+    maxRounds: pin.maxRounds,
+    seats,
+    ...(reaped ? { reaped } : {}),
+    ...(reapPolicy.invalid ? { reapConfig: reapPolicy.invalid } : {}),
+  };
 }
 
 // A pure read of the round's seat states, plus the seal of any submitted seat the runner has not
@@ -1275,6 +1630,7 @@ function parseArgs(argv) {
     else if (a === "--liveness") o.mode = "liveness";
     else if (a === "--archive") o.mode = "archive";
     else if (a === "--stop-round") o.mode = "stop-round";
+    else if (a === "--reap") o.mode = "reap";
     else if (a === "--disclose-seats") o.mode = "disclose";
     else fail("bad_argument", `Unknown argument: ${a}`);
   }
@@ -1310,7 +1666,31 @@ async function main() {
   else if (mode === "liveness") out = await modeLiveness(o);
   else if (mode === "archive") out = await modeArchive(o);
   else if (mode === "stop-round") out = await modeStopRound(o);
-  else out = modeDisclose(o);
+  else if (mode === "reap") out = await modeReap(o);
+  else {
+    out = modeDisclose(o);
+    // PRINT BEFORE REAPING.  Disclosure is once-only: it flips `pin.disclosed`, and a re-run answers
+    // `already_disclosed` and exits 1 even though the verdict file on disk is perfectly correct. So
+    // the seat mapping this mode exists to produce — the only moment the blinding is lifted — has
+    // exactly one chance to reach the operator, and it must not be held behind a reap loop that
+    // spends a `paseo logs` and a `paseo delete` per member. An earlier shape printed afterwards,
+    // and a Ctrl-C or a timeout anywhere in that loop destroyed the output permanently.
+    //
+    // The reap's own summary goes to stderr rather than joining the object: stdout carries exactly
+    // one JSON document, which is what every reader of this runner parses.
+    process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+    // The last members die with the blinding. Disclosure runs exactly once, after the terminal file
+    // exists, and after it nothing in the judgement reads a member again — so this is the one place
+    // that can end a final round's runtimes without guessing whether another round is coming.
+    // Every id still goes through reapSeat's submitted-and-not-live gates: a disclosure that
+    // accepted `jNNN-error.md` is exactly where a member may still be executing.
+    // modeDisclose itself stays synchronous and untouched: the tests lift and call it directly.
+    if (out.result === "success") {
+      const reaped = await reapJudgement(o).catch(() => undefined);
+      if (reaped) process.stderr.write(`reaped ${JSON.stringify(reaped)}\n`);
+    }
+    process.exit(out.result === "failure" ? 1 : 0);
+  }
 
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");
   process.exit(out.result === "failure" ? 1 : 0);

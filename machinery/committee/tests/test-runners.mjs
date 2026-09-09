@@ -2280,6 +2280,8 @@ section("every launch rides the bridge: config boundaries, payload threading, an
   let cliSeatCalls = 0;
   let seatShellGuards = 0;
   let seatReservationsReleased = 0;
+  let seatBrakeChecks = 0;
+  let seatReapCalls = 0;
   const seatLaunches = [];
   const makeSpawnSeat = (overrides = {}) => new Function(
     "memberSkillInstalled",
@@ -2289,6 +2291,8 @@ section("every launch rides the bridge: config boundaries, payload threading, an
     "assertShellSafe",
     "resolvePaseo",
     "staggerSameProvider",
+    "awaitMemoryHeadroom",
+    "reapCompletedRounds",
     "parseDuration",
     "restampReservation",
     "runPaseo",
@@ -2310,6 +2314,8 @@ section("every launch rides the bridge: config boundaries, payload threading, an
     () => { seatShellGuards++; return { ok: true }; },
     () => "paseo",
     async () => {},
+    overrides.awaitMemoryHeadroom ?? (async () => { seatBrakeChecks++; return { ok: true }; }),
+    async () => { seatReapCalls++; return undefined; },
     () => 60000,
     async () => {},
     async () => {
@@ -2408,6 +2414,30 @@ section("every launch rides the bridge: config boundaries, payload threading, an
   eq(modellessFast.status, "fast_mode_capability_unanswerable", "a fast seat without a model is refused before the bridge");
   eq(bridgeSeatCalls, bridgeCallsBefore, "  and the bridge is never called for it");
 
+  // ---- the memory brake, plumbed. Every seat launch consults it, and a refusal is a named
+  // pre-launch failure that releases the reservation and never reaches the bridge — no process is
+  // started, so the machinery must not read it as a reason to retry.
+  check(seatBrakeChecks > 0, "every seat launch asks the memory brake for room first");
+  const brakedBridgeBefore = bridgeSeatCalls;
+  const brakedReleasesBefore = seatReservationsReleased;
+  const brakedSeat = makeSpawnSeat({
+    awaitMemoryHeadroom: async () => ({
+      ok: false,
+      reason: "memory_low",
+      waitable: true,
+      detail: "819 MB usable (819 free less 0 in flight) is under the 3840 MB a claude launch needs",
+    }),
+  });
+  const brakedResult = await brakedSeat(seatArgs({
+    seats: { c1: { provider: "claude", model: "sonnet", fast: false } },
+    agents: {},
+    reservations: {},
+  }));
+  eq(brakedResult.status, "memory_low", "a seat refused for memory fails by the brake's own name");
+  check(String(brakedResult.detail || "").includes("819 MB usable"), "  carrying the arithmetic the operator will ask for", brakedResult.detail);
+  eq(bridgeSeatCalls, brakedBridgeBefore, "  and no member is created");
+  eq(seatReservationsReleased - brakedReleasesBefore, 1, "  and the reservation it took is released");
+
   // ---- the loop driver, driven the same way, plus the anti-drift comparison. The options the
   // driver hands the bridge are compared against the SHIPPED builder for the same stage: a second
   // copy of the payload built inside runDriver, or a key added after the call, shows up here as an
@@ -2415,6 +2445,7 @@ section("every launch rides the bridge: config boundaries, payload threading, an
   // CLI vector left all 329 runner checks green while the real launch overran its budget.
   let bridgeDriverCalls = 0;
   let cliDriverCalls = 0;
+  let driverBrakeChecks = 0;
   const driverLaunches = [];
   const loopLaunchOptions = new Function(`${lift(loop, "driverLaunchOptions")}; return driverLaunchOptions;`)();
   const makeRunDriver = (overrides = {}) =>
@@ -2424,6 +2455,7 @@ section("every launch rides the bridge: config boundaries, payload threading, an
       "resolvePaseo",
       "driverLaunchOptions",
       "staggerSameProvider",
+      "awaitMemoryHeadroom",
       "parseDuration",
       "runPaseo",
       "lastJsonObject",
@@ -2442,6 +2474,7 @@ section("every launch rides the bridge: config boundaries, payload threading, an
       () => "paseo",
       loopLaunchOptions,
       async () => {},
+      overrides.awaitMemoryHeadroom ?? (async () => { driverBrakeChecks++; return { ok: true }; }),
       () => 60000,
       async () => {
         cliDriverCalls++;
@@ -2491,6 +2524,17 @@ section("every launch rides the bridge: config boundaries, payload threading, an
   eq(cliDriverCalls, 0, "a fast-off loop stage never touches paseo run");
   const offDriverLaunch = driverLaunches[driverLaunches.length - 1];
   check(offDriverLaunch && offDriverLaunch.options.fast === false, "the fast-off stage payload records fast as explicitly off");
+
+  // The same brake in front of the driver's own stages. An arbiter launched into 0.8 GB free is the
+  // launch that took the machine down.
+  check(driverBrakeChecks > 0, "every loop stage asks the memory brake for room first");
+  const brakedDriverBefore = bridgeDriverCalls;
+  const brakedDriver = await makeRunDriver({
+    awaitMemoryHeadroom: async () => ({ ok: false, reason: "memory_low", waitable: true, detail: "819 MB usable" }),
+  })(stageArgs(offCfg));
+  eq(brakedDriver.ok, false, "a stage refused for memory does not launch");
+  eq(brakedDriver.reason, "memory_low", "  and fails by the brake's own name");
+  eq(bridgeDriverCalls, brakedDriverBefore, "  with no agent created");
   eq(
     JSON.stringify(offDriverLaunch && offDriverLaunch.options),
     JSON.stringify(loopLaunchOptions({
@@ -3228,6 +3272,956 @@ section("runners — provider difference is judged by family, not id");
   check(!/provider === first|alt === first/.test(role), "no id-equality check survives in the independent branch");
   const committee = src("committee/spawn-round.mjs");
   check(/sameProviderFamily\(pin\.seats\.c1\.provider, pin\.seats\.c2\.provider\)/.test(committee), "the seat disclosure reports a shared provider by family");
+}
+
+// ---------------------------------------------------------------- the memory brake at the launch sites
+
+// The brake's arithmetic is tested in the transport suite with injected readings. What has to be
+// true HERE is that each runner actually stands it in front of its launch, in the right place, and
+// does the right thing with a refusal — releases what the launch reserved, names the failure, and
+// never reaches the bridge.
+section("runners — the memory brake stands between the stagger and the deadline");
+{
+  const role = src("orchestration/run-role.mjs");
+  const committee = src("committee/spawn-round.mjs");
+  const loop = src("arbiter-loop/loop-run.mjs");
+
+  // Waiting for room must not bill against the role's working time — the same reason the stagger
+  // sits where it does, which all three runners already carry a comment about. Placed after the
+  // deadline, up to a hundred seconds of waiting would be silently taken from the worker.
+  for (const [name, body] of [
+    ["role runner", lift(role, "modeRun")],
+    ["seat runner", lift(committee, "spawnSeat")],
+    ["loop driver", lift(loop, "runDriver")],
+  ]) {
+    const stagger = body.indexOf("staggerSameProvider(");
+    const brake = body.indexOf("awaitMemoryHeadroom(");
+    const deadline = body.indexOf("const deadlineMs = Date.now()");
+    check(stagger >= 0 && brake > stagger, `the ${name} checks memory after the provider stagger`, `${stagger} ${brake}`);
+    check(brake >= 0 && deadline > brake, `  and before the deadline, so the wait is not billed to the worker`, `${brake} ${deadline}`);
+  }
+
+  // The reaper runs before the first check AND again on every blocked one, wherever the runner has
+  // something of its own to reap. A brake that waited without running it would be waiting for
+  // something no other process is doing.
+  check(/onBlocked: async \(blocked\) => \{[\s\S]*?reapSuperseded\(blocked\)/.test(lift(role, "modeRun")), "the role runner reaps again on every blocked check");
+  check(/await reapSuperseded\(\);/.test(lift(role, "modeRun")), "  having already reaped once before the first one");
+  check(/onBlocked: \(\) => reapCompletedRounds\(/.test(lift(committee, "spawnSeat")), "the seat runner reaps completed rounds on every blocked check");
+  check(/reapCompletedRounds\(/.test(lift(committee, "modeSpawn")), "  and modeSpawn reaps before any seat reaches the brake");
+}
+
+// ---------------------------------------------------------------- D3: the wait's claim matches the code
+
+// The three comments that used to say the reaper "runs again on every blocked re-check" — as
+// though re-running it were the same thing as reclaiming memory — were false in the only state that
+// matters. A traced run showed the reaper freeing nothing on polls 2..6 in both runners, and on the
+// measured freeze state (everything idle-resident, nothing of this run left to delete) a bounded
+// wait with a reaper is a bounded SLEEP. What is shipped now: the wait can reclaim an agent of THIS
+// run that finished mid-wait, and it can reclaim nothing else, and when it reclaims nothing the run
+// ends in a named refusal with no automatic recovery. The comments say exactly that.
+section("D3 — the brake's wait says what it does: it reclaims this run's own finished agents, and nothing else");
+{
+  const role = src("orchestration/run-role.mjs");
+  const committee = src("committee/spawn-round.mjs");
+  const loop = src("arbiter-loop/loop-run.mjs");
+  const transport = readFileSync(TEST_ROOTS.transport, "utf8");
+
+  // Each of the four sites states the limit rather than implying there is none.
+  for (const [name, body] of [
+    ["the role runner", lift(role, "modeRun")],
+    ["the seat runner", lift(committee, "spawnSeat")],
+    ["the loop driver", lift(loop, "runDriver")],
+  ]) {
+    check(
+      /reclaim (anything|nothing)|CANNOT reclaim|frees zero|exactly a sleep|EXACTLY A SLEEP/i.test(body),
+      `${name} says what the wait cannot reclaim`,
+    );
+    check(/bounded sleep|named refusal|named `memory_low`|EXACTLY A SLEEP/i.test(body), `  and that a machine freeing nothing ends in a named refusal`);
+  }
+  check(/nothing retries|no automatic recovery|nothing retries automatically/i.test(lift(role, "modeRun")), "the role runner says the refusal is not retried for you");
+  check(
+    /CANNOT reclaim anything else|cannot reclaim anything else/i.test(transport.slice(transport.indexOf("The gate with a bounded wait"), transport.indexOf("export async function awaitMemoryHeadroom"))),
+    "and the transport's own contract carries the same limit",
+  );
+
+  // A driver stage passes no reaper at all, so its wait is a sleep and the comment must not pretend
+  // otherwise. This is the one the old text was most wrong about.
+  const driver = lift(loop, "runDriver");
+  check(!/runs again on every blocked/.test(driver), "the loop driver no longer claims a reaper runs during its wait");
+  check(/no `onBlocked` is passed|nothing of its own to reap/.test(driver), "  it says it has nothing to reap and passes no reaper");
+
+  // The behaviour the honest text describes: on the freeze state the wait ends by name, and says
+  // how long it spent.
+  const starved = await TRANSPORT.awaitMemoryHeadroom({
+    provider: "claude",
+    limits: TRANSPORT.readMemoryLimits({ env: {}, file: path.join(os.tmpdir(), "no-such-limits.json") }),
+    attempts: 4,
+    pollMs: 1000,
+    read: () => ({ freeBytes: 0.8 * 1024 * 1024 * 1024, totalBytes: 15.92 * 1024 * 1024 * 1024 }),
+    inFlight: () => 0,
+    grant: () => ({ ok: true }),
+    sleepFn: async () => {},
+    providers: {},
+    onBlocked: async () => {
+      /* the freeze state: nothing of this run is reapable, so every poll frees zero */
+    },
+  });
+  eq(starved.ok, false, "on the freeze state the wait frees nothing and refuses");
+  eq(starved.reason, "memory_low", "  by name");
+  eq(starved.waitedMs, 3000, "  after exactly its bounded sleep");
+}
+
+// ---------------------------------------------------------------- orchestration: the runtime reaper
+
+section("orchestration — the reaper's delete-set rule");
+{
+  const s = src("orchestration/run-role.mjs");
+  const reapCandidates = new Function(`${lift(s, "reapCandidates")}; return reapCandidates;`)();
+  const marker = (name, attempt, agentId, extra = {}) => ({ name, attempt, agentId, reaped: null, file: `/d/${name}`, record: {}, ...extra });
+
+  // A rework at attempt 2 supersedes attempt 1's implementer and BOTH of its reviewers — three
+  // agents per rework, per task, freed before the replacement allocates.
+  const task = [
+    marker(".agent-implementer", 1, "ag-i1"),
+    marker(".agent-reviewer-1", 1, "ag-r1"),
+    marker(".agent-reviewer-2", 1, "ag-r2"),
+    marker(".agent-implementer-a2", 2, "ag-i2"),
+    marker(".agent-reviewer-1-a2", 2, "ag-r1b"),
+  ];
+  const retry = reapCandidates(task, { maxAttempt: 2 });
+  eq(retry.chosen.map((m) => m.agentId).join(","), "ag-i1,ag-r1,ag-r2", "attempt 2 supersedes exactly attempt 1, all three roles");
+  check(
+    retry.ineligible.every((e) => e.reason === "current_or_later_attempt"),
+    "  and nothing at attempt 2 or later is touched — reviewer-1 A2 must not delete reviewer-2 A2",
+  );
+
+  const complete = reapCandidates(task, { maxAttempt: null });
+  eq(complete.chosen.length, 5, "a merged task reaps every attempt");
+
+  // A role runner runs INSIDE an agent. The delete set is built only from this task's own markers,
+  // so the caller is structurally unreachable — but a structural argument is not a guard.
+  const self = reapCandidates(task, { maxAttempt: null, self: "ag-i2" });
+  check(!self.chosen.some((m) => m.agentId === "ag-i2"), "the caller's own agent is never in the delete set");
+  eq(self.ineligible.find((e) => e.agentId === "ag-i2").reason, "self", "  and says why");
+
+  eq(reapCandidates([marker(".agent-finder", 1, null)], { maxAttempt: null }).chosen.length, 0, "a marker whose launch never returned an id has nothing to delete");
+  eq(reapCandidates([marker(".agent-finder", 1, null)], { maxAttempt: null }).ineligible[0].reason, "no_agent_id", "  named");
+
+  // An id recovered from .workspace.json carries no attempt. Guessing one would let the retry pass
+  // delete a live agent, so it waits for the task-complete pass instead.
+  const unattributed = [{ file: null, name: "agent-04b20d64", attempt: null, agentId: "ag-x", reaped: null, record: null }];
+  eq(reapCandidates(unattributed, { maxAttempt: 3 }).chosen.length, 0, "an id with no readable attempt is never chosen under an attempt filter");
+  eq(reapCandidates(unattributed, { maxAttempt: null }).chosen.length, 1, "  and is picked up at task-complete, where there is no filter");
+
+  const already = [marker(".agent-implementer", 1, "ag-i1", { reaped: { status: "deleted" } })];
+  eq(reapCandidates(already, { maxAttempt: null }).chosen.length, 0, "a marker a previous pass confirmed deleted is skipped before any CLI call");
+  eq(reapCandidates([marker(".agent-implementer", 1, "ag-i1")], { maxAttempt: null, exclude: ["ag-i1"] }).chosen.length, 0, "so is an id the sidecar already records as reaped");
+  eq(
+    reapCandidates([marker(".agent-implementer", 1, "ag-i1"), marker(".agent-implementer-a2", 1, "ag-i1")], { maxAttempt: null }).chosen.length,
+    1,
+    "one id recorded by two markers is deleted once",
+  );
+}
+
+section("orchestration — the reaper's configuration, and its panic switch");
+{
+  const s = src("orchestration/run-role.mjs");
+  const body = [
+    s.slice(s.indexOf("const REAP_DEFAULTS"), s.indexOf("\n", s.indexOf("const REAP_DEFAULTS"))),
+    lift(s, "readReapConfig"),
+    "return readReapConfig;",
+  ].join("\n");
+  const make = (roles) =>
+    new Function("rolesConfigPath", body)(() => "D:\\roles.json")({
+      env: roles.env || {},
+      exists: () => roles.exists !== false,
+      read: () => (typeof roles.text === "string" ? roles.text : JSON.stringify(roles.json ?? {})),
+    });
+
+  // Absent means ON, the way an absent maxRounds means the default rather than "no cap". The
+  // operator's live roles.json predates this setting, and a machine must not have to be
+  // reconfigured to stop killing itself.
+  const absent = make({ json: {} });
+  check(absent.onRetry && absent.onTaskComplete && absent.exportLogs, "an absent reap setting reaps at both points and keeps the transcripts");
+  check(make({ json: { reap: true } }).onRetry, "reap: true is the same as absent");
+  check(!make({ json: { reap: false } }).onRetry, "reap: false turns everything off");
+  check(!make({ json: { reap: false } }).exportLogs, "  including the export");
+  eq(make({ json: { reap: { exportLogs: false } } }).exportLogs, false, "a single key can be turned off");
+  eq(make({ json: { reap: { exportLogs: false } } }).onRetry, true, "  leaving the others at their defaults");
+  check(!make({ json: {}, env: { ARBITER_REAP: "off" } }).onTaskComplete, "ARBITER_REAP=off is the panic switch, with no edit to the operator's row");
+
+  // A malformed setting defaults ON and names itself, which is a deliberate departure from
+  // assertFastMode's fail-hard style: for a memory guard, silently off is the failure mode that
+  // froze the machine, and the reaper may never abort a run.
+  const typo = make({ json: { reap: { onRetry: "yes" } } });
+  check(typo.onRetry === true && typo.invalid === "reap_onRetry_not_boolean", "a typo is loud, not disabling", JSON.stringify(typo));
+  eq(make({ json: { reap: [] } }).invalid, "reap_setting_not_object", "an array is refused by name");
+  eq(make({ text: "{ not json" }).invalid, "reap_config_unreadable", "an unreadable roles file still reaps, and says why");
+  check(make({ exists: false }).onRetry, "and a missing roles file reads as the defaults rather than failing a cleanup");
+}
+
+section("orchestration — one agent reaped, and what refuses to reap");
+{
+  const s = src("orchestration/run-role.mjs");
+  const scope = [
+    s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("async function inspectLiveness")),
+    lift(s, "attemptSuffix"),
+    lift(s, "outputPath"),
+    s.slice(s.indexOf("const MARKER_ROLE_PATTERN"), s.indexOf("\n", s.indexOf("const MARKER_ROLE_PATTERN"))),
+    lift(s, "markerOutputPath"),
+    lift(s, "markerFinished"),
+    lift(s, "markMarkerReaped"),
+    lift(s, "reapMarkerAgent"),
+    "return { reapMarkerAgent, markMarkerReaped, markerFinished, markerOutputPath };",
+  ].join("\n");
+  const written = [];
+  const build = (deps) =>
+    new Function("path", "stateOf", "IDLE_GRACE_MS", "writeReservation", "exportAgentTranscript", "deleteAgent", "inspectLiveness", scope)(
+      path,
+      deps.stateOf ?? (() => "complete"),
+      TRANSPORT.IDLE_GRACE_MS,
+      (file, value) => written.push({ file, value }),
+      deps.exportTranscript ?? (async () => ({ status: "exported", file: "D:\\t\\agent-implementer.log" })),
+      deps.deleteOne ?? (async () => ({ status: "deleted" })),
+      deps.liveness ?? (async () => ({ status: "idle", error: null })),
+    );
+  const make = (deps) => {
+    const built = build(deps);
+    return (marker, args) => built.reapMarkerAgent(marker, { quietForMs: 0, ...args });
+  };
+
+  const marker = { name: ".agent-implementer", attempt: 1, agentId: "04b20d64-1111-2222-3333-444455556666", reaped: null, file: "D:\\t\\.agent-implementer", record: { nonce: "n" } };
+  const args = { dir: "D:\\run", task: "t001" };
+
+  const order = [];
+  const reaped = await make({
+    exportTranscript: async () => { order.push("logs"); return { status: "exported", file: "D:\\t\\agent-implementer.log" }; },
+    deleteOne: async () => { order.push("delete"); return { status: "deleted" }; },
+  })(marker, args);
+  eq(reaped.status, "deleted", "an idle agent is deleted");
+  eq(JSON.stringify(order), JSON.stringify(["logs", "delete"]), "  its transcript exported first, because the delete is a hard one");
+
+  // The marker's own id is CLEARED. Left in place, reserveLaunch would inspect a record the daemon
+  // no longer has, read `unreadable`, and refuse the next dispatch of that generation as
+  // alreadyRunning — permanently, because nothing would make that inspection readable again.
+  const last = written[written.length - 1].value;
+  eq(last.agentId, null, "the marker's agent id is cleared, so reserveLaunch's orphan path can re-create it");
+  eq(last.reapedAgentId, "04b20d64-1111-2222-3333-444455556666", "  with the id kept legible");
+  eq(last.reaped.status, "deleted", "  and the outcome recorded for the next pass to skip");
+  eq(last.reaped.log, "agent-implementer.log", "  beside the transcript it saved");
+
+  // A running agent, or one whose status cannot be read, is never touched.
+  eq((await make({ liveness: async () => ({ status: "running", error: null }) })(marker, args)).reason, "alive", "a running agent is never deleted");
+  eq((await make({ liveness: async () => ({ status: null, error: "INSPECT_FAILED" }) })(marker, args)).reason, "liveness_unreadable", "nor one whose status cannot be read");
+  eq((await make({ liveness: async () => { throw new Error("daemon down"); } })(marker, args)).status, "skipped", "a throwing inspection is a skip, never a throw");
+
+  // ---- D1. THE DEFECT: `idle` was the ONLY guard, and `idle` is not terminal. The transport says
+  // so in as many words — an agent that starts a background command and ends its turn to wait for
+  // it reports idle for the whole of that command — and this runner's own awaitCompletion requires
+  // idle PLUS ten minutes of no filesystem progress before it will call a role finished. A reaper
+  // weaker than the runner's own definition of done deletes agents the runner would still be
+  // waiting for, and a retry issued because the last attempt TIMED OUT is exactly that case.
+  let idleDeletes = 0;
+  const idleWorking = await make({
+    stateOf: () => "missing",
+    deleteOne: async () => { idleDeletes += 1; return { status: "deleted" }; },
+  })(marker, { ...args, quietForMs: 5000 });
+  eq(idleWorking.status, "skipped", "an IDLE agent whose output is not sealed is not finished, and is not deleted");
+  eq(idleWorking.reason, "not_finished", "  refused by name");
+  eq(idleWorking.detail, "output_not_sealed", "  saying which half of the runner's own test it fails");
+  eq(idleDeletes, 0, "  and no delete is attempted at all");
+
+  eq(
+    (await make({ stateOf: () => "stub" })(marker, { ...args, quietForMs: 5000 })).reason,
+    "not_finished",
+    "a result file written but not sealed with its .done sentinel is the stub case, and is not finished either",
+  );
+  eq(
+    (await make({ stateOf: () => "complete" })(marker, { ...args, quietForMs: 0 })).status,
+    "deleted",
+    "a SEALED output is the runner's own short-circuit for done, and is enough on its own",
+  );
+
+  // The second half of awaitCompletion's settle: idle AND nothing written for the grace window.
+  // Same constant, read from the transport rather than restated.
+  eq(
+    (await make({ stateOf: () => "missing" })(marker, { ...args, quietForMs: TRANSPORT.IDLE_GRACE_MS + 1000 })).status,
+    "deleted",
+    "an unsealed role IS reapable once the run has been quiet for the same grace awaitCompletion uses",
+  );
+  eq(
+    (await make({ stateOf: () => "missing" })(marker, { ...args, quietForMs: TRANSPORT.IDLE_GRACE_MS - 1000 })).reason,
+    "not_finished",
+    "  and one second under that grace is not",
+  );
+
+  // The marker names its own output file, so the check reads the very file the dispatch waited on.
+  const { markerOutputPath } = build({});
+  eq(
+    markerOutputPath("D:\\run", "t001", { name: ".agent-reviewer-2-a3" }),
+    path.join("D:\\run", "tasks", "t001", "review-2-a3.md"),
+    "the independent reviewer of attempt 3 is checked against review-2-a3.md",
+  );
+  eq(
+    markerOutputPath("D:\\run", "t001", { name: ".agent-finder" }),
+    path.join("D:\\run", "findings", "t001.md"),
+    "and the finder against its findings file, which lives outside the task directory",
+  );
+  eq(markerOutputPath("D:\\run", "t001", { name: ".agent-something-else" }), null, "an unrecognised marker names no output file");
+  eq(
+    (await make({ stateOf: () => "complete" })({ ...marker, name: ".agent-something-else" }, { ...args, quietForMs: 0 })).detail,
+    "no_output_file",
+    "  so it can only ever be reaped on the quiet-run half of the test, never on a sealed file it does not have",
+  );
+
+  // Losing a transcript is unrecoverable; leaving one agent resident until the task-complete pass
+  // is not. So a FAILED export blocks its own delete — while an EMPTY timeline blocks nothing.
+  let deletes = 0;
+  const blocked = await make({
+    exportTranscript: async () => ({ status: "error", reason: "logs_failed", detail: "daemon down" }),
+    deleteOne: async () => { deletes += 1; return { status: "deleted" }; },
+  })(marker, args);
+  eq(blocked.reason, "log_export_logs_failed", "a failed export blocks its own delete");
+  eq(deletes, 0, "  and the agent stays resident until the next pass");
+  eq((await make({ exportTranscript: async () => ({ status: "empty", file: null }) })(marker, args)).status, "deleted", "an empty timeline blocks nothing");
+  eq((await make({ exportTranscript: async () => { throw new Error("boom"); } })(marker, args)).status, "skipped", "and a throwing export is a named skip");
+
+  eq((await make({ deleteOne: async () => ({ status: "gone" }) })(marker, args)).status, "gone", "an agent already gone is the idempotent case, not a failure");
+  eq((await make({ deleteOne: async () => ({ status: "error", reason: "delete_reported_none" }) })(marker, args)).reason, "delete_reported_none", "and a delete the transport refused to call a delete is reported by its own reason");
+}
+
+section("orchestration — a real run directory, reaped twice");
+{
+  const s = src("orchestration/run-role.mjs");
+  const dir = path.join(os.tmpdir(), "runner-test-reaper");
+  rmSync(dir, { recursive: true, force: true });
+  const taskDir = path.join(dir, "tasks", "t001");
+  mkdirSync(taskDir, { recursive: true });
+  const id = (n) => `04b20d64-1111-2222-3333-44445555666${n}`;
+  writeFileSync(path.join(taskDir, ".agent-implementer"), JSON.stringify({ nonce: "a", attempt: 1, agentId: id(1) }));
+  writeFileSync(path.join(taskDir, ".agent-reviewer-1"), JSON.stringify({ nonce: "b", attempt: 1, agentId: id(2) }));
+  writeFileSync(path.join(taskDir, ".agent-implementer-a2"), JSON.stringify({ nonce: "c", attempt: 2, agentId: id(3) }));
+  // writeReservation renames through `<marker>.<pid>.<uuid>.tmp`, which also begins with `.agent-`.
+  writeFileSync(path.join(taskDir, ".agent-reviewer-1.4242.abc.tmp"), JSON.stringify({ nonce: "d", attempt: 1, agentId: id(4) }));
+  writeFileSync(path.join(taskDir, ".workspace.json"), JSON.stringify({ version: 1, workspaceId: "wks", cwd: "D:\\wt", branch: "r001-t001", agentId: id(1), agentIds: [id(1), id(3)] }));
+  // Attempt 1's two roles finished: their outputs are sealed, which is the runner's own
+  // short-circuit for done and the only evidence the reaper accepts on a run that is still busy.
+  writeFileSync(path.join(taskDir, "result.md"), "# implemented\n");
+  writeFileSync(path.join(taskDir, "result.md.done"), "");
+  writeFileSync(path.join(taskDir, "review-1.md"), "# reviewed\n");
+  writeFileSync(path.join(taskDir, "review-1.md.done"), "");
+
+  const scope = [
+    lift(s, "attemptSuffix"),
+    lift(s, "outputPath"),
+    lift(s, "workspaceSidecarPath"),
+    lift(s, "atomicWriteJson"),
+    lift(s, "readWorkspaceRecord"),
+    lift(s, "writeWorkspaceRecord"),
+    lift(s, "readReservation"),
+    lift(s, "writeReservation"),
+    lift(s, "agentIdOf"),
+    lift(s, "recordedAgentIds"),
+    s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("async function inspectLiveness")),
+    s.slice(s.indexOf("const MARKER_ROLE_PATTERN"), s.indexOf("\n", s.indexOf("const MARKER_ROLE_PATTERN"))),
+    lift(s, "markerOutputPath"),
+    lift(s, "markerFinished"),
+    lift(s, "readTaskMarkers"),
+    lift(s, "reapCandidates"),
+    lift(s, "markMarkerReaped"),
+    lift(s, "reapMarkerAgent"),
+    lift(s, "noteReapedAgentIds"),
+    lift(s, "reapTaskAgents"),
+    "return reapTaskAgents;",
+  ].join("\n");
+  let cliCalls = 0;
+  const makeReapTaskAgents = (liveness) => new Function(
+    "path", "existsSync", "mkdirSync", "readFileSync", "writeFileSync", "renameSync", "unlinkSync", "randomUUID",
+    "readdirSync", "stateOf", "IDLE_GRACE_MS", "newestMtimeUnder", "inspectLiveness", "exportAgentTranscript", "deleteAgent",
+    scope,
+  )(
+    path, existsSync, mkdirSync, readFileSync, writeFileSync,
+    (from, to) => { writeFileSync(to, readFileSync(from)); rmSync(from, { force: true }); },
+    (f) => rmSync(f, { force: true }),
+    () => "uuid",
+    readdirSync,
+    // The runner's own stubMarker, bound the way the runner binds it.
+    (file) => TRANSPORT.outputState(file, "<!-- orchestration role stub"),
+    TRANSPORT.IDLE_GRACE_MS,
+    TRANSPORT.newestMtimeUnder,
+    liveness,
+    async (agentId, file) => { cliCalls += 1; writeFileSync(file, "transcript\n"); return { status: "exported", file }; },
+    async () => { cliCalls += 1; return { status: "deleted" }; },
+  );
+  const reapTaskAgents = makeReapTaskAgents(async () => ({ status: "idle", error: null }));
+
+  const first = await reapTaskAgents({ dir, task: "t001", maxAttempt: 2, exportLogs: true });
+  eq(first.deleted, 2, "a rework reaps the two attempt-1 agents");
+  eq(first.considered, 3, "  from three real markers — the .tmp rename file is not one of them");
+  eq(first.failed, 0, "  with nothing failed");
+  eq(first.notes.length, 0, "  and a clean sweep reports counters alone");
+  check(existsSync(path.join(taskDir, "agent-implementer.log")), "the transcript is saved beside the marker that names it");
+  check(existsSync(path.join(taskDir, "agent-reviewer-1.log")), "  one per role and review generation");
+  eq(JSON.parse(readFileSync(path.join(taskDir, ".agent-implementer"), "utf8")).agentId, null, "the reaped marker's id is cleared");
+  eq(JSON.parse(readFileSync(path.join(taskDir, ".agent-implementer-a2"), "utf8")).agentId, id(3), "the live attempt's marker is untouched");
+  eq(
+    JSON.stringify(JSON.parse(readFileSync(path.join(taskDir, ".workspace.json"), "utf8")).reapedAgentIds),
+    JSON.stringify([id(1)]),
+    "the sidecar records only its OWN agents as reaped — a reviewer's id has no business there",
+  );
+
+  const spent = cliCalls;
+  const second = await reapTaskAgents({ dir, task: "t001", maxAttempt: 2, exportLogs: true });
+  eq(second.deleted, 0, "a second pass deletes nothing");
+  eq(cliCalls, spent, "  and spends no CLI call at all — idempotence lives in the markers");
+  rmSync(dir, { recursive: true, force: true });
+
+  // ---- D1, end to end on a real directory. The rework case the old rule would have destroyed:
+  // attempt 1 TIMED OUT, so its result was never sealed, and its agent reports idle because it is
+  // sitting in a background command. The run is busy — the rework brief was written moments ago —
+  // so the quiet half of the test cannot fire either.
+  const live = path.join(os.tmpdir(), "runner-test-reaper-live");
+  rmSync(live, { recursive: true, force: true });
+  const liveTask = path.join(live, "tasks", "t002");
+  mkdirSync(liveTask, { recursive: true });
+  writeFileSync(path.join(liveTask, ".agent-implementer"), JSON.stringify({ nonce: "a", attempt: 1, agentId: id(7) }));
+  writeFileSync(path.join(liveTask, "brief-a2.md"), "rework: the first attempt timed out\n");
+  let liveDeletes = 0;
+  const guarded = new Function(
+    "path", "existsSync", "mkdirSync", "readFileSync", "writeFileSync", "renameSync", "unlinkSync", "randomUUID",
+    "readdirSync", "stateOf", "IDLE_GRACE_MS", "newestMtimeUnder", "inspectLiveness", "exportAgentTranscript", "deleteAgent",
+    scope,
+  )(
+    path, existsSync, mkdirSync, readFileSync, writeFileSync,
+    (from, to) => { writeFileSync(to, readFileSync(from)); rmSync(from, { force: true }); },
+    (f) => rmSync(f, { force: true }),
+    () => "uuid",
+    readdirSync,
+    (file) => TRANSPORT.outputState(file, "<!-- orchestration role stub"),
+    TRANSPORT.IDLE_GRACE_MS,
+    TRANSPORT.newestMtimeUnder,
+    async () => ({ status: "idle", error: null }),
+    async (agentId, file) => { writeFileSync(file, "transcript\n"); return { status: "exported", file }; },
+    async () => { liveDeletes += 1; return { status: "deleted" }; },
+  );
+
+  const spared = await guarded({ dir: live, task: "t002", maxAttempt: 2, exportLogs: true });
+  eq(spared.deleted, 0, "a superseded attempt that never sealed its output, on a busy run, is NOT deleted");
+  eq(liveDeletes, 0, "  no delete is even attempted");
+  eq(spared.skipped, 1, "  it is counted as a skip");
+  eq(spared.notes[0].reason, "not_finished", "  named, so a person can see what the reaper declined to touch");
+  eq(
+    JSON.parse(readFileSync(path.join(liveTask, ".agent-implementer"), "utf8")).agentId,
+    id(7),
+    "  and the marker keeps its id, so a later pass will find it again",
+  );
+
+  // The same agent, once its output is sealed: now it is finished by the runner's own definition
+  // and the memory comes back. This is what makes the brake's bounded wait worth anything — a
+  // re-run inside the wait reclaims an agent that finished since the last poll.
+  writeFileSync(path.join(liveTask, "result.md"), "# late but complete\n");
+  writeFileSync(path.join(liveTask, "result.md.done"), "");
+  const reclaimed = await guarded({ dir: live, task: "t002", maxAttempt: 2, exportLogs: true });
+  eq(reclaimed.deleted, 1, "the same agent is reaped on a later pass, once it sealed its output");
+  eq(liveDeletes, 1, "  with exactly one delete spent");
+  rmSync(live, { recursive: true, force: true });
+}
+
+section("orchestration — a reaped agent must not fence the archiving cleanup forever");
+{
+  const s = src("orchestration/run-role.mjs");
+  const scope = [
+    lift(s, "agentIdOf"),
+    lift(s, "recordedAgentIds"),
+    s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("async function inspectLiveness")),
+    lift(s, "recordedAgentAlive"),
+    "return recordedAgentAlive;",
+  ].join("\n");
+  // An id this reaper deleted inspects as unreadable, and this function correctly reads unreadable
+  // as alive. Without the note, `--cleanup-task --archive` would refuse forever with `agent_alive`
+  // naming an agent that no longer exists.
+  const recordedAgentAlive = new Function("inspectLiveness", scope)(async () => ({ status: null, error: "INSPECT_FAILED" }));
+  const record = { agentIds: ["ag-1", "ag-2"] };
+  eq((await recordedAgentAlive(record)).reason, "agent_alive", "an unreadable agent still fences the cleanup");
+  eq(await recordedAgentAlive({ ...record, reapedAgentIds: ["ag-1", "ag-2"] }), null, "a confirmed-reaped agent does not");
+  eq(
+    (await recordedAgentAlive({ ...record, reapedAgentIds: ["ag-1"] })).agentId,
+    "ag-2",
+    "and one whose delete failed still does, naming itself",
+  );
+
+  // The four results the orchestrator treats as proof the branch merged, and the same four the loop
+  // driver audits by.
+  const merged = /const MERGED_CLEANUP_RESULTS = new Set\(\[([^\]]*)\]\)/.exec(s);
+  check(!!merged, "the merged-result set is a named constant");
+  eq(
+    merged[1].replace(/["\s]/g, ""),
+    "kept,already-kept,cleaned,already-clean",
+    "  exactly the four the loop driver calls merged",
+  );
+  const main = lift(s, "main");
+  check(/MERGED_CLEANUP_RESULTS\.has\(out\.result\)/.test(main), "the task-complete reap is gated on that set");
+  check(main.indexOf("await modeCleanup(o)") < main.indexOf("MERGED_CLEANUP_RESULTS"), "  and runs after the cleanup result is computed, so a reaper failure cannot alter it");
+  check(!/reapTaskAgents/.test(lift(s, "modeCleanupKeep")), "neither cleanup function is touched — both are pinned and lifted by these tests");
+}
+
+// ---------------------------------------------------------------- committee: the member reaper
+
+section("committee — which rounds are old enough to reap");
+{
+  const s = src("committee/spawn-round.mjs");
+  const reapableRounds = new Function(`${lift(s, "reapableRounds")}; return reapableRounds;`)();
+  eq(JSON.stringify(reapableRounds(6, 1)), JSON.stringify([1, 2, 3, 4]), "opening round 6 reaps rounds 1-4, keeping round 5's pair for reading");
+  eq(JSON.stringify(reapableRounds(6, 0)), JSON.stringify([1, 2, 3, 4, 5]), "keepRounds 0 keeps none");
+  eq(JSON.stringify(reapableRounds(2, 1)), JSON.stringify([]), "round 2 reaps nothing — round 1 is the pair being interpreted");
+  eq(JSON.stringify(reapableRounds(1, 0)), JSON.stringify([]), "and round 1 has no predecessor at all");
+}
+
+section("committee — a member is reaped only once its evidence is sealed on disk");
+{
+  const s = src("committee/spawn-round.mjs");
+  const scope = [
+    lift(s, "seatKey"),
+    lift(s, "reapableRounds"),
+    lift(s, "reapCompletedRounds"),
+    "return reapCompletedRounds;",
+  ].join("\n");
+  const asked = [];
+  const make = (submission) =>
+    new Function("SEATS", "submissionState", "reapSeat", "reapOrphans", "readReapPolicy", scope)(
+      ["c1", "c2"],
+      (dir, r, seat) => { asked.push(`${r}:${seat}`); return submission; },
+      async ({ round, seat }) => ({ status: "deleted", transcript: "exported", key: `${round}:${seat}` }),
+      async () => 0,
+      () => ({ members: "sealed", keepRounds: 1, transcripts: true }),
+    );
+
+  const sealed = await make("submitted")({ dir: "D:\\j", judgement: 1, round: 4 });
+  eq(Object.keys(sealed).sort().join(","), "1:c1,1:c2,2:c1,2:c2", "opening round 4 reaps rounds 1 and 2, both seats");
+  const unsealed = await make("stub")({ dir: "D:\\j", judgement: 1, round: 4 });
+  eq(unsealed, undefined, "a member whose evidence is not sealed is never reaped — the same predicate that lets a round open");
+
+  const never = await new Function("SEATS", "submissionState", "reapSeat", "reapOrphans", "readReapPolicy", scope)(
+    ["c1", "c2"],
+    () => "submitted",
+    async () => { throw new Error("members: never must reap nothing"); },
+    async () => { throw new Error("members: never must reap nothing"); },
+    () => ({ members: "never", keepRounds: 1, transcripts: true }),
+  )({ dir: "D:\\j", judgement: 1, round: 9 });
+  eq(never, undefined, 'members: "never" restores the old behaviour exactly');
+}
+
+// ---------------------------------------------------------------- D2 and D5: the committee reaper's gates and its ordering
+
+section("D2 — no member is deleted without a submission gate and a liveness gate");
+{
+  const s = src("committee/spawn-round.mjs");
+  const scope = [
+    lift(s, "seatKey"),
+    lift(s, "pinAgentId"),
+    lift(s, "agentIdOf"),
+    s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("function livenessStatus")),
+    lift(s, "reapSeat"),
+    "return reapSeat;",
+  ].join("\n");
+  const freshPin = () => ({
+    agents: { "1:c1": "04b20d64-1111-2222-3333-444455556666", "1:c2": "04b20d64-1111-2222-3333-444455556667" },
+    reservations: {},
+    reaped: {},
+    orphans: [],
+  });
+  const build = ({ pin, submission = "submitted", status = "idle", deleteOutcome = { status: "deleted", transcript: { status: "exported" } }, order = [] }) =>
+    new Function("withPinLock", "loadOrCreatePin", "savePin", "submissionState", "inspectedAgentStatus", "reapAgent", "transcriptPath", "LAUNCH_TIMEOUT_MS", scope)(
+      async (dir, judgement, work) => work(),
+      () => pin,
+      () => { order.push(`save:${JSON.stringify(pin.agents["1:c1"] ?? null)}`); },
+      () => submission,
+      async () => (status === null ? { status: null, error: "INSPECT_FAILED" } : { status, error: null }),
+      async () => { order.push("delete"); return deleteOutcome; },
+      () => "D:\\home\\transcripts\\repo\\judgement-001\\R1-C1.txt",
+      60000,
+    );
+  const call = (reapSeat) => reapSeat({ dir: "D:\\j\\judgement-001", judgement: 1, round: 1, seat: "c1", transcripts: true });
+
+  // THE DEFECT. reapJudgement deleted every id in pin.agents with no submission gate and no
+  // liveness gate, and it now runs automatically after a successful --disclose-seats — while
+  // disclosure accepts jNNN-error.md as terminal, which is what gets written when a member timed
+  // out, produced no evidence, or blocked on a permission prompt. Those are precisely the states in
+  // which a member may still be resident and executing. Both gates therefore live in reapSeat,
+  // which is the one function every deleting path goes through.
+  for (const [submission, label] of [["missing", "a member that never wrote evidence"], ["stub", "a member still holding the stub"]]) {
+    const pin = freshPin();
+    const order = [];
+    const outcome = await call(build({ pin, submission, order }));
+    eq(outcome.status, "skipped", `${label} is never deleted`);
+    eq(outcome.reason, "not_submitted", "  refused by name");
+    eq(order.includes("delete"), false, "  with no delete attempted");
+    eq(pin.agents["1:c1"], "04b20d64-1111-2222-3333-444455556666", "  and its pin entry left exactly where a later pass will find it");
+  }
+
+  for (const [status, reason, label] of [
+    ["running", "alive", "a member whose runtime is still running"],
+    [null, "liveness_unreadable", "a member whose status cannot be read"],
+  ]) {
+    const pin = freshPin();
+    const order = [];
+    const outcome = await call(build({ pin, status, order }));
+    eq(outcome.status, "skipped", `${label} is never deleted, even with its evidence sealed`);
+    eq(outcome.reason, reason, "  refused by name");
+    eq(order.includes("delete"), false, "  with no delete attempted");
+    eq(pin.agents["1:c1"], "04b20d64-1111-2222-3333-444455556666", "  and its pin entry intact");
+  }
+
+  // The same two gates are the reason a bare `--reap`, with no round and no disclosure behind it,
+  // is safe: every deleting path in this runner goes through this one function.
+  const reapJudgement = lift(s, "reapJudgement");
+  check(/reapSeat\(/.test(reapJudgement), "the terminal sweep deletes only through reapSeat");
+  check(!/reapAgent\(/.test(reapJudgement), "  and never reaches reapAgent itself, where there would be no gate");
+  check(/reapSeat\(/.test(lift(s, "reapCompletedRounds")), "so does the between-rounds sweep");
+  check(/reapJudgement\(/.test(lift(s, "modeReap")), "and so does --reap");
+
+  // A sealed, idle member is reaped, and the answer stays blinded.
+  const pin = freshPin();
+  const order = [];
+  const reapSeat = build({ pin, order });
+  const outcome = await call(reapSeat);
+  eq(outcome.status, "deleted", "a sealed member whose runtime is idle is reaped");
+  eq(outcome.transcript, "exported", "  with its timeline saved first");
+  check(!("agentId" in outcome) && !("provider" in outcome), "  and the answer stays blinded: a status word, never an id");
+  eq(pin.agents["1:c2"], "04b20d64-1111-2222-3333-444455556667", "the other seat is untouched");
+  eq((await call(reapSeat)).status, "none", "a second pass finds nothing to reap and spends no CLI call");
+}
+
+section("D5 — the delete comes first, and a failed delete leaves the id where the next pass looks");
+{
+  const s = src("committee/spawn-round.mjs");
+  const scope = [
+    lift(s, "seatKey"),
+    lift(s, "pinAgentId"),
+    lift(s, "agentIdOf"),
+    s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("function livenessStatus")),
+    lift(s, "reapSeat"),
+    "return reapSeat;",
+  ].join("\n");
+  const id1 = "04b20d64-1111-2222-3333-444455556666";
+  const build = (pin, deleteOutcome, order) =>
+    new Function("withPinLock", "loadOrCreatePin", "savePin", "submissionState", "inspectedAgentStatus", "reapAgent", "transcriptPath", "LAUNCH_TIMEOUT_MS", scope)(
+      async (dir, judgement, work) => work(),
+      () => pin,
+      () => { order.push(`save:${JSON.stringify(pin.agents["1:c1"] ?? null)}`); },
+      () => "submitted",
+      async () => ({ status: "idle", error: null }),
+      async () => { order.push("delete"); return deleteOutcome; },
+      () => "D:\\home\\transcripts\\repo\\judgement-001\\R1-C1.txt",
+      60000,
+    );
+  const call = (reapSeat) => reapSeat({ dir: "D:\\j\\judgement-001", judgement: 1, round: 1, seat: "c1", transcripts: true });
+
+  // THE DEFECT. The entry used to be CLAIMED before the delete — removed from pin.agents, written
+  // into pin.reaped as {status:"claimed"}, and the pin SAVED — so an error landed in pin.reaped,
+  // which nothing ever reads again: both sweeps and modeArchive iterate pin.agents, from which the
+  // id was already gone. Every failed delete orphaned a runtime permanently, with no pass able to
+  // find it. The orchestration reaper had this right (reapMarkerAgent returns before
+  // markMarkerReaped on error, leaving the marker for the next pass); this now matches it.
+  for (const outcome of [
+    { status: "error", reason: "delete_reported_none", transcript: { status: "exported" } },
+    { status: "error", reason: "launch_timeout", transcript: { status: "exported" } },
+  ]) {
+    const pin = { agents: { "1:c1": id1 }, reservations: {}, reaped: {}, orphans: [] };
+    const order = [];
+    const result = await call(build(pin, outcome, order));
+    eq(result.status, "error", `a delete that answered ${outcome.reason} is reported as an error`);
+    eq(pin.agents["1:c1"], id1, "  and the id STAYS in pin.agents, which is the only list any pass reads");
+    eq(pin.reaped["1:c1"].reason, outcome.reason, "  with the reason recorded beside it");
+    // The next pass finds it and succeeds. This is the recovery the claim-first order destroyed.
+    const retryOrder = [];
+    const retried = await call(build(pin, { status: "deleted", transcript: { status: "exported" } }, retryOrder));
+    eq(retried.status, "deleted", "  and a LATER pass finds it again and ends the runtime");
+    eq(pin.agents["1:c1"], undefined, "  only then is the entry retired");
+  }
+
+  // Ordering, positively: the delete happens while the id is still in pin.agents.
+  const pin = { agents: { "1:c1": id1 }, reservations: {}, reaped: {}, orphans: [] };
+  const order = [];
+  await call(build(pin, { status: "deleted", transcript: { status: "exported" } }, order));
+  const deleteAt = order.indexOf("delete");
+  check(deleteAt >= 0, "the delete runs");
+  check(
+    order.slice(0, deleteAt).every((step) => step === `save:${JSON.stringify(id1)}`),
+    "every pin write before the delete still names the id — nothing is retired on speculation",
+    JSON.stringify(order),
+  );
+  eq(order[order.length - 1], "save:null", "  and only the write AFTER a confirmed delete retires it");
+  eq(pin.reaped["1:c1"].status, "deleted", "the outcome is recorded");
+
+  // An "attempting" note is written before the delete WITHOUT touching pin.agents, so the state
+  // after a crash mid-delete is diagnosable rather than mysterious.
+  const noted = { agents: { "1:c1": id1 }, reservations: {}, reaped: {}, orphans: [] };
+  const seen = [];
+  await new Function("withPinLock", "loadOrCreatePin", "savePin", "submissionState", "inspectedAgentStatus", "reapAgent", "transcriptPath", "LAUNCH_TIMEOUT_MS", scope)(
+    async (dir, judgement, work) => work(),
+    () => noted,
+    () => {},
+    () => "submitted",
+    async () => ({ status: "idle", error: null }),
+    async () => {
+      seen.push({ agents: { ...noted.agents }, reaped: JSON.parse(JSON.stringify(noted.reaped)) });
+      return { status: "deleted", transcript: { status: "exported" } };
+    },
+    () => "D:\\t.txt",
+    60000,
+  )({ dir: "D:\\j\\judgement-001", judgement: 1, round: 1, seat: "c1", transcripts: true });
+  eq(seen[0].agents["1:c1"], id1, "at the moment of the delete the id is still in pin.agents");
+  eq(seen[0].reaped["1:c1"].status, "attempting", "  with an attempting note beside it, so a crash here is diagnosable");
+}
+
+section("D5 — an orphan list is drained one confirmed delete at a time, never emptied up front");
+{
+  const s = src("committee/spawn-round.mjs");
+  const scope = [
+    lift(s, "seatKey"),
+    lift(s, "pinAgentId"),
+    lift(s, "agentIdOf"),
+    s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("function livenessStatus")),
+    lift(s, "reapOrphans"),
+    "return reapOrphans;",
+  ].join("\n");
+  const idA = "04b20d64-1111-2222-3333-44445555aaaa";
+  const idB = "04b20d64-1111-2222-3333-44445555bbbb";
+  const build = (pin, outcomes, statuses = {}) =>
+    new Function("withPinLock", "loadOrCreatePin", "savePin", "inspectedAgentStatus", "reapAgent", "transcriptPath", "LAUNCH_TIMEOUT_MS", scope)(
+      async (dir, judgement, work) => work(),
+      () => pin,
+      () => {},
+      async (agentId) => ({ status: statuses[agentId] ?? "idle", error: null }),
+      async (agentId) => outcomes[agentId] ?? { status: "deleted", transcript: { status: "skipped" } },
+      () => "D:\\t.txt",
+      60000,
+    );
+
+  // THE DEFECT, in the orphan list's shape: `latest.orphans = []` under the lock, saved, and only
+  // then the deletes. An orphan whose delete failed was already off the only list that names it.
+  const pin = { agents: {}, reservations: {}, reaped: {}, orphans: [{ agentId: idA, key: "1:c1", at: 1 }, { agentId: idB, key: "1:c2", at: 2 }] };
+  const ended = await build(pin, { [idB]: { status: "error", reason: "delete_failed" } })({ dir: "D:\\j", judgement: 1, transcripts: false });
+  eq(ended, 1, "the one delete that succeeded is counted");
+  eq(pin.orphans.length, 1, "  and exactly one entry is retired");
+  eq(pin.orphans[0].agentId, idB, "  the FAILED one stays on the list for the next pass");
+
+  // The liveness gate reaches orphans too: --stop-round archives a member without ending its
+  // runtime, and archived is not finished.
+  const live = { agents: {}, reservations: {}, reaped: {}, orphans: [{ agentId: idA, key: "1:c1", at: 1 }] };
+  eq(await build(live, {}, { [idA]: "running" })({ dir: "D:\\j", judgement: 1, transcripts: false }), 0, "a live orphan is not deleted");
+  eq(live.orphans.length, 1, "  and stays on the list");
+  const unreadable = { agents: {}, reservations: {}, reaped: {}, orphans: [{ agentId: idA, key: "1:c1", at: 1 }] };
+  const unreadableReaper = new Function("withPinLock", "loadOrCreatePin", "savePin", "inspectedAgentStatus", "reapAgent", "transcriptPath", "LAUNCH_TIMEOUT_MS", scope)(
+    async (dir, judgement, work) => work(),
+    () => unreadable,
+    () => {},
+    async () => ({ status: null, error: "INSPECT_FAILED" }),
+    async () => { throw new Error("an unreadable orphan must never reach a delete"); },
+    () => "D:\\t.txt",
+    60000,
+  );
+  eq(await unreadableReaper({ dir: "D:\\j", judgement: 1, transcripts: false }), 0, "an orphan whose status cannot be read is not deleted either");
+  eq(unreadable.orphans.length, 1, "  and also stays on the list");
+
+  // An entry with no readable id has nothing to delete and nothing to wait for, so it is retired
+  // rather than left to accumulate forever.
+  const junk = { agents: {}, reservations: {}, reaped: {}, orphans: [{ key: "1:c1", at: 1 }] };
+  eq(await build(junk, {})({ dir: "D:\\j", judgement: 1, transcripts: false }), 0, "an orphan with no id ends nothing");
+  eq(junk.orphans.length, 0, "  but is retired, so the list cannot grow without bound");
+}
+
+section("D9 — a malformed optional reap key cannot kill a pinned judgement");
+{
+  const s = src("committee/spawn-round.mjs");
+  // THE DEFECT: readReapPolicy called fail(), which is a process.exit, and it runs on every
+  // modeSpawn AND on every blocked memory-brake poll. A stray character in an OPTIONAL operations
+  // knob could therefore terminate round 6 of a judgement already in flight.
+  const body = lift(s, "readReapPolicy");
+  check(!/fail\(/.test(body), "readReapPolicy never calls fail — it cannot exit the process");
+  check(/invalid: policy\.reason/.test(body), "  it falls back to the default and names the reason instead");
+  check(!/assertReapPolicy/.test(lift(s, "readSeatsConfig")), "and the seat-config gate no longer refuses the run over that key either");
+
+  const readReapPolicy = new Function("readFileSync", "seatsConfigPath", "assertReapPolicy", "T", `${body}; return readReapPolicy;`)(
+    () => JSON.stringify({ c1: {}, c2: {}, reap: { keepRounds: "two" } }),
+    () => "D:\\seats.json",
+    TRANSPORT.assertReapPolicy,
+    TRANSPORT,
+  );
+  const policy = readReapPolicy();
+  eq(policy.members, "sealed", "a malformed policy leaves the default standing");
+  eq(policy.keepRounds, 1, "  in full");
+  eq(policy.invalid, "reap_keep_rounds_invalid", "  and names itself so the spawn result can report it");
+  check(/reapConfig: reapPolicy\.invalid/.test(lift(s, "modeSpawn")), "and modeSpawn reports that name rather than swallowing it");
+}
+
+section("D8 — the once-only disclosure prints before anything can lose it");
+{
+  const s = src("committee/spawn-round.mjs");
+  const main = lift(s, "main");
+  const disclose = main.slice(main.indexOf("out = modeDisclose(o)"));
+  const printed = disclose.indexOf("process.stdout.write");
+  const reaped = disclose.indexOf("reapJudgement(o)");
+  check(printed >= 0 && reaped > printed, "the disclosure JSON is written to stdout BEFORE the terminal reap runs", `${printed} ${reaped}`);
+  // Disclosure flips pin.disclosed: a kill or a timeout inside the reap loop used to destroy the
+  // seat mapping permanently, and a re-run answers already_disclosed with exit 1 even though the
+  // verdict file is correct.
+  check(/already_disclosed/.test(s), "a re-run cannot reproduce it — disclosure is once-only");
+  check(/process\.stderr\.write\(`reaped/.test(main), "the reap's own summary goes to stderr, so stdout stays exactly one JSON document");
+}
+
+section("committee — a retired id must not leave the seat wedged");
+{
+  const s = src("committee/spawn-round.mjs");
+  // A deleted id left in pin.agents is read by guardSeat as an unreadable prior generation, and
+  // that seat can never be relaunched. Retiring the entry after a CONFIRMED delete is what keeps
+  // that from happening; the window is now the milliseconds between the delete and the pin write,
+  // and the `attempting` note covers it.
+  const guardSource = [
+    lift(s, "jidOf"),
+    lift(s, "seatKey"),
+    lift(s, "agentIdOf"),
+    lift(s, "pinAgentId"),
+    lift(s, "agentStatusOf"),
+    s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("async function inspectedAgentStatus")),
+    lift(s, "inspectedAgentStatus"),
+    lift(s, "seatLabels"),
+    lift(s, "guardSeat"),
+  ].join("\n");
+  const guardSeat = new Function("path", "findAgentByLabels", "readAgentState", "inspectAgent", "savePin", "RESERVATION_TTL_MS", `${guardSource}; return guardSeat;`)(
+    path,
+    async () => ({ status: "none" }),
+    // A deleted agent inspects as an error object, which readAgentState reports with no status.
+    () => ({ status: null, error: "INSPECT_FAILED" }),
+    async () => "{}",
+    () => {},
+    75000,
+  );
+  const wedged = { agents: { "1:c1": "04b20d64-1111-2222-3333-444455556666" }, reservations: {} };
+  const refusal = await guardSeat({ dir: "D:\j\judgement-001", judgement: 1, round: 1, seat: "c1", pin: wedged });
+  eq(refusal && refusal.status, "alreadyRunning", "a deleted id left in pin.agents refuses that seat forever");
+  const retired = { agents: {}, reservations: {}, reaped: { "1:c1": { agentId: "04b20d64-1111-2222-3333-444455556666", status: "deleted" } } };
+  eq(await guardSeat({ dir: "D:\j\judgement-001", judgement: 1, round: 1, seat: "c1", pin: retired }), null, "a confirmed reap retires the entry and leaves the seat relaunchable");
+}
+
+section("committee — a displaced dispatch is parked, not dropped");
+{
+  const s = src("committee/spawn-round.mjs");
+  // --stop-round archives a member without ending its runtime; the seat is relaunched and this
+  // assignment is the last moment anything in the system knows the old id.
+  const body = lift(s, "recordAgent");
+  check(/latest\.orphans\.push\(\{ agentId: displaced, key, at: Date\.now\(\) \}\)/.test(body), "recordAgent parks the id it is about to overwrite");
+  check(body.indexOf("orphans.push") < body.indexOf("latest.agents[key] = agentId"), "  before overwriting it, which is the only moment it is still known");
+  check(/reapOrphans\(/.test(lift(s, "reapCompletedRounds")), "and the reaper drains that list on every pass");
+  check(/reapOrphans\(/.test(lift(s, "reapJudgement")), "  including the terminal one");
+}
+
+section("committee — transcripts go beside the pin, never inside the judgement directory");
+{
+  const s = src("committee/spawn-round.mjs");
+  const transcriptPath = new Function("path", "committeeHome", `${lift(s, "transcriptPath")}; return transcriptPath;`)(
+    path,
+    () => path.join("D:\\home", ".committee"),
+  );
+  const file = transcriptPath(path.join("D:\\docs", "Committee", "MyRepo", "judgement-001"), 1, 2, "c1");
+  check(file.startsWith(path.join("D:\\home", ".committee", "transcripts", "MyRepo")), "a member's transcript lives beside the pin", file);
+  check(!file.startsWith("D:\\docs"), "  and never inside the judgement directory the Arbiter reads", file);
+  check(/R2-C1\.txt$/.test(file), "  named for the round and seat it came from");
+  // A runtime transcript names its provider in tool namespaces, banners and voice. Written into the
+  // judgement directory it would defeat the blinding the labels, the titles and modeDisclose keep.
+  check(!/reapAgent|transcriptPath|reaped/.test(lift(s, "memberPrompt")), "no part of the reaper reaches the member prompt");
+}
+
+
+// ---------------------------------------------------------------- D7: the brake's wait and the reservation window
+
+// THE DEFECT. reserveLaunch treats a reservation that carries no agent id as merely "launching" for
+// sixty seconds; past that age a second runner unlinks it and takes the generation. The memory
+// brake's wait is bounded at six polls of twenty seconds — up to a hundred — and nothing
+// re-validated the reservation afterwards, so an overlapping dispatch of the same task, role and
+// attempt could sweep the claim out from under a runner that then launched anyway: two agents on
+// one role, one of them referenced by nothing and therefore unfindable and unreapable. The
+// committee got the equivalent protection at exactly this point (restampReservation, which throws
+// when its nonce is gone); orchestration did not.
+section("D7 — a wait for memory cannot cost a runner its launch reservation");
+{
+  const s = src("orchestration/run-role.mjs");
+  const dir = path.join(os.tmpdir(), "runner-test-reservation-window");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, ".agent-implementer");
+
+  const scope = [
+    lift(s, "readReservation"),
+    lift(s, "writeReservation"),
+    lift(s, "restampReservation"),
+    "return { restampReservation, readReservation, writeReservation };",
+  ].join("\n");
+  const { restampReservation, readReservation } = new Function(
+    "existsSync", "readFileSync", "writeFileSync", "renameSync", "unlinkSync", "randomUUID",
+    scope,
+  )(
+    existsSync,
+    readFileSync,
+    writeFileSync,
+    (from, to) => { writeFileSync(to, readFileSync(from)); rmSync(from, { force: true }); },
+    (f) => rmSync(f, { force: true }),
+    () => "uuid",
+  );
+
+  // A hundred seconds of waiting takes a reservation past the sixty-second window in which
+  // reserveLaunch calls it "launching". Re-stamping is what keeps it inside.
+  const stale = Date.now() - 95000;
+  writeFileSync(file, JSON.stringify({ version: 1, role: "implementer", task: "t001", attempt: 2, nonce: "mine", agentId: null, createdAt: stale }) + "\n");
+  check(Date.now() - readReservation(file).createdAt >= 60000, "before the re-stamp the reservation is older than the window reserveLaunch sweeps at");
+  eq(restampReservation(file, "mine"), true, "its owner can re-stamp it");
+  check(Date.now() - readReservation(file).createdAt < 60000, "  and it is inside the window again, so no second runner will sweep it");
+  eq(readReservation(file).nonce, "mine", "  with the claim itself unchanged");
+
+  // The half that decides: a reservation that has ALREADY been taken over answers false. Launching
+  // on it is what produces the second agent nothing references.
+  writeFileSync(file, JSON.stringify({ version: 1, role: "implementer", task: "t001", attempt: 2, nonce: "theirs", agentId: null, createdAt: Date.now() }) + "\n");
+  eq(restampReservation(file, "mine"), false, "a reservation another runner has taken over is not ours to renew");
+  eq(readReservation(file).nonce, "theirs", "  and re-stamping does not steal it back");
+  rmSync(file, { force: true });
+  eq(restampReservation(file, "mine"), false, "a reservation that was swept away entirely answers the same");
+  writeFileSync(file, "{ not json");
+  eq(restampReservation(file, "mine"), false, "so does an unreadable one");
+  rmSync(dir, { recursive: true, force: true });
+
+  // Wired in at both points the wait touches: once per blocked poll, so the claim never goes stale
+  // while we are deliberately waiting, and once after, so nothing launches on a claim it has lost.
+  const modeRun = lift(s, "modeRun");
+  const brake = modeRun.indexOf("awaitMemoryHeadroom(");
+  const inBlocked = modeRun.indexOf("restampReservation(agentFile, reservationNonce);");
+  const after = modeRun.indexOf("if (!restampReservation(agentFile, reservationNonce))");
+  const launch = modeRun.indexOf("performRoleLaunch(");
+  check(inBlocked > brake && inBlocked < after, "the reservation is re-stamped on every blocked poll of the brake", `${brake} ${inBlocked} ${after}`);
+  check(after > brake && after < launch, "  and re-validated after the wait, before anything is created", `${brake} ${after} ${launch}`);
+  check(/reason: "reservation_lost"/.test(modeRun), "a lost reservation is a named failure");
+  check(/no agent was created/.test(modeRun), "  that states no agent was created, so nothing treats it as a runaway");
+
+  // The refusal block itself, executed: it must RETURN the named failure rather than fall through
+  // to the launch. A structural regex cannot tell those two apart.
+  const lostBlock = liftBlock(modeRun, /if \(!restampReservation\(agentFile, reservationNonce\)\) \{/g);
+  const lost = new Function(
+    "restampReservation", "agentFile", "reservationNonce", "withReworkWarning", "o", "out", "provider", "headroom",
+    `${lostBlock}; return "fell_through";`,
+  )(
+    () => false,
+    path.join("D:\\run", "tasks", "t001", ".agent-implementer"),
+    "mine",
+    (r) => r,
+    { role: "implementer", task: "t001" },
+    path.join("D:\\run", "tasks", "t001", "result-a2.md"),
+    "claude",
+    { waitedMs: 100000 },
+  );
+  check(lost !== "fell_through", "a runner whose reservation was taken over does NOT fall through to the launch");
+  eq(lost.result, "failure", "  it fails");
+  eq(lost.reason, "reservation_lost", "  by name");
+  check(/100000 ms/.test(lost.detail), "  saying how long the wait was that cost it the claim", lost.detail);
 }
 
 console.log(`\n${failures === 0 ? `all ${checks} runner checks passed` : `${failures} of ${checks} check(s) failed`}`);

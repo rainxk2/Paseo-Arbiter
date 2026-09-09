@@ -38,7 +38,7 @@ const {
   runPaseo, assertPromptSane, isPathShellSafe,
   readAgentState, inspectAgent, sleep, parseDuration, parseJsonArray, parseJsonObject,
   makeProgressWatcher, IDLE_GRACE_MS, PERMISSION_GRACE_MS, findAgentByLabels, staggerSameProvider,
-  assertFastMode, assertMaxRounds, DEFAULT_MAX_ROUNDS,
+  assertFastMode, assertMaxRounds, DEFAULT_MAX_ROUNDS, awaitMemoryHeadroom,
 } = T;
 
 async function launchFastAgent(options, dependencies) {
@@ -380,6 +380,21 @@ async function runDriver({ kind, prompt, cwd, progressDir = cwd, workspace = nul
   // The stage deadline starts after this courtesy wait, so the configured working time is not
   // silently consumed by a stagger intended only to protect the provider's state database.
   await staggerSameProvider(cfg.provider);
+  // The memory brake, between the stagger and the deadline and before the deadline for the same
+  // reason the stagger is: waiting for room must not bill against the stage's working time.
+  //
+  // A driver stage has nothing of its own to reap — the arbiter and the orchestrator it launches
+  // are the agents that do the reaping, and its own predecessors are the chain's history rather
+  // than idle corpses — so no `onBlocked` is passed and THE WAIT HERE IS EXACTLY A SLEEP. It can
+  // only take room that something else frees while it sleeps: an agent of another run finishing, a
+  // process exiting. It cannot make room, and nothing in this process will. When the sleep expires
+  // this returns a named `memory_low` and the chain stops there, with no automatic recovery — which
+  // is the intended outcome and not an oversight, because on a responsive machine a named refusal
+  // beats a stalled chain, and both beat launching an arbiter into 0.8 GB free.
+  const headroom = await awaitMemoryHeadroom({ provider: cfg.provider });
+  if (!headroom.ok) {
+    return { ok: false, reason: headroom.reason, detail: String(headroom.detail || "").slice(0, 400) };
+  }
   const deadlineMs = Date.now() + parseDuration(timeout);
   // Every stage launches through the payload-file bridge: the prompt never crosses a shell or a
   // command line. A bridge failure is a named failure — there is deliberately NO fallback to the

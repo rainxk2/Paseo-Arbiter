@@ -1279,7 +1279,7 @@ section("orchestration ??workspace identity, partial records, cleanup outcomes, 
     lift(s, "workspaceIdentityFromRows"),
     lift(s, "resolveWorkspaceIdentity"),
   ].join("\n");
-  const workspaceCwd = "C:\\Users\\Lua\\.paseo\\worktrees\\probe\\probe-pre-1";
+  const workspaceCwd = "C:\\Users\\Ada\\.paseo\\worktrees\\probe\\probe-pre-1";
   const fakePaseo = async (args) => {
     if (args[0] === "run") {
       return {
@@ -1409,11 +1409,11 @@ section("orchestration ??workspace identity, partial records, cleanup outcomes, 
   const fixture = readFileSync(path.join(TEST_ROOTS.tests, "fixtures-paseo", "ls-f001.json"), "utf8");
   const rows = parseWorkspaceRows(fixture);
   const preamble = { workspaceId: "wks_0e3b5d1b8a1e4980", branch: "probe-f001-x" };
-  const exact = workspaceIdentityFromRows(rows, preamble, "C:\\Users\\Lua\\.paseo\\worktrees\\0mvi3vnk\\probe-f001-x");
+  const exact = workspaceIdentityFromRows(rows, preamble, "C:\\Users\\Ada\\.paseo\\worktrees\\0mvi3vnk\\probe-f001-x");
   check(exact.ok && exact.workspaceId === preamble.workspaceId, "captured workspace ls fixture matches the exact cwd");
-  const normalized = workspaceIdentityFromRows(rows, preamble, " c:/USERS/Lua/.paseo/worktrees/0mvi3vnk/probe-f001-x/\r\n");
+  const normalized = workspaceIdentityFromRows(rows, preamble, " c:/USERS/Ada/.paseo/worktrees/0mvi3vnk/probe-f001-x/\r\n");
   check(normalized.ok, "cwd matching normalizes case, separators, trailing slash, and newlines");
-  const noMatch = workspaceIdentityFromRows(rows, preamble, "C:\\Users\\Lua\\.paseo\\worktrees\\0mvi3vnk\\missing");
+  const noMatch = workspaceIdentityFromRows(rows, preamble, "C:\\Users\\Ada\\.paseo\\worktrees\\0mvi3vnk\\missing");
   sameJson(noMatch, { ok: false, reason: "workspace_unresolved", detail: "cwd_not_listed" }, "cwd with no fixture match is an error");
   const ambiguousRows = [...rows, { ...rows[1], workspaceId: "wks_duplicate" }];
   sameJson(
@@ -3074,7 +3074,7 @@ section("loop — an idle stage with live nested work is not dead");
 
 section("arbiter-loop — the repository workspace a stage launches into");
 {
-  const repo = "C:\\Users\\Lua\\Documents\\Repo";
+  const repo = "C:\\Users\\Ada\\Documents\\Repo";
   const calls = [];
   const fakeRun = (rows, createResult = null) => async (args) => {
     calls.push(args);
@@ -3098,7 +3098,7 @@ section("arbiter-loop — the repository workspace a stage launches into");
     run: fakeRun([
       { workspaceId: "wks-main", project: "Repo", name: "main", isolation: "local", cwd: repo },
       // Same directory spelled differently: forward slashes, lower case, trailing slash.
-      { workspaceId: "wks-loop", project: "Repo", name: "Orchestration - 001", isolation: "local", cwd: "c:/users/lua/documents/repo/" },
+      { workspaceId: "wks-loop", project: "Repo", name: "Orchestration - 001", isolation: "local", cwd: "c:/users/ada/documents/repo/" },
       { workspaceId: "wks-other", project: "Other", name: "Orchestration - 001", isolation: "local", cwd: "C:\\Other" },
     ]),
   });

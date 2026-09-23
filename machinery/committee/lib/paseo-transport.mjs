@@ -18,8 +18,9 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------------------------------------------------------------- provider families
 
-// Paseo lets a provider `extends` another — `codex-sub` is Codex behind a subscription login where
-// `codex` is Codex behind an API key. Every rule that asks "is this the same provider?" — a
+// Paseo lets a provider `extends` another — a second Codex profile can use a different login,
+// and its credentials depend on that machine's CODEX_HOME. Every rule that asks "is this the same
+// provider?" — a
 // cross-review must not reuse the first reviewer's, two committee seats on one provider lose their
 // decorrelation — cares about the family, not the id: the same model on a different bill is not a
 // second opinion. The family is the root of the `extends` chain in ~/.paseo/config.json; an id with

@@ -9,3 +9,11 @@ node_modules/
 # 15 MB of duplicated upstream content through this repository.
 .claude/skills/
 .agents/skills/
+
+# Machine-specific settings and runtime state must not enter a shared repository.
+machinery/committee/config/operator/*.json
+.committee/
+.paseo/
+.codex/
+.env
+.env.*

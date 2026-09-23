@@ -1,0 +1,101 @@
+# Arbiter
+
+Committee compares two independent analyses of a plan. Orchestration finds, implements, and
+reviews a decided change. Arbiter Loop connects them when you want the whole process to run through.
+The runners use [Paseo](https://paseo.sh/) agents; the optional `committee-plugin` adds settings and
+status pages in Paseo.
+
+## Requirements
+
+- Node.js and a running Paseo daemon (`paseo provider ls`).
+- Logged-in provider CLIs for the providers you select. Committee can use two seats from one
+  provider, though two different provider families give more independent opinions.
+- Orchestration's cross-review needs a second provider family. A second login that `extends` the
+  same provider is still the same family.
+
+Provider IDs, models, reasoning levels, and permission modes are **local choices**. Inspect them
+with `paseo provider ls` and `paseo provider models <provider> --thinking`. No credentials or
+machine-specific configuration need to go into this repository.
+
+## Install
+
+Clone this repository, then run these commands from its root:
+
+```text
+node machinery/install.mjs --check --modules loop --no-configs
+node machinery/install.mjs --modules loop --no-configs
+node machinery/committee/tests/run-all.mjs
+```
+
+`loop` installs both Committee and Orchestration. For separate installations, use
+`--modules committee`, `--modules orchestration`, or `--modules committee,orchestration`.
+The installer copies the selected skills and shared runner library into the local skill homes;
+it never starts an agent. `--check` only reports changes. Existing `~/.committee` settings are
+preserved, and `--no-configs` leaves a fresh machine ready for its own settings.
+
+For the settings UI, install the plugin after enabling plugins in Paseo Settings → Plugins:
+
+```text
+npm ci --prefix committee-plugin
+npm run typecheck --prefix committee-plugin
+```
+
+Install the plugin from this checkout with an absolute path:
+
+```powershell
+# PowerShell
+paseo plugin install (Join-Path (Get-Location).Path "committee-plugin")
+```
+
+```bash
+# Bash
+paseo plugin install "$PWD/committee-plugin"
+```
+
+Check that `paseo plugin ls` reports `committee-plugin` as `running`.
+
+Open the Committee and Orchestration pages in Paseo and fill in the seat and role cards. Select
+each provider, model, reasoning level, and permission mode from the choices reported by Paseo.
+Set C1 and C2, Finder, Implementer, Reviewer, Cross-review, Arbiter, and Orchestrator before
+starting a full loop. The cards write local `~/.committee/seats.json`, `roles.json`, and `loop.json`.
+Without the plugin, create those files from the examples in
+`machinery/committee/config/` and edit them for your providers.
+
+The plugin runs from this checkout. After updating its source, run
+`npm run typecheck --prefix committee-plugin` and `paseo plugin reload committee-plugin`.
+For runner updates, run the test suite and then `node machinery/install.mjs` to copy the changes.
+
+## Modules and local state
+
+| Module | Installed skills | Local settings |
+| --- | --- | --- |
+| `committee` | `committee`, `committee-member` | `seats.json` |
+| `orchestration` | `orchestration`, `orchestration-role` | `roles.json` |
+| `loop` | Both modules plus `arbiter-loop` | `seats.json`, `roles.json`, `loop.json` |
+
+The shared transport library is installed with every module. Tests are copied into
+`~/.committee/tests` for the complete `loop` installation; the repository test suite works for
+every installation. The plugin is optional and is installed separately so Paseo's plugin switch
+and trust decision stay with each user.
+
+`--export-configs` and `--sync-configs` are for private migration between machines. Their JSON
+files in `machinery/committee/config/operator/` are gitignored. Do not publish Codex auth files,
+Paseo config files, or your live operator settings. See [MIGRATE.md](MIGRATE.md) for moving an
+existing installation and [DEPLOY.md](DEPLOY.md) for updating live runner copies.
+
+## Optional long context for Codex
+
+Each Codex login has its own `config.toml` in its `CODEX_HOME`. For a model with a documented
+1,050,000-token context window, such as [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol)
+or [GPT-5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna), you can opt in to
+the full window in that login's config:
+
+```toml
+model_context_window = 1050000
+model_auto_compact_token_limit = 900000
+```
+
+Apply this to each Codex home you actually use. Check the selected model's documented limit first;
+do not put a single window value into a shared template for every user and model. API requests over
+272,000 input tokens can cost more, as the [GPT-5.6 Luna model page](https://developers.openai.com/api/docs/models/gpt-5.6-luna)
+notes.

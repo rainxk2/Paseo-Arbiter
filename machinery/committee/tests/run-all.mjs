@@ -12,6 +12,7 @@ import { TEST_ROOTS } from "./test-roots.mjs";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 const SUITES = [
+  ["modular installer", "test-install.mjs", []],
   ["transport", "test-transport.mjs", []],
   ["runners", "test-runners.mjs", []],
   ["plugin settings", "test-plugin-settings.mjs", []],

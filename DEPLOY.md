@@ -11,10 +11,10 @@ identical (md5) across all mirrors at that moment, apart from the gap noted belo
 | --------- | ------------ |
 | `machinery/committee/lib/*.mjs` (all four: transport plus `fast-launch-entry.mjs`, `paseo-fast-launch.mjs`, and `fast-launch-protocol.mjs`) | `~/.committee/lib/*.mjs` (transport plus the three fast-launch files) |
 | `machinery/committee/tests/**` | `~/.committee/tests/**` |
-| `machinery/committee/config/{seats,roles,loop}.json` (+ `.example`, `.expensive` variants) | `~/.committee/{seats,roles,loop}.json` etc. — **reference only, never copied by a deploy** (see the config rule below) |
+| `machinery/committee/config/{seats,roles,loop}.json` (+ `.example`, `.expensive` variants) | Seeded under `~/.committee/` only when absent, unless `--no-configs` is set; existing live settings are preserved |
 | `machinery/skills/<name>/**` | `~/.claude/skills/<name>/**`, `~/.codex/skills/<name>/**`, `~/.agents/skills/<name>/**` — **all three mirrors** |
 
-Deployment must install every skill to **all three** mirrors, creating any missing skill
+Deployment must install every selected skill to **all three** mirrors, creating any missing skill
 directory. (`~/.agents/skills/committee-member/` was absent at assembly on 2026-08-25; it has
 existed and stayed in sync since, so its absence is no longer the expected state — a missing
 mirror directory today means something deleted it.)
@@ -25,7 +25,7 @@ Not in this repo, on purpose: `~/.committee/pins/`, `~/.committee/spawn-marks/`,
 ## Plugin deploy
 
 `~/.paseo/config.json` registers `committee-plugin` as an enabled directory plugin at
-`C:\Users\Lua\Documents\Arbiter\committee-plugin`. Paseo runs that directory directly, so merging
+`<repository>/committee-plugin`. Paseo runs that directory directly, so merging
 plugin changes to main is the deploy; there is no copy step.
 
 `committee-plugin/paseo-plugin.json` contains only the plugin id, and
@@ -37,26 +37,28 @@ and the machinery must not perform the reload or restart the daemon.
 
 ## The script
 
-`node machinery/install.mjs` performs the whole map in the order the rules below require — library,
-then every skill to all three mirrors, then tests — md5-verifying each copy, and seeds the config row
-only where a file is absent. `--check` reports without writing. It is the deploy step for a change
-that has passed review, and the install step for a fresh machine (see MIGRATE.md for the rest of a
-move: Paseo version, provider CLIs, configs, plugin registration).
+`node machinery/install.mjs` installs all modules in the order the rules below require — library,
+skills, then tests — and md5-verifies each copy. `--modules committee`, `--modules orchestration`,
+or `--modules loop` selects a subset; loop includes both dependencies. Partial installs omit the
+deployed full-suite tests, which can still run from the repository. `--no-configs` skips settings
+entirely so a new user can configure their own accounts through the plugin. `--check` reports
+without writing. See [README.md](README.md) for first-time setup and MIGRATE.md for a private move.
 
 ## Rules
 
 - **Deploy is a copy, verified by md5.** After copying, every live mirror of a file must hash
   identical to the repo copy. A partial sync is worse than none — the mirrors disagreeing is a
   bug class of its own.
-- **Never deploy the config row.** `~/.committee/{seats,roles,loop}.json` are the operator's live
-  settings, edited through the plugin's settings cards, and they diverge from the tracked copies on
+- **Never overwrite the config row by default.** `~/.committee/{seats,roles,loop}.json` are the
+  operator's live settings, edited through the plugin's settings cards, and they diverge from the tracked copies on
   purpose — which provider carries which seat, which slots run fast, which model arbitrates are
   operating decisions, not code. A deploy that "syncs the map" would silently revert them: measured
   on 2026-08-27, it would have flipped the cross-review back to the provider the runner refuses
   (`no_independent_provider`), re-enabled fast on Claude slots the account cannot pay for, and
   undone the arbiter's thinking level. The tracked copies exist so the repo records a working
   default and the `.example`/`.expensive` variants; they flow live only on a fresh machine that has
-  no `~/.committee` yet, and even then file-by-file, never over an existing file. The md5 rule
+  no `~/.committee` yet, unless `--no-configs` was selected, and even then file-by-file, never over
+  an existing file. The md5 rule
   above deliberately does not apply to this row: these files are *expected* to differ.
 - **`~/.committee/limits.json` is operator state and is not part of that row.** It is the memory
   brake's optional override file — `{"memory": {"minFreeMb": 3072, "minFreePct": 15, "reserveMb":
@@ -70,15 +72,11 @@ move: Paseo version, provider CLIs, configs, plugin registration).
   `COMMITTEE_*` variables reach a hand-run runner but not one the daemon spawned, and the machinery
   may never restart the daemon.
 
-  The one sanctioned way settings travel between machines is the **operator folder**,
-  `machinery/committee/config/operator/`: `node machinery/install.mjs --export-configs` copies a
-  machine's live three files into it (commit and push them like code), and
-  `node machinery/install.mjs --sync-configs` on another machine replaces its live files with the
-  folder's after the ordinary deploy, backing the old ones up under `~/.committee/config-backup/`.
-  Both are explicit switches because a seats/roles change decides which account is billed and which
-  model judges; a plain install still never touches the live row. This only works once the provider
-  ids mean the same thing on every machine — `codex-sub` must be the same kind of login everywhere,
-  which MIGRATE.md tells you how to check.
+  The optional **operator folder**, `machinery/committee/config/operator/`, is gitignored for JSON
+  files. `node machinery/install.mjs --export-configs` copies this machine's live settings there;
+  `node machinery/install.mjs --sync-configs` restores them after backing up the old live files under
+  `~/.committee/config-backup/`. Transfer these files privately only after checking that provider
+  IDs refer to the same account types on both machines. A plain install never overwrites live settings.
 - **Deploy skills before tests.** The new tests exercise functions lifted out of the new runners;
   run against an old runner they crash rather than fail (`lift(...)` finds nothing and throws), so
   a tests-first partial deploy leaves the live gate red and unreadable. Skills-first is the safe

@@ -4,27 +4,27 @@
     "project": "paseo-f001-scratch-ac407fcb80584f6596cd8607c3590cd5",
     "name": "probe-f001-x-1",
     "isolation": "worktree",
-    "cwd": "C:\\Users\\Lua\\.paseo\\worktrees\\0mvi3vnk\\probe-f001-x-1"
+    "cwd": "C:\\Users\\Ada\\.paseo\\worktrees\\0mvi3vnk\\probe-f001-x-1"
   },
   {
     "workspaceId": "wks_0e3b5d1b8a1e4980",
     "project": "paseo-f001-scratch-ac407fcb80584f6596cd8607c3590cd5",
     "name": "probe-f001-x",
     "isolation": "worktree",
-    "cwd": "C:\\Users\\Lua\\.paseo\\worktrees\\0mvi3vnk\\probe-f001-x"
+    "cwd": "C:\\Users\\Ada\\.paseo\\worktrees\\0mvi3vnk\\probe-f001-x"
   },
   {
     "workspaceId": "wks_5756b5d1427f9b60",
     "project": "paseo-f001-scratch-ac407fcb80584f6596cd8607c3590cd5",
     "name": "probe-f001-existing-1",
     "isolation": "worktree",
-    "cwd": "C:\\Users\\Lua\\.paseo\\worktrees\\0mvi3vnk\\probe-f001-existing"
+    "cwd": "C:\\Users\\Ada\\.paseo\\worktrees\\0mvi3vnk\\probe-f001-existing"
   },
   {
     "workspaceId": "wks_d0777ea6aa37b664",
     "project": "paseo-f001-scratch-ac407fcb80584f6596cd8607c3590cd5",
     "name": "hypnotic-husky",
     "isolation": "worktree",
-    "cwd": "C:\\Users\\Lua\\.paseo\\worktrees\\0mvi3vnk\\hypnotic-husky"
+    "cwd": "C:\\Users\\Ada\\.paseo\\worktrees\\0mvi3vnk\\hypnotic-husky"
   }
 ]

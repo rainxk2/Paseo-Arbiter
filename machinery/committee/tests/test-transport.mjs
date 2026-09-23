@@ -784,10 +784,10 @@ section("MAX_COMMAND_LINE stands below the worst case of the wall it was measure
   const CMD_LINE_LIMIT = 8191; // cmd.exe's documented limit, which applies to the EXPANDED line
   const MAX_PATH = 260;
   // The install the wall was measured on, and the shims' last lines as installed at
-  // resources/bin/paseo.cmd and ~/.local/bin/paseo.cmd. Spelled out so the expansion is read, not
-  // described.
-  const MEASURED_CLI = String.raw`C:\Users\Lua\AppData\Local\Programs\Paseo\resources\bin\paseo.cmd`;
-  const MEASURED_FALLBACK = String.raw`C:\Users\Lua\.local\bin\paseo.cmd`;
+  // resources/bin/paseo.cmd and ~/.local/bin/paseo.cmd. The sanitized three-character username
+  // preserves the measured command length. Spelled out so the expansion is read, not described.
+  const MEASURED_CLI = String.raw`C:\Users\Ada\AppData\Local\Programs\Paseo\resources\bin\paseo.cmd`;
+  const MEASURED_FALLBACK = String.raw`C:\Users\Ada\.local\bin\paseo.cmd`;
   const MEASURED_WALL = 7919; // the one number here that came from execution, not from arithmetic
   const FALLBACK_WALL = 7887; // the same wall reached through the forwarding shim
 
@@ -1382,7 +1382,7 @@ section("winQuote");
 
 section("isPathShellSafe");
 {
-  eq(T.isPathShellSafe("C:\\Users\\Lua\\ok"), true, "an ordinary path is safe");
+  eq(T.isPathShellSafe("C:\\Users\\Ada\\ok"), true, "an ordinary path is safe");
   eq(T.isPathShellSafe("C:\\a\nb"), false, "a newline is not");
   eq(T.isPathShellSafe("C:\\%TEMP%\\x"), process.platform !== "win32", "a percent is unsafe on Windows only");
 }

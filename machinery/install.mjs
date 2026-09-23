@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Install (or re-sync) the machinery onto this machine, following DEPLOY.md exactly.
 //
-//   node machinery/install.mjs [--check] [--home <dir>] [--with-configs <dir>] [--force-configs]
+//   node machinery/install.mjs [--check] [--home <dir>] [--modules committee,orchestration,loop]
+//                              [--no-configs] [--with-configs <dir>] [--force-configs]
 //
 // What it does, in DEPLOY.md's order: the shared library first (every runner destructures from it
 // at module load, so a stale transport dies as `assertFastMode is not a function`), then every skill
@@ -13,16 +14,16 @@
 //
 //   --check           report what would change; write nothing.
 //   --home <dir>      install under <dir> instead of the user's home (for tests and dry installs).
+//   --modules LIST    install selected modules; loop includes committee and orchestration.
+//                     Omit for all three modules.
+//   --no-configs      install code only; configure seats/roles/loop in the plugin on this machine.
 //   --with-configs D  seed configs from directory D (an export of another machine's ~/.committee)
 //                     instead of the tracked copies — still only where a file is absent.
 //   --force-configs   with --with-configs: overwrite existing configs. Never the default.
-//   --export-configs  copy this machine's live ~/.committee/{seats,roles,loop}.json into the
-//                     tracked operator folder (machinery/committee/config/operator) so they can be
-//                     committed and pushed. Deploys nothing.
+//   --export-configs  copy this machine's live configs into the gitignored operator folder.
+//                     Deploys nothing; transfer the files privately if needed elsewhere.
 //   --sync-configs    after the normal deploy, replace the live configs with the operator folder's,
-//                     backing the old ones up to ~/.committee/config-backup/<timestamp>/. This is
-//                     the "git pull, then sync" step; it is explicit because it changes which
-//                     account bills and which model judges.
+//                     backing the old ones up to ~/.committee/config-backup/<timestamp>/.
 //
 // It does not touch Paseo: registering the plugin and reloading are printed as next steps, because
 // the plugin runs straight out of this repository and the operator decides when the daemon is idle.
@@ -44,8 +45,31 @@ const valueOf = (flag) => {
 };
 const CHECK = has("--check");
 const HOME = valueOf("--home") ? path.resolve(valueOf("--home")) : homedir();
-// The operator folder is the one tracked place that holds REAL settings rather than defaults. It
-// moves only through the two explicit switches below — never through a plain install — because a
+const moduleArg = valueOf("--modules");
+const requestedModules = moduleArg ? moduleArg.split(",").map((s) => s.trim()) : ["committee", "orchestration", "loop"];
+const validModules = new Set(["committee", "orchestration", "loop"]);
+if ((has("--modules") && (!moduleArg || moduleArg.startsWith("--"))) ||
+    requestedModules.some((name) => !validModules.has(name))) {
+  console.error("--modules must be a comma-separated list of committee, orchestration, loop.");
+  process.exit(2);
+}
+const MODULES = new Set(requestedModules);
+if (MODULES.has("loop")) {
+  MODULES.add("committee");
+  MODULES.add("orchestration");
+}
+const SKILLS = new Set([
+  ...(MODULES.has("committee") ? ["committee", "committee-member"] : []),
+  ...(MODULES.has("orchestration") ? ["orchestration", "orchestration-role"] : []),
+  ...(MODULES.has("loop") ? ["arbiter-loop"] : []),
+]);
+const NO_CONFIGS = has("--no-configs");
+if (NO_CONFIGS && (has("--with-configs") || has("--force-configs") || has("--export-configs") || has("--sync-configs"))) {
+  console.error("--no-configs cannot be combined with config import, export, or sync options.");
+  process.exit(2);
+}
+// The operator folder holds REAL, gitignored settings rather than shareable defaults. It moves
+// only through the two explicit switches below — never through a plain install — because a
 // seats/roles change decides which account is billed and which model judges, and the live file on
 // a machine is the operator's word until they say otherwise.
 const OPERATOR = path.join(MACHINERY, "committee", "config", "operator");
@@ -65,11 +89,15 @@ if (SYNC) {
   CONFIG_SOURCE = OPERATOR;
   FORCE_CONFIGS = true;
 }
-const LIVE_CONFIGS = ["seats.json", "roles.json", "loop.json"];
-if (SYNC && !LIVE_CONFIGS.some((name) => existsSync(path.join(OPERATOR, name)))) {
-  // Refuse before deploying anything: a sync that finds nothing to sync must not look like success.
-  console.error(`--sync-configs: ${OPERATOR} holds no seats/roles/loop.json.`);
-  console.error("  Run --export-configs on the machine whose settings you want, commit and push there, git pull here, then retry.");
+const LIVE_CONFIGS = [
+  ...(MODULES.has("committee") ? ["seats.json"] : []),
+  ...(MODULES.has("orchestration") ? ["roles.json"] : []),
+  ...(MODULES.has("loop") ? ["loop.json"] : []),
+];
+if (SYNC && LIVE_CONFIGS.some((name) => !existsSync(path.join(OPERATOR, name)))) {
+  // Refuse before deploying anything: a partial set can mix accounts across machines.
+  console.error(`--sync-configs: ${OPERATOR} must hold ${LIVE_CONFIGS.join(", ")}.`);
+  console.error("  Export those settings on the source machine and transfer the ignored files privately.");
   process.exit(2);
 }
 
@@ -136,12 +164,13 @@ if (EXPORT) {
   }
   if (!exported) console.log("\nnothing to export: the operator folder already matches this machine.");
   else if (CHECK) console.log(`\n${exported} file(s) would be exported.`);
-  else console.log(`\n${exported} file(s) exported. Review with git diff, then commit and push.`);
+  else console.log(`\n${exported} file(s) exported into a gitignored folder. Transfer privately if needed.`);
   process.exit(0);
 }
 
 console.log(`repo   ${REPO}`);
 console.log(`home   ${HOME}${CHECK ? "   (check only — nothing is written)" : ""}`);
+console.log(`modules ${[...MODULES].join(", ")}`);
 console.log();
 
 // 1. Library — before the skill mirrors, always.
@@ -189,7 +218,7 @@ function extraProviderMirrors() {
 const MIRRORS = [".claude", ".codex", ".agents", ...extraProviderMirrors().filter((m) => ![".claude", ".codex", ".agents"].includes(m))];
 console.log("2) skills → " + MIRRORS.map((m) => `${m}/skills`).join(", "));
 const skillsRoot = path.join(MACHINERY, "skills");
-for (const skill of readdirSync(skillsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)) {
+for (const skill of readdirSync(skillsRoot, { withFileTypes: true }).filter((d) => d.isDirectory() && SKILLS.has(d.name)).map((d) => d.name)) {
   for (const file of walk(path.join(skillsRoot, skill))) {
     const rel = path.relative(skillsRoot, file);
     for (const mirror of MIRRORS) {
@@ -201,9 +230,13 @@ for (const skill of readdirSync(skillsRoot, { withFileTypes: true }).filter((d) 
 // 3. Tests — after the skills (new tests lift functions out of new runners; run against an old
 //    runner they crash rather than fail).
 console.log("3) tests → .committee/tests");
-for (const file of walk(path.join(MACHINERY, "committee", "tests"))) {
-  const rel = path.relative(path.join(MACHINERY, "committee", "tests"), file);
-  place(file, path.join(HOME, ".committee", "tests", rel), `.committee/tests/${rel.split(path.sep).join("/")}`);
+if (MODULES.has("loop")) {
+  for (const file of walk(path.join(MACHINERY, "committee", "tests"))) {
+    const rel = path.relative(path.join(MACHINERY, "committee", "tests"), file);
+    place(file, path.join(HOME, ".committee", "tests", rel), `.committee/tests/${rel.split(path.sep).join("/")}`);
+  }
+} else {
+  console.log("  skipped (the full suite needs all modules; run it from the repository)");
 }
 
 // 4. Configs — seeded only where absent. Existing files are the operator's and are kept as they are.
@@ -213,12 +246,14 @@ for (const file of walk(path.join(MACHINERY, "committee", "tests"))) {
 // timestamps.
 const BACKUP_DIR = path.join(HOME, ".committee", "config-backup", new Date().toISOString().replace(/[:.]/g, "-"));
 
-console.log(`4) configs ← ${CONFIG_SOURCE}${FORCE_CONFIGS ? "   (--force-configs: existing files WILL be overwritten)" : "   (existing files are kept)"}`);
-if (!existsSync(CONFIG_SOURCE)) {
+console.log(NO_CONFIGS ? "4) configs skipped (--no-configs)" :
+  `4) configs ← ${CONFIG_SOURCE}${FORCE_CONFIGS ? "   (--force-configs: existing files WILL be overwritten)" : "   (existing files are kept)"}`);
+if (!NO_CONFIGS && !existsSync(CONFIG_SOURCE)) {
   console.error(`  config source does not exist: ${CONFIG_SOURCE}`);
   process.exit(2);
 }
-for (const name of readdirSync(CONFIG_SOURCE).filter((n) => /^(seats|roles|loop)(\.[a-z]+)?\.json$/.test(n))) {
+for (const name of NO_CONFIGS ? [] : readdirSync(CONFIG_SOURCE).filter((n) =>
+  /^(seats|roles|loop)(\.[a-z]+)?\.json$/.test(n) && LIVE_CONFIGS.some((live) => n.startsWith(live.slice(0, -5) + ".")))) {
   const src = path.join(CONFIG_SOURCE, name);
   const dst = path.join(HOME, ".committee", name);
   const isLive = /^(seats|roles|loop)\.json$/.test(name);
@@ -261,12 +296,10 @@ if (tally.mismatch) process.exit(1);
 if (!CHECK) {
   const pluginDir = path.join(REPO, "committee-plugin");
   console.log(`
-next steps (not done by this script — they touch Paseo):
-  a) cd "${pluginDir}" && npm install && npm run typecheck
-  b) in ~/.paseo/config.json set "pluginsEnabled": true and add
-       "plugins": { "committee-plugin": { "source": "directory", "path": ${JSON.stringify(pluginDir)}, "enabled": true } }
-     then: paseo reload --json   and   paseo plugin ls   (must say running)
-  c) gate:  node "${path.join(HOME, ".committee", "tests", "run-all.mjs")}"   (plugin suite SKIPs in this layout — expected)
-  d) one throwaway launch through the bridge to prove the installed Paseo version (see DEPLOY.md).
-  Never run "paseo daemon restart" from inside an agent; from your own shell it is fine.`);
+next steps:
+  a) gate: node "${path.join(MACHINERY, "committee", "tests", "run-all.mjs")}"
+  b) optional UI: npm ci --prefix "${pluginDir}" && npm run typecheck --prefix "${pluginDir}"
+     Enable plugins in Paseo, then: paseo plugin install "${pluginDir}"
+  c) ${NO_CONFIGS ? "Configure seats, roles, and loop in the plugin settings before launching." : "Review the seeded settings against this machine's available providers before launching."}
+  d) one throwaway launch through the bridge to prove the installed Paseo version (see DEPLOY.md).`);
 }

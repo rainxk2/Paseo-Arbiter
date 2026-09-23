@@ -382,6 +382,15 @@ async function configureCodexAccounts(rl) {
     "Do you use two Codex accounts, ChatGPT subscription plus API key? [y/N]: "))).trim().toLowerCase();
   if (!["y", "yes", "예", "네"].includes(answer)) return null;
 
+  try {
+    await runCodex(["--version"]);
+  } catch (error) {
+    if (!/not found on PATH|ENOENT/i.test(error.message)) throw error;
+    console.log(say("Codex CLI가 없어 npm으로 설치합니다.", "Codex CLI is missing; installing it with npm."));
+    await runNpm(["install", "-g", "@openai/codex@latest"]);
+    await runCodex(["--version"]);
+  }
+
   const subscriptionHome = path.join(homedir(), ".codex");
   let subscription = await runCodex(["login", "status"], { home: subscriptionHome }).catch(() => ({ out: "", err: "" }));
   const loginText = () => `${subscription.out} ${subscription.err}`;

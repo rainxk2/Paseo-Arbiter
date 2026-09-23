@@ -1,15 +1,29 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-node --version >nul 2>nul
-if errorlevel 1 goto missing_node
+call :node_ready
+if errorlevel 1 (
+  where winget >nul 2>nul
+  if errorlevel 1 goto missing_node
+  echo Installing or updating Node.js LTS with winget...
+  winget upgrade --id OpenJS.NodeJS.LTS --exact --silent --accept-package-agreements --accept-source-agreements
+  call :node_ready
+  if errorlevel 1 winget install --id OpenJS.NodeJS.LTS --exact --silent --accept-package-agreements --accept-source-agreements
+  set "PATH=%ProgramFiles%\nodejs;%LOCALAPPDATA%\Programs\nodejs;%PATH%"
+  call :node_ready
+  if errorlevel 1 goto missing_node
+)
 node "%~dp0machinery\setup.mjs" %*
 set "setup_exit=%errorlevel%"
 echo.
 if "%~1"=="" pause
 exit /b %setup_exit%
 
+:node_ready
+for /f "tokens=1 delims=." %%V in ('node -p "process.versions.node" 2^>nul') do if %%V GEQ 24 exit /b 0
+exit /b 1
+
 :missing_node
-echo Node.js 24 or newer is required. Install Node.js, then run setup.cmd again.
+echo Node.js 24 or newer is required. Install it from https://nodejs.org/en/download, then run setup.cmd again.
 pause
 exit /b 1

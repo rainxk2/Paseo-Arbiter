@@ -1,5 +1,7 @@
 # Committee — implementation notes
 
+[한국어판](committee-implementation.ko.md)
+
 What committee does, what it must guarantee, and what a week of running it on Orca taught us.
 Written for the rewrite: nothing here depends on Orca. Every rule below was either verified in a
 live run or is the fix for something that broke in one.

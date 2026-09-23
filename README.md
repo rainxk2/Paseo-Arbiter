@@ -1,6 +1,9 @@
 # Arbiter
 
 처음 설치한다면 [한국어 단계별 설정 가이드](SETUP.ko.md)를 순서대로 따라하세요.
+설계 기록: [Committee 한국어](committee-implementation.ko.md) ·
+[전체 루프 한국어](loop-architecture.ko.md) ·
+[Committee English](committee-implementation.md) · [Full loop English](loop-architecture.md).
 
 Committee compares two independent analyses of a plan. Orchestration finds, implements, and
 reviews a decided change. Arbiter Loop connects them when you want the whole process to run through.
@@ -9,7 +12,9 @@ status pages in Paseo.
 
 ## Requirements
 
-- Node.js and a running Paseo daemon (`paseo provider ls`).
+- [Paseo Desktop](https://paseo.sh/download), opened once so its daemon is running.
+- Node.js 24+. The Windows launcher tries to install or upgrade it through `winget`; the macOS
+  launcher tries Homebrew when present. On other systems, install it before running setup.
 - Logged-in provider CLIs for the providers you select. Committee can use two seats from one
   provider, though two different provider families give more independent opinions.
 - Orchestration's cross-review needs a second provider family. A second login that `extends` the
@@ -27,7 +32,9 @@ configuration choice, so verify account access with a short run before assigning
 
 ## Guided setup
 
-On Windows, double-click `setup.cmd`. On macOS/Linux, run `sh setup.sh`. Or use Node directly:
+Download or clone this repository. On Windows, double-click `setup.cmd`. On macOS/Linux, run
+`sh setup.sh`. The launchers check Node.js first; Windows uses `winget` and macOS uses Homebrew
+when available. Or use Node directly:
 
 ```text
 node machinery/setup.mjs --check
@@ -43,8 +50,10 @@ It keeps existing settings; use `--reconfigure` to choose new profiles
 (it still syncs skills into any new Codex home). Use
 `--modules committee` or `--modules orchestration` for a smaller installation,
 and `--skip-plugin` if you do not want the UI. `--frozen-deps` keeps the tested lockfile versions.
-If Paseo's global plugin switch is off, the script asks before enabling it. Each API-key owner
-still chooses which models that key is allowed to run; see [SETUP.ko.md](SETUP.ko.md).
+If Paseo's global plugin switch is off, the script asks before enabling it. When you choose the
+two-Codex-account path and Codex CLI is missing, the script installs that CLI through npm.
+Each API-key owner still enters their own key and chooses which models it can run. Paseo Desktop
+installation and non-Codex provider sign-in remain user steps; see [SETUP.ko.md](SETUP.ko.md).
 
 ## Manual install
 

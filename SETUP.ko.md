@@ -1,17 +1,28 @@
 # 처음 설치하기: Committee · Orchestration · Arbiter Loop
 
-이 문서는 Windows PowerShell 7 기준입니다. 가장 간단한 방법은 저장소의 `setup.cmd`를
-더블클릭하는 것입니다. macOS/Linux에서는 `sh setup.sh`를 실행하세요. 스크립트가
-**의존성 갱신 → 검사 → Runner 설치 → 계정·역할 선택 → 플러그인 설치**를 이어서 진행합니다.
-API 키 입력과 플러그인 켜기는 본인이 화면에서 확인합니다. 기존 설치를 업데이트하는
-방법은 맨 아래에 있습니다.
+처음에는 저장소를 받은 뒤 Windows에서 `setup.cmd`를 더블클릭하세요. macOS/Linux는
+`sh setup.sh`를 실행합니다. 스크립트가 **의존성 갱신 → 검사 → Runner 설치 → 계정·역할
+선택 → 플러그인 설치**를 이어서 진행합니다. Windows에서는 Node.js가 없거나 24보다
+오래됐을 때 `winget`으로 설치·갱신도 시도합니다. macOS는 Homebrew가 있으면 같은
+작업을 시도합니다. 기존 설치를 업데이트하는 방법은 맨 아래에 있습니다.
 명령은 별도 표시가 없으면 이 저장소의 루트에서 실행합니다.
 
-## 1. 준비물 확인
+## 1. 처음 실행 전 사람이 할 일
 
-Node.js 24, Paseo, 사용할 에이전트 CLI를 설치합니다. Codex 계정이 두 개라면 스크립트가
-ChatGPT 로그인 상태를 확인하고 API 키를 가려서 입력받습니다. Claude 등 다른 제공자는
-미리 로그인하세요. 설치 상태를 확인합니다.
+1. [Paseo Desktop](https://paseo.sh/download)을 설치하고 한 번 열어 두세요. Desktop은
+   자체 데몬을 실행합니다. 이 설치기는 이미 실행 중인 Paseo에 플러그인을 넣으므로
+   Paseo 앱 자체의 다운로드·운영체제 설치 화면은 대신 처리하지 않습니다.
+2. 사용할 제공자 계정에 로그인하세요. 두 Codex 계정을 쓸 경우 스크립트가 Codex CLI가
+   없으면 npm으로 설치하고, 기본 ChatGPT 브라우저 로그인과 별도 API 키 로그인을
+   안내합니다. **API 키 생성·입력은 본인이 해야 합니다.** Claude 등 다른 제공자는
+   해당 CLI를 설치하고 로그인해야 합니다. Orchestration의 Cross-review에는 Codex와
+   다른 제공자 계열이 필요합니다. Paseo의 [제공자 안내](https://paseo.sh/docs/supported-providers)에
+   설치 경로가 있습니다.
+3. Windows에서 `winget`을 사용할 수 없거나 macOS에 Homebrew가 없거나 Linux에서
+   Node.js 24 이상이 없다면 [Node.js](https://nodejs.org/en/download)를 설치하세요.
+   이 경우에만 Node.js를 수동으로 설치한 뒤 스크립트를 다시 실행하면 됩니다.
+
+준비 상태를 직접 보고 싶을 때만 다음 명령을 실행하세요.
 
 ```powershell
 node --version
@@ -19,8 +30,8 @@ paseo --version
 paseo provider ls
 ```
 
-Paseo 데몬이 꺼져 있으면 `paseo start`를 실행한 뒤 `paseo provider ls`를 다시 실행하세요.
-사용할 제공자의 상태가 `available`이어야 합니다. 모델과 추론 단계는 다음처럼 확인합니다.
+Paseo 데몬이 꺼져 있다면 설치 스크립트가 시작을 시도합니다. 사용할 제공자의 상태가
+`available`이어야 합니다. 모델과 추론 단계를 직접 확인하려면 다음 명령을 씁니다.
 
 ```powershell
 paseo provider models codex --thinking
@@ -32,20 +43,21 @@ Committee는 같은 제공자에서 두 좌석을 실행할 수 있지만, 서�
 Codex의 두 로그인은 계정이 달라도 같은 계열이므로 Codex와 Claude처럼 서로 다른 계열을
 준비하세요.
 
-## 2. 저장소를 받고 자동 설치하기
+## 2. 저장소를 받고 한 번에 설정하기
 
-저장소를 받은 뒤 설치 계획을 먼저 확인하고 실행합니다. 저장소가 비공개라면 소유자의
-GitHub 초대를 받은 계정으로 clone해야 합니다.
+저장소가 비공개라면 소유자의 GitHub 초대를 받은 계정으로 접속하세요. Git이 있으면
+아래 명령으로 받을 수 있고, Git이 없다면 GitHub의 **Code → Download ZIP**으로 받아
+압축을 풀어도 됩니다. 그 폴더에서 Windows는 `setup.cmd`를 더블클릭하면 됩니다.
+macOS/Linux는 터미널에서 `sh setup.sh`를 실행하세요. 설치 계획을 미리 보고 싶다면
+`node machinery/setup.mjs --check`를 선택적으로 실행합니다.
 
 ```powershell
 git clone https://github.com/rainxk2/Paseo-Arbiter.git
 cd Paseo-Arbiter
-node machinery/setup.mjs --check
-node machinery/setup.mjs
+.\setup.cmd
 ```
 
-두 번째 명령 대신 `setup.cmd`를 더블클릭해도 됩니다. `--check`는 복사할 파일을 보여주기만
-합니다. 실제 실행에서는 먼저 **한국어 / English**를 선택합니다. 호환 범위 안에서 npm
+실행하면 먼저 **한국어 / English**를 선택합니다. 호환 범위 안에서 npm
 의존성을 갱신하고 감사·타입 검사·전체 테스트를 통과한 뒤 Runner를 설치합니다. 갱신한
 의존성에서 검사가 실패하면 검증된 잠금 파일 버전으로 돌아갑니다. 버전을 고정하고 싶다면
 `--frozen-deps`를 붙이세요.
@@ -168,27 +180,28 @@ paseo provider models codex-api --thinking
 모델 목록을 새로 읽습니다. 자동 설치를 이미 진행했다면
 `node machinery/setup.mjs --configure-only --reconfigure`로 이 API 프로필을 역할에 배정하세요.
 
-## 6. Committee와 Orchestration 카드 채우기
+## 6. 자동 설정 결과 확인하기
 
-Paseo 사이드바의 **Committee**를 열고 상단의 **Committee** 탭을 누르세요. `Seat C1`,
-`Seat C2`, `Arbiter` 카드가 있습니다. 각 카드에서 다음 순서로 설정합니다.
+자동 스크립트를 완료했다면 역할 카드를 다시 입력할 필요는 없습니다. Paseo 사이드바의
+**Committee**를 열어 `Seat C1`, `Seat C2`, `Arbiter` 카드에 선택한 제공자·모델이
+표시되고 `Applied`, `Ready`가 뜨는지 확인하세요. **Orchestration** 탭에서도
+`Finder`, `Implementer`, `Reviewer`, `Cross-review`, `Orchestrator`가 같은 상태인지
+확인합니다. `Codex (API)` 카드의 모델 선택지에는 설치할 때 지정한 허용 모델만
+보여야 합니다.
 
-1. `Provider`를 먼저 고릅니다. 다른 제공자로 바꾸면 모델·추론 단계·권한 모드도 그 제공자의
-   기본값으로 바뀝니다.
-2. `Model`을 확인합니다. `Codex (API)`를 골랐다면 앞 단계에서 허용한 Luna만 보여야 합니다.
-3. `Reasoning`과 `Permission mode`를 고릅니다. Codex 역할에는 `full-access`, Claude 역할에는
-   `bypassPermissions`처럼 작업에 필요한 쓰기와 비대화형 실행이 가능한 모드를 선택하세요.
-4. 처음에는 `Fast off`로 두고 `Save`를 누릅니다. 카드에 모델명이 보이고 `Applied`, `Ready`
-   표시가 모두 뜨는지 확인합니다. 값이 `not offered by this provider`로 보이면 모델을
-   다시 선택해 저장하세요.
+자동 설정을 건너뛰었거나 카드를 바꾸고 싶을 때만 다음 순서로 직접 설정하세요.
+
+1. `Provider`를 먼저 고릅니다. 다른 제공자로 바꾸면 모델·추론 단계·권한 모드도 그
+   제공자의 기본값으로 바뀝니다.
+2. `Model`, `Reasoning`, `Permission mode`를 고릅니다. Codex 역할에는
+   `full-access`, Claude 역할에는 `bypassPermissions`처럼 쓰기와 비대화형 실행이
+   가능한 모드를 선택합니다. `Implementer`는 코드에 쓸 수 있어야 합니다.
+3. 처음에는 `Fast off`로 두고 `Save`를 누릅니다. `not offered by this provider`가
+   보이면 그 카드의 모델을 다시 고르세요. `Cross-review`는 `Reviewer`와 다른
+   제공자 계열이어야 합니다. Codex 로그인 두 개는 같은 계열입니다.
 
 필요하면 `Round cap`을 조정하세요. 기본값 3은 **한 번의 Committee 판단 안에서** 가능한
 최대 라운드 수입니다.
-
-이제 **Orchestration** 탭에서 `Finder`, `Implementer`, `Reviewer`, `Cross-review`,
-`Orchestrator`를 같은 방식으로 저장하세요. `Implementer`는 코드에 쓸 수 있어야 합니다.
-`Cross-review`는 `Reviewer`와 다른 제공자 계열을 선택하세요. 두 Codex 로그인은 다른
-계열로 취급되지 않습니다.
 
 이 카드들은 내 컴퓨터의 `~/.committee/seats.json`, `roles.json`, `loop.json`에 저장됩니다.
 다른 사람의 설정 파일을 GitHub에 올리거나 그대로 복사하지 않아도 됩니다.

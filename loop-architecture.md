@@ -1,5 +1,7 @@
 # The loop — committee, orchestration, and what joins them
 
+[한국어판](loop-architecture.ko.md)
+
 How a problem becomes a decision, a decision becomes code, and code that cannot be written becomes
 a new decision. Written 2026-08-22, after committee was ported to Paseo and proven through a real
 two-round judgement.
@@ -63,7 +65,7 @@ machinery broke or a person chose to step in — not because the loop paused for
 | Question it answers | *What is right?* | *Is it built and does it hold?* |
 | Writes code | never | the implementer only, in a worktree |
 | Decorrelation | **the point** — blind members, seat blinding | not needed; identity is useful here |
-| Rounds | 3 maximum, enforced outside the arbiter | tasks, not rounds |
+| Rounds | 3 by default, configurable from 3 to 10, enforced outside the arbiter | tasks, not rounds |
 | Terminal files | verdict / verdict-handoff / error | outcome.md |
 | Escalates to | nothing — it is the top | committee |
 

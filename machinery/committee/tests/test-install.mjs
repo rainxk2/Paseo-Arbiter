@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { IS_REPOSITORY_LAYOUT } from "./test-roots.mjs";
 
 if (!IS_REPOSITORY_LAYOUT) {
@@ -14,6 +14,7 @@ if (!IS_REPOSITORY_LAYOUT) {
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const installer = path.join(repo, "machinery", "install.mjs");
+const { selectedModules, buildSettings, apiProfile, ensureApiHomeConfig, runCodex } = await import(pathToFileURL(path.join(repo, "machinery", "setup.mjs")).href);
 const home = mkdtempSync(path.join(tmpdir(), "arbiter-install-"));
 const skill = (name) => path.join(home, ".codex", "skills", name, "SKILL.md");
 const run = (...args) => spawnSync(process.execPath, [installer, "--home", home, ...args], {
@@ -23,6 +24,77 @@ const run = (...args) => spawnSync(process.execPath, [installer, "--home", home,
 });
 
 try {
+  const primary = { provider: "codex", model: "gpt-6-sol", thinking: "high", mode: "full-access" };
+  const independent = { provider: "claude", model: "opus", thinking: "high", mode: "bypassPermissions" };
+  const modules = selectedModules("loop");
+  assert.deepEqual([...modules].sort(), ["committee", "loop", "orchestration"]);
+  const docs = buildSettings(primary, independent, modules, {
+    seats: { maxRounds: 5, c1: { fast: true } },
+    roles: { reap: false, reviewer: { fast: true, independentFast: true } },
+  });
+  assert.equal(docs.seats.maxRounds, 5);
+  assert.equal(docs.seats.c1.model, "gpt-6-sol");
+  assert.equal(docs.seats.c2.provider, "claude");
+  assert.equal(docs.roles.reap, false);
+  assert.equal(docs.roles.reviewer.independentProvider, "claude");
+  assert.equal("fast" in docs.seats.c1, false);
+  assert.equal("independentFast" in docs.roles.reviewer, false);
+  assert.equal(docs.loop.orchestrator.provider, "codex");
+  const noThinking = buildSettings({ ...primary, thinking: "" }, { ...independent, thinking: "" },
+    selectedModules("orchestration"), { roles: { reviewer: { thinking: "high", independentThinking: "max" } } });
+  assert.equal("thinking" in noThinking.roles.reviewer, false);
+  assert.equal("independentThinking" in noThinking.roles.reviewer, false);
+  const api = apiProfile("C:/Users/Ada/.codex-api", [{
+    id: "gpt-5.6-luna", label: "GPT-5.6-Luna", defaultThinkingOptionId: "high",
+    thinkingOptions: [{ id: "high", label: "High" }, { id: "max", label: "Maximum" }],
+  }]);
+  assert.deepEqual(api.models.map((m) => m.id), ["gpt-5.6-luna"]);
+  assert.equal(api.models[0].thinkingOptions[0].isDefault, true);
+  assert.equal(api.env.CODEX_HOME, "C:/Users/Ada/.codex-api");
+  const apiConfigHome = path.join(home, "api-config-home");
+  mkdirSync(apiConfigHome);
+  writeFileSync(path.join(apiConfigHome, "config.toml"), '\uFEFFmodel = "gpt-5.6-luna"\n');
+  ensureApiHomeConfig(apiConfigHome);
+  const apiConfig = readFileSync(path.join(apiConfigHome, "config.toml"), "utf8");
+  assert.ok(apiConfig.startsWith('\uFEFFcli_auth_credentials_store = "file"'));
+  assert.match(apiConfig, /forced_login_method = "api"/);
+  assert.match(apiConfig, /model = "gpt-5.6-luna"/);
+  assert.ok(readdirSync(apiConfigHome).some((name) => name.startsWith("config.toml.bak-setup-")));
+
+  const fakeBin = path.join(home, "fake-bin");
+  mkdirSync(fakeBin);
+  const fakeJs = path.join(fakeBin, "fake-codex.mjs");
+  writeFileSync(fakeJs, `import fs from "node:fs"; let key = ""; for await (const data of process.stdin) key += data; fs.writeFileSync(process.env.ARBITER_FAKE_CODEX_OUTPUT, JSON.stringify({ args: process.argv.slice(2), home: process.env.CODEX_HOME, keyLength: key.trim().length, hasAmbientKey: !!process.env.OPENAI_API_KEY }));`);
+  if (process.platform === "win32") {
+    writeFileSync(path.join(fakeBin, "codex.cmd"), `@echo off\r\n"${process.execPath}" "%~dp0fake-codex.mjs" %*\r\n`);
+  } else {
+    const executable = path.join(fakeBin, "codex");
+    writeFileSync(executable, `#!/bin/sh\nexec "${process.execPath}" "${fakeJs}" "$@"\n`);
+    chmodSync(executable, 0o755);
+  }
+  const marker = path.join(home, "fake-codex-result.json");
+  const oldPath = process.env.PATH;
+  const oldMarker = process.env.ARBITER_FAKE_CODEX_OUTPUT;
+  const oldApiKey = process.env.OPENAI_API_KEY;
+  process.env.PATH = `${fakeBin}${path.delimiter}${oldPath || ""}`;
+  process.env.ARBITER_FAKE_CODEX_OUTPUT = marker;
+  process.env.OPENAI_API_KEY = "dummy-ambient";
+  try {
+    await runCodex(["login", "--with-api-key"], { home: path.join(home, "api-home"), key: "dummy-key" });
+    const received = JSON.parse(readFileSync(marker, "utf8"));
+    assert.deepEqual(received.args, ["login", "--with-api-key"]);
+    assert.equal(received.home, path.join(home, "api-home"));
+    assert.equal(received.keyLength, 9);
+    assert.equal(received.hasAmbientKey, false);
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH;
+    else process.env.PATH = oldPath;
+    if (oldMarker === undefined) delete process.env.ARBITER_FAKE_CODEX_OUTPUT;
+    else process.env.ARBITER_FAKE_CODEX_OUTPUT = oldMarker;
+    if (oldApiKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = oldApiKey;
+  }
+
   const invalid = run("--modules", "unknown", "--no-configs");
   assert.equal(invalid.status, 2, invalid.stdout + invalid.stderr);
   assert.equal(existsSync(path.join(home, ".committee")), false);

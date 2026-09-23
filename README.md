@@ -25,7 +25,28 @@ can actually use; this [replaces the inherited catalog](https://paseo.sh/docs/cu
 The Committee and Orchestration pickers read the profile's own list. A displayed model is a
 configuration choice, so verify account access with a short run before assigning it to a role.
 
-## Install
+## Guided setup
+
+On Windows, double-click `setup.cmd`. On macOS/Linux, run `sh setup.sh`. Or use Node directly:
+
+```text
+node machinery/setup.mjs --check
+node machinery/setup.mjs
+```
+
+The script asks for Korean or English, installs and updates compatible npm dependencies, audits and
+tests them, installs the `loop` runners, asks you to choose primary and independent provider
+profiles, writes local role settings, and installs or reloads the Paseo plugin. If you use two Codex
+logins, it can create a separate API-key home and profile after you enter the key in a hidden prompt.
+It keeps existing settings; use `--reconfigure` to choose new profiles
+(with a backup), or add `--configure-only` to change profiles without rebuilding dependencies
+(it still syncs skills into any new Codex home). Use
+`--modules committee` or `--modules orchestration` for a smaller installation,
+and `--skip-plugin` if you do not want the UI. `--frozen-deps` keeps the tested lockfile versions.
+If Paseo's global plugin switch is off, the script asks before enabling it. Each API-key owner
+still chooses which models that key is allowed to run; see [SETUP.ko.md](SETUP.ko.md).
+
+## Manual install
 
 Clone this repository, then run these commands from its root:
 

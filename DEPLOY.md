@@ -33,7 +33,8 @@ plugin changes to main is the deploy; there is no copy step.
 hook. The running app does not pick up changed plugin files automatically. After the merge, a human
 deployment operator must reload the plugin with `paseo plugin reload committee-plugin`; the installed
 CLI describes this as "reload a local plugin". This is a plugin-scoped reload, not a daemon restart,
-and the machinery must not perform the reload or restart the daemon.
+and the autonomous runners must not perform the reload or restart the daemon. The operator-invoked
+`machinery/setup.mjs` runs the checks first, then installs or reloads this plugin as part of setup.
 
 ## The script
 

@@ -25,8 +25,8 @@
 //   --sync-configs    after the normal deploy, replace the live configs with the operator folder's,
 //                     backing the old ones up to ~/.committee/config-backup/<timestamp>/.
 //
-// It does not touch Paseo: registering the plugin and reloading are printed as next steps, because
-// the plugin runs straight out of this repository and the operator decides when the daemon is idle.
+// It does not touch Paseo: registering the plugin and reloading are printed as next steps. The
+// operator-invoked setup.mjs combines this installer with plugin management after checks pass.
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";

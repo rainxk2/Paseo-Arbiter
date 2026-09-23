@@ -4,6 +4,7 @@
 import { stripTypeScriptTypes } from "node:module";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -38,10 +39,14 @@ const eq = (actual, expected, label) =>
 const has = (value, part, label) => check(String(value).includes(part), label, `missing ${JSON.stringify(part)} in ${JSON.stringify(value)}`);
 
 const previousHome = process.env.COMMITTEE_HOME;
+const previousPaseoHome = process.env.PASEO_HOME;
 const home = mkdtempSync(path.join(os.tmpdir(), "committee-plugin-settings-"));
 process.env.COMMITTEE_HOME = home;
+const paseoHome = path.join(home, "paseo");
+mkdirSync(paseoHome);
+process.env.PASEO_HOME = paseoHome;
 
-const { fastCapabilityFromResponse, readProviderCapabilitiesImpl, readSettingsImpl, writeMaxRoundsImpl, writeSettingsImpl } = await import(
+const { fastCapabilityFromResponse, readProviderCapabilitiesImpl, readProviderOptionsImpl, readSettingsImpl, writeMaxRoundsImpl, writeSettingsImpl } = await import(
   pathToFileURL(SERVER).href,
 );
 
@@ -58,6 +63,37 @@ function slotInput(key, fast) {
 }
 
 try {
+  writeFileSync(path.join(paseoHome, "config.json"), JSON.stringify({ agents: { providers: {
+    "codex-sub": { extends: "codex", label: "Codex (API)" },
+  } } }));
+  const baseModel = { id: "gpt-6-astra", label: "GPT-6-Astra", thinkingOptions: [] };
+  const apiModel = { id: "gpt-5.6-luna", label: "GPT-5.6-Luna", thinkingOptions: [{ id: "max", label: "Maximum" }] };
+  const snapshot = { entries: [{
+    provider: "codex", label: "Codex", status: "ready", models: [baseModel],
+    modes: [{ id: "full-access", label: "Full Access", isDefault: true }],
+  }] };
+  const catalog = await readProviderOptionsImpl({ providers: {
+    waitForReady: async () => snapshot,
+    listModels: async (id) => {
+      eq(id, "codex-sub", "custom model lookup uses the custom provider id");
+      return { models: [apiModel] };
+    },
+  } });
+  const api = catalog.providers.find((p) => p.id === "codex-sub");
+  eq(api?.label, "Codex (API)", "custom profile keeps its own label");
+  eq(JSON.stringify(api?.models.map((m) => m.id)), JSON.stringify(["gpt-5.6-luna"]),
+    "custom profile offers only its own models");
+  eq(api?.models[0]?.thinking[0]?.id, "max", "custom model keeps its reasoning choices");
+  eq(catalog.providers.find((p) => p.id === "codex")?.models[0]?.id, "gpt-6-astra",
+    "base provider keeps its separate catalog");
+  const failedCatalog = await readProviderOptionsImpl({ providers: {
+    waitForReady: async () => snapshot,
+    listModels: async () => { throw new Error("profile catalog unavailable"); },
+  } });
+  const failedApi = failedCatalog.providers.find((p) => p.id === "codex-sub");
+  eq(failedApi?.models.length, 0, "a failed profile lookup never offers base models");
+  eq(failedApi?.status, "error", "a failed profile lookup is visible as an error");
+
   writeJson("seats", {
     c1: { provider: "claude", model: "opus", thinking: "high", mode: "acceptEdits", fast: "false" },
     c2: { provider: "codex", model: "luna", thinking: "medium", mode: "auto", fast: true },
@@ -271,6 +307,11 @@ try {
 } finally {
   if (previousHome === undefined) delete process.env.COMMITTEE_HOME;
   else process.env.COMMITTEE_HOME = previousHome;
+  if (previousPaseoHome === undefined) delete process.env.PASEO_HOME;
+  else process.env.PASEO_HOME = previousPaseoHome;
+  if (!path.resolve(home).startsWith(path.resolve(os.tmpdir()) + path.sep)) {
+    throw new Error(`refusing to remove unexpected test directory: ${home}`);
+  }
   rmSync(home, { recursive: true, force: true });
 }
 

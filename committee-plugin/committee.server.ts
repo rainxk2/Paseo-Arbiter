@@ -422,6 +422,21 @@ export async function readProviderCapabilitiesImpl(
   return { capabilities };
 }
 
+function selectableModels(models: any[]) {
+  return models
+    .filter((m: any) => m.isSelectable !== false)
+    .map((m: any) => ({
+      id: String(m.id),
+      label: String(m.label ?? m.id),
+      description: m.description ? String(m.description) : undefined,
+      defaultThinkingId: m.defaultThinkingOptionId ? String(m.defaultThinkingOptionId) : null,
+      thinking: (Array.isArray(m.thinkingOptions) ? m.thinkingOptions : []).map((t: any) => ({
+        id: String(t.id),
+        label: String(t.label ?? t.id),
+      })),
+    }));
+}
+
 /**
  * Asks Paseo what each provider actually offers.
  *
@@ -470,30 +485,29 @@ export async function readProviderOptionsImpl(paseo: any) {
             label: String(m.label ?? m.id),
             description: m.description ? String(m.description) : undefined,
           })),
-          models: models
-            .filter((m: any) => m.isSelectable !== false)
-            .map((m: any) => ({
-              id: String(m.id),
-              label: String(m.label ?? m.id),
-              description: m.description ? String(m.description) : undefined,
-              defaultThinkingId: m.defaultThinkingOptionId ? String(m.defaultThinkingOptionId) : null,
-              thinking: (Array.isArray(m.thinkingOptions) ? m.thinkingOptions : []).map((t: any) => ({
-                id: String(t.id),
-                label: String(t.label ?? t.id),
-              })),
-            })),
+          models: selectableModels(models),
         };
       }),
   );
 
-  // A profile defined in Paseo's config.json on top of a first-class provider is Ready in the daemon
-  // but absent from its snapshot, so the picker never offered it. Same binary, same catalogue: offer
-  // it with the base provider's models and modes under the name the user gave it.
+  // A custom profile may be absent from the snapshot. Its model list can be narrower than its base
+  // provider's (for example, an API key allowed to run only one model), so ask for the profile's
+  // own catalog instead of copying the base catalog into the picker.
   for (const custom of paseoCustomProviders()) {
     if (providers.some((p) => p.id === custom.id)) continue;
     const base = providers.find((p) => p.id === custom.extends);
     if (!base) continue;
-    providers.push({ ...base, id: custom.id, label: labels[custom.id] ?? custom.id });
+    const result = await paseo.providers.listModels(custom.id).catch((e: any) => ({ error: String(e?.message ?? e) }));
+    const models = Array.isArray(result?.models) ? selectableModels(result.models) : [];
+    const error = result?.error ? String(result.error) : (models.length ? null : "No models available for this provider.");
+    providers.push({
+      ...base,
+      id: custom.id,
+      label: labels[custom.id] ?? custom.id,
+      models,
+      status: error ? "error" : base.status,
+      error: error ?? base.error,
+    });
   }
   return { providers };
 }

@@ -832,9 +832,9 @@ function Settings({
   const qc = useQueryClient();
 
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => read({}) });
-  // Asked once and reused by every slot: the daemon shells out to each provider to answer, which is
-  // slow enough that eight independent fetches would be noticeable.
-  const cat = useQuery({ queryKey: ["provider-options"], queryFn: () => options({}), staleTime: 300_000 });
+  // Recheck when a settings tab opens so Paseo profile changes are not hidden by a cached model
+  // list. One result is still shared by every slot on that tab.
+  const cat = useQuery({ queryKey: ["provider-options"], queryFn: () => options({}), staleTime: 300_000, refetchOnMount: "always" });
 
   const slots = (settings.data?.slots ?? []).filter((s) => s.group === group);
   const providers = (cat.data?.providers ?? []) as ProviderInfo[];

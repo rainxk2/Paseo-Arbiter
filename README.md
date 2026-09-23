@@ -17,6 +17,12 @@ Provider IDs, models, reasoning levels, and permission modes are **local choices
 with `paseo provider ls` and `paseo provider models <provider> --thinking`. No credentials or
 machine-specific configuration need to go into this repository.
 
+A custom provider that extends Codex can inherit the base model catalog even when its login cannot
+run every model. Set that profile's `models` list in `~/.paseo/config.json` to the models its account
+can actually use; this [replaces the inherited catalog](https://paseo.sh/docs/custom-providers).
+The Committee and Orchestration pickers read the profile's own list. A displayed model is a
+configuration choice, so verify account access with a short run before assigning it to a role.
+
 ## Install
 
 Clone this repository, then run these commands from its root:

@@ -1,5 +1,7 @@
 # Arbiter
 
+처음 설치한다면 [한국어 단계별 설정 가이드](SETUP.ko.md)를 순서대로 따라하세요.
+
 Committee compares two independent analyses of a plan. Orchestration finds, implements, and
 reviews a decided change. Arbiter Loop connects them when you want the whole process to run through.
 The runners use [Paseo](https://paseo.sh/) agents; the optional `committee-plugin` adds settings and

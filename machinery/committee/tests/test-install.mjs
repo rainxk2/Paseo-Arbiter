@@ -15,7 +15,7 @@ if (!IS_REPOSITORY_LAYOUT) {
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const installer = path.join(repo, "machinery", "install.mjs");
-const { selectedModules, buildSettings, apiProfile, ensureApiHomeConfig, paseoPluginSupported, probeApiModel, verifyApiModels, runCodex } = await import(pathToFileURL(path.join(repo, "machinery", "setup.mjs")).href);
+const { selectedModules, buildSettings, apiProfile, ensureApiHomeConfig, configureIsolatedCodexHome, paseoPluginSupported, probeApiModel, verifyApiModels, runCodex } = await import(pathToFileURL(path.join(repo, "machinery", "setup.mjs")).href);
 const home = mkdtempSync(path.join(tmpdir(), "arbiter-install-"));
 const ponytailSkills = ["ponytail", "ponytail-review", "ponytail-audit", "ponytail-debt", "ponytail-gain", "ponytail-help"];
 const skill = (name) => path.join(home, ".codex", "skills", name, "SKILL.md");
@@ -102,6 +102,11 @@ try {
   assert.deepEqual(api.models.map((m) => m.id), ["gpt-5.6-luna"]);
   assert.equal(api.models[0].thinkingOptions[0].isDefault, true);
   assert.equal(api.env.CODEX_HOME, "C:/Users/Ada/.codex-api");
+  assert.equal(api.env.CODEX_SQLITE_HOME, undefined, "normal account setup does not change SQLite policy");
+  assert.equal(apiProfile("C:/Users/Ada/.codex-api", [], {}, true).env.CODEX_SQLITE_HOME,
+    "C:/Users/Ada/.codex-api", "opt-in account setup isolates a new API profile's SQLite state");
+  assert.equal(apiProfile("C:/Users/Ada/.codex-api", [], { env: { CODEX_SQLITE_HOME: "C:/private/sqlite" } }, true)
+    .env.CODEX_SQLITE_HOME, "C:/private/sqlite", "an explicit custom SQLite path is preserved");
   let request;
   assert.equal(await probeApiModel("dummy-key", "gpt-6-luna", async (url, options) => {
     request = { url, options };
@@ -131,10 +136,215 @@ try {
   assert.match(apiConfig, /model = "gpt-5.6-luna"/);
   assert.ok(readdirSync(apiConfigHome).some((name) => name.startsWith("config.toml.bak-setup-")));
 
+  const isolatedUserHome = path.join(home, "isolated-subscription");
+  const defaultCodexHome = path.join(isolatedUserHome, ".codex");
+  const subscriptionHome = path.join(isolatedUserHome, ".codex-paseo-sub");
+  const isolatedPaseoHome = path.join(isolatedUserHome, ".paseo");
+  const isolatedCommitteeHome = path.join(isolatedUserHome, ".committee");
+  for (const directory of [defaultCodexHome, subscriptionHome, isolatedPaseoHome, isolatedCommitteeHome]) {
+    mkdirSync(directory, { recursive: true });
+  }
+  const isolatedApiHome = path.join(isolatedUserHome, ".codex-api");
+  mkdirSync(isolatedApiHome);
+  const apiAuth = JSON.stringify({ auth_mode: "apikey", OPENAI_API_KEY: "fixture-api-key" });
+  writeFileSync(path.join(isolatedApiHome, "auth.json"), apiAuth);
+  const apiSqliteConfig = `sqlite_home = ${JSON.stringify(path.join(isolatedUserHome, ".codex-api-sqlite"))}\n`;
+  writeFileSync(path.join(isolatedApiHome, "config.toml"), apiSqliteConfig);
+  writeFileSync(path.join(defaultCodexHome, "config.toml"),
+    `model = "gpt-6-sol"\nmodel_context_window = 1050000\nmodel_auto_compact_token_limit = 900000\nsqlite_home = ${JSON.stringify(path.join(isolatedUserHome, ".codex-app-sqlite"))}\n`);
+  writeFileSync(path.join(defaultCodexHome, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", token: "default-only" }));
+  writeFileSync(path.join(subscriptionHome, "config.toml"),
+    'model_auto_compact_token_limit = 800000\ncustom_setting = true\n');
+  const apiProvider = {
+    extends: "codex", label: "Codex (API)", env: { CODEX_HOME: isolatedApiHome },
+    models: [{ id: "gpt-5.6-luna", isDefault: true }, { id: "gpt-6-luna" }],
+  };
+  const customSqliteProfile = {
+    extends: "codex", label: "Other Codex", env: {
+      CODEX_HOME: path.join(isolatedUserHome, ".codex-other"),
+      CODEX_SQLITE_HOME: path.join(isolatedUserHome, ".codex-other-sqlite"),
+    },
+  };
+  const isolatedConfigFile = path.join(isolatedPaseoHome, "config.json");
+  writeFileSync(isolatedConfigFile, JSON.stringify({ agents: { providers: {
+    codex: { label: "Codex (Subscription)", env: { KEEP_SETTING: "yes" } },
+    "codex-sub": apiProvider,
+    "codex-other": customSqliteProfile,
+  } } }, null, 2));
+  const rolesFile = path.join(isolatedCommitteeHome, "roles.json");
+  const rolesContent = JSON.stringify({ implementer: { provider: "codex", model: "gpt-6-sol", thinking: "max" },
+    reviewer: { independentProvider: "codex-sub", independentModel: "gpt-6-luna" } });
+  writeFileSync(rolesFile, rolesContent);
+  let loginDone = false;
+  let reloads = 0;
+  const codexCalls = [];
+  const fakeSubscriptionCodex = async (args, options = {}) => {
+    codexCalls.push({ args, options });
+    assert.equal(options.key, undefined, "subscription setup never supplies an API key");
+    assert.equal(args.includes("--with-api-key"), false, "subscription setup never uses API-key login");
+    if (args[0] === "--version") return { out: "codex 1.0", err: "" };
+    assert.equal(options.home, subscriptionHome);
+    if (args.join(" ") === "login status") {
+      if (!loginDone) throw new Error("not logged in");
+      return { out: "Logged in using ChatGPT", err: "" };
+    }
+    assert.deepEqual(args, ["login"]);
+    assert.equal(options.interactive, true);
+    assert.equal(existsSync(path.join(subscriptionHome, "auth.json")), false,
+      "setup does not copy auth.json before Codex performs login");
+    writeFileSync(path.join(subscriptionHome, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", token: "new-only" }));
+    loginDone = true;
+    return { out: "", err: "" };
+  };
+  const isolateOptions = { userHome: isolatedUserHome, paseoHome: isolatedPaseoHome,
+    codex: fakeSubscriptionCodex, reload: async () => { reloads++; return JSON.stringify({ appliedPaths: ["agents.providers"] }); },
+    interactive: true, appSqliteEnvironment: null };
+  assert.equal(await configureIsolatedCodexHome(isolateOptions), subscriptionHome);
+  const isolatedConfig = JSON.parse(readFileSync(isolatedConfigFile, "utf8"));
+  assert.equal(isolatedConfig.agents.providers.codex.env.CODEX_HOME, subscriptionHome);
+  assert.equal(isolatedConfig.agents.providers.codex.env.CODEX_SQLITE_HOME, subscriptionHome);
+  assert.equal(isolatedConfig.agents.providers.codex.env.KEEP_SETTING, "yes");
+  assert.deepEqual(isolatedConfig.agents.providers["codex-sub"], {
+    ...apiProvider, env: { ...apiProvider.env, CODEX_SQLITE_HOME: isolatedApiHome },
+  }, "API profile keeps its own home and models while gaining a separate SQLite home");
+  assert.deepEqual(isolatedConfig.agents.providers["codex-other"], customSqliteProfile,
+    "a custom non-app SQLite path is preserved");
+  assert.equal(readFileSync(path.join(isolatedApiHome, "auth.json"), "utf8"), apiAuth,
+    "API authentication stays untouched");
+  assert.equal(readFileSync(rolesFile, "utf8"), rolesContent, "role providers, models, and thinking stay unchanged");
+  const subscriptionConfig = readFileSync(path.join(subscriptionHome, "config.toml"), "utf8");
+  assert.match(subscriptionConfig, /^model_context_window = 1050000/m);
+  assert.match(subscriptionConfig, /^model_auto_compact_token_limit = 800000/m);
+  assert.doesNotMatch(subscriptionConfig, /^model =/m, "the user's default model is not copied into the new home");
+  assert.doesNotMatch(subscriptionConfig, /^sqlite_home =/m,
+    "the Codex app's SQLite override is not copied into the subscription home");
+  assert.equal(JSON.parse(readFileSync(path.join(subscriptionHome, "auth.json"), "utf8")).token, "new-only");
+  assert.equal(readFileSync(path.join(isolatedApiHome, "config.toml"), "utf8"), apiSqliteConfig,
+    "safe explicit API sqlite_home stays untouched");
+  assert.equal(reloads, 1);
+  assert.equal(codexCalls.filter((call) => call.args.join(" ") === "login").length, 1);
+  assert.equal(await configureIsolatedCodexHome(isolateOptions), subscriptionHome);
+  assert.equal(reloads, 1, "rerunning setup with unchanged provider config does not reload Paseo");
+  assert.equal(readFileSync(path.join(subscriptionHome, "config.toml"), "utf8"), subscriptionConfig);
+  assert.equal(readdirSync(path.join(isolatedPaseoHome, "config-backup")).length, 1);
+  const mirroredSubscription = runAt(isolatedUserHome, "--modules", "loop", "--no-configs");
+  assert.equal(mirroredSubscription.status, 0, mirroredSubscription.stdout + mirroredSubscription.stderr);
+  assertSkillMirrors(isolatedUserHome, ponytailSkills, [".codex-paseo-sub"], true);
+  assert.ok(existsSync(path.join(subscriptionHome, "skills", "arbiter-loop", "SKILL.md")));
+  assert.equal(readFileSync(rolesFile, "utf8"), rolesContent);
+  assert.equal(readFileSync(path.join(isolatedApiHome, "auth.json"), "utf8"), apiAuth,
+    "skill installation does not rewrite API authentication");
+
+  const noTerminalHome = path.join(home, "isolated-no-terminal");
+  const noTerminalPaseo = path.join(noTerminalHome, ".paseo");
+  mkdirSync(noTerminalPaseo, { recursive: true });
+  writeFileSync(path.join(noTerminalPaseo, "config.json"), JSON.stringify({ agents: { providers: {
+    codex: { label: "Codex (Subscription)" }, "codex-sub": apiProvider,
+  } } }));
+  const noTerminalBefore = readFileSync(path.join(noTerminalPaseo, "config.json"));
+  await assert.rejects(configureIsolatedCodexHome({ userHome: noTerminalHome, paseoHome: noTerminalPaseo,
+    codex: async (args) => args[0] === "--version" ? { out: "codex 1.0" } : Promise.reject(new Error("not logged in")),
+    interactive: false, appSqliteEnvironment: null }), /interactive terminal/);
+  assert.deepEqual(readFileSync(path.join(noTerminalPaseo, "config.json")), noTerminalBefore);
+  assert.equal(existsSync(path.join(noTerminalHome, ".codex-paseo-sub", "auth.json")), false);
+
+  const apiCollisionHome = path.join(home, "isolated-api-collision");
+  const apiCollisionPaseo = path.join(apiCollisionHome, ".paseo");
+  const apiCollisionSubscription = path.join(apiCollisionHome, ".codex-paseo-sub");
+  mkdirSync(apiCollisionPaseo, { recursive: true });
+  mkdirSync(apiCollisionSubscription);
+  writeFileSync(path.join(apiCollisionSubscription, "auth.json"), JSON.stringify({ auth_mode: "apikey" }));
+  writeFileSync(path.join(apiCollisionPaseo, "config.json"), JSON.stringify({ agents: { providers: {
+    codex: { label: "Codex (Subscription)" }, "codex-sub": apiProvider,
+  } } }));
+  await assert.rejects(configureIsolatedCodexHome({ userHome: apiCollisionHome, paseoHome: apiCollisionPaseo,
+    codex: async () => { throw new Error("Codex CLI must not run for an API-key collision"); },
+    interactive: true, appSqliteEnvironment: null }), /will not be overwritten/);
+  assert.equal(existsSync(path.join(apiCollisionPaseo, "config-backup")), false);
+
+  const sqliteCollisionHome = path.join(home, "isolated-sqlite-collision");
+  const sqliteCollisionPaseo = path.join(sqliteCollisionHome, ".paseo");
+  mkdirSync(sqliteCollisionPaseo, { recursive: true });
+  const sqliteCollisionConfig = path.join(sqliteCollisionPaseo, "config.json");
+  writeFileSync(sqliteCollisionConfig, JSON.stringify({ agents: { providers: {
+    codex: { label: "Codex (Subscription)" },
+    "codex-sub": { ...apiProvider, env: { ...apiProvider.env,
+      CODEX_SQLITE_HOME: path.join(sqliteCollisionHome, ".codex") } },
+  } } }));
+  const sqliteCollisionBefore = readFileSync(sqliteCollisionConfig);
+  await assert.rejects(configureIsolatedCodexHome({ userHome: sqliteCollisionHome,
+    paseoHome: sqliteCollisionPaseo, codex: async () => { throw new Error("Codex CLI must not run"); },
+    interactive: true, appSqliteEnvironment: null }), /another account's history/);
+  assert.deepEqual(readFileSync(sqliteCollisionConfig), sqliteCollisionBefore);
+  assert.equal(existsSync(path.join(sqliteCollisionPaseo, "config-backup")), false);
+
+  const sqliteOverrideCases = [
+    { name: "app-uses-subscription", app: (h) => h.subscription, error: /Codex app already uses/ },
+    { name: "subscription-uses-app", app: (h) => h.appSqlite,
+      subscription: (h) => h.appSqlite, error: /overrides SQLite into another home/ },
+    { name: "subscription-uses-other", subscription: (h) => path.join(h.root, "other-sqlite"),
+      error: /overrides SQLite into another home/ },
+    { name: "api-uses-app", app: (h) => h.appSqlite,
+      api: (h) => h.appSqlite, error: /routes SQLite into another account's history/ },
+    { name: "api-uses-subscription", api: (h) => h.subscription,
+      error: /routes SQLite into another account's history/ },
+  ];
+  for (const scenario of sqliteOverrideCases) {
+    const root = path.join(home, `sqlite-override-${scenario.name}`);
+    const homes = { root, app: path.join(root, ".codex"),
+      subscription: path.join(root, ".codex-paseo-sub"),
+      api: path.join(root, ".codex-api"), appSqlite: path.join(root, ".codex-app-sqlite") };
+    const paseoHome = path.join(root, ".paseo");
+    for (const directory of [homes.app, homes.subscription, homes.api, paseoHome]) {
+      mkdirSync(directory, { recursive: true });
+    }
+    for (const [kind, directory] of [["app", homes.app], ["subscription", homes.subscription], ["api", homes.api]]) {
+      if (scenario[kind]) writeFileSync(path.join(directory, "config.toml"),
+        `sqlite_home = ${JSON.stringify(scenario[kind](homes))}\n`);
+    }
+    const file = path.join(paseoHome, "config.json");
+    writeFileSync(file, JSON.stringify({ agents: { providers: {
+      codex: { label: "Codex (Subscription)" },
+      "codex-sub": { ...apiProvider, env: { CODEX_HOME: homes.api } },
+    } } }));
+    const before = readFileSync(file);
+    await assert.rejects(configureIsolatedCodexHome({ userHome: root, paseoHome,
+      codex: async () => { throw new Error("Codex CLI must not run before SQLite preflight"); },
+      reload: async () => { throw new Error("Paseo reload must not run before SQLite preflight"); },
+      interactive: true, appSqliteEnvironment: null }), scenario.error);
+    assert.deepEqual(readFileSync(file), before, `${scenario.name} leaves Paseo config untouched`);
+    assert.equal(existsSync(path.join(paseoHome, "config-backup")), false);
+  }
+
+  for (const failure of ["reload-error", "not-applied"]) {
+    const rollbackHome = path.join(home, `isolated-${failure}`);
+    const rollbackPaseo = path.join(rollbackHome, ".paseo");
+    const rollbackSubscription = path.join(rollbackHome, ".codex-paseo-sub");
+    mkdirSync(rollbackPaseo, { recursive: true });
+    mkdirSync(rollbackSubscription);
+    writeFileSync(path.join(rollbackSubscription, "auth.json"), JSON.stringify({ auth_mode: "chatgpt" }));
+    const rollbackConfig = path.join(rollbackPaseo, "config.json");
+    writeFileSync(rollbackConfig, JSON.stringify({ agents: { providers: {
+      codex: { label: "Codex (Subscription)" }, "codex-sub": apiProvider,
+    } } }));
+    const original = readFileSync(rollbackConfig);
+    let reloadCount = 0;
+    await assert.rejects(configureIsolatedCodexHome({ userHome: rollbackHome, paseoHome: rollbackPaseo,
+      codex: async (args) => args[0] === "--version" ? { out: "codex 1.0" } : { out: "Logged in using ChatGPT" },
+      reload: async () => {
+        reloadCount++;
+        if (reloadCount === 1 && failure === "reload-error") throw new Error("simulated reload failure");
+        return JSON.stringify({ appliedPaths: reloadCount === 1 ? [] : ["agents.providers"] });
+      }, interactive: false, appSqliteEnvironment: null }), /previous Paseo config restored/);
+    assert.equal(reloadCount, 2, "a failed reload is followed by a rollback reload");
+    assert.deepEqual(readFileSync(rollbackConfig), original, "failed isolation restores exact previous config bytes");
+    assert.deepEqual(JSON.parse(readFileSync(rollbackConfig, "utf8")).agents.providers["codex-sub"], apiProvider);
+  }
+
   const fakeBin = path.join(home, "fake-bin");
   mkdirSync(fakeBin);
   const fakeJs = path.join(fakeBin, "fake-codex.mjs");
-  writeFileSync(fakeJs, `import fs from "node:fs"; let key = ""; for await (const data of process.stdin) key += data; fs.writeFileSync(process.env.ARBITER_FAKE_CODEX_OUTPUT, JSON.stringify({ args: process.argv.slice(2), home: process.env.CODEX_HOME, keyLength: key.trim().length, hasAmbientKey: !!process.env.OPENAI_API_KEY }));`);
+  writeFileSync(fakeJs, `import fs from "node:fs"; let key = ""; for await (const data of process.stdin) key += data; fs.writeFileSync(process.env.ARBITER_FAKE_CODEX_OUTPUT, JSON.stringify({ args: process.argv.slice(2), home: process.env.CODEX_HOME, sqliteHome: process.env.CODEX_SQLITE_HOME, keyLength: key.trim().length, hasAmbientKey: !!process.env.OPENAI_API_KEY, hasAmbientAccessToken: !!process.env.CODEX_ACCESS_TOKEN }));`);
   if (process.platform === "win32") {
     writeFileSync(path.join(fakeBin, "codex.cmd"), `@echo off\r\n"${process.execPath}" "%~dp0fake-codex.mjs" %*\r\n`);
   } else {
@@ -146,16 +356,22 @@ try {
   const oldPath = process.env.PATH;
   const oldMarker = process.env.ARBITER_FAKE_CODEX_OUTPUT;
   const oldApiKey = process.env.OPENAI_API_KEY;
+  const oldSqliteHome = process.env.CODEX_SQLITE_HOME;
+  const oldAccessToken = process.env.CODEX_ACCESS_TOKEN;
   process.env.PATH = `${fakeBin}${path.delimiter}${oldPath || ""}`;
   process.env.ARBITER_FAKE_CODEX_OUTPUT = marker;
   process.env.OPENAI_API_KEY = "dummy-ambient";
+  process.env.CODEX_SQLITE_HOME = path.join(home, "ambient-app-history");
+  process.env.CODEX_ACCESS_TOKEN = "dummy-ambient-access-token";
   try {
     await runCodex(["login", "--with-api-key"], { home: path.join(home, "api-home"), key: "dummy-key" });
     const received = JSON.parse(readFileSync(marker, "utf8"));
     assert.deepEqual(received.args, ["login", "--with-api-key"]);
     assert.equal(received.home, path.join(home, "api-home"));
+    assert.equal(received.sqliteHome, path.join(home, "api-home"), "explicit home overrides ambient SQLite path");
     assert.equal(received.keyLength, 9);
     assert.equal(received.hasAmbientKey, false);
+    assert.equal(received.hasAmbientAccessToken, false, "home-specific login ignores ambient access tokens");
   } finally {
     if (oldPath === undefined) delete process.env.PATH;
     else process.env.PATH = oldPath;
@@ -163,7 +379,39 @@ try {
     else process.env.ARBITER_FAKE_CODEX_OUTPUT = oldMarker;
     if (oldApiKey === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = oldApiKey;
+    if (oldSqliteHome === undefined) delete process.env.CODEX_SQLITE_HOME;
+    else process.env.CODEX_SQLITE_HOME = oldSqliteHome;
+    if (oldAccessToken === undefined) delete process.env.CODEX_ACCESS_TOKEN;
+    else process.env.CODEX_ACCESS_TOKEN = oldAccessToken;
   }
+
+  const checkHome = path.join(home, "isolation-check-only");
+  const checkPaseo = path.join(checkHome, ".paseo");
+  mkdirSync(checkPaseo, { recursive: true });
+  const checkConfig = path.join(checkPaseo, "config.json");
+  writeFileSync(checkConfig, JSON.stringify({ agents: { providers: {
+    codex: { label: "Codex (Subscription)" }, "codex-sub": apiProvider,
+  } } }));
+  const beforeCheck = readFileSync(checkConfig);
+  const fakePaseo = path.join(home, process.platform === "win32" ? "fake-paseo.cmd" : "fake-paseo");
+  if (process.platform === "win32") {
+    writeFileSync(fakePaseo, '@echo off\r\necho {"localDaemon":"running","daemonVersion":"0.9.1"}\r\n');
+  } else {
+    writeFileSync(fakePaseo, '#!/bin/sh\nprintf \'%s\\n\' \'{"localDaemon":"running","daemonVersion":"0.9.1"}\'\n');
+    chmodSync(fakePaseo, 0o755);
+  }
+  const checkEnv = { ...process.env, HOME: checkHome, USERPROFILE: checkHome,
+    PASEO_HOME: checkPaseo, PASEO_CLI: fakePaseo };
+  delete checkEnv.PASEO_HOST;
+  delete checkEnv.COMMITTEE_HOME;
+  const checkOnly = spawnSync(process.execPath,
+    [path.join(repo, "machinery", "setup.mjs"), "--check", "--skip-plugin", "--isolate-codex-history", "--lang", "en"],
+    { cwd: repo, env: checkEnv, encoding: "utf8", timeout: 60_000 });
+  assert.equal(checkOnly.status, 0, checkOnly.stdout + checkOnly.stderr);
+  assert.deepEqual(readFileSync(checkConfig), beforeCheck, "--check leaves Paseo config unchanged");
+  assert.equal(existsSync(path.join(checkHome, ".codex-paseo-sub")), false,
+    "--check does not create a Codex home or start login");
+  assert.equal(existsSync(path.join(checkHome, ".committee")), false, "--check does not install runners");
 
   const invalid = run("--modules", "unknown", "--no-configs");
   assert.equal(invalid.status, 2, invalid.stdout + invalid.stderr);

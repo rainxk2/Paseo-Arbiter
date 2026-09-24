@@ -4,7 +4,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -122,7 +122,7 @@ export function buildSettings(primary, independent, modules, previous = {}) {
 }
 
 function optionsFrom(argv) {
-  const allowed = new Set(["--modules", "--home", "--lang", "--reconfigure", "--skip-plugin", "--configure-only", "--frozen-deps", "--check", "--help"]);
+  const allowed = new Set(["--modules", "--home", "--lang", "--reconfigure", "--skip-plugin", "--configure-only", "--frozen-deps", "--isolate-codex-history", "--check", "--help"]);
   for (const arg of argv) {
     if (arg.startsWith("--") && !allowed.has(arg)) throw new Error(`unknown option: ${arg}`);
   }
@@ -142,6 +142,7 @@ function optionsFrom(argv) {
     skipPlugin: argv.includes("--skip-plugin"),
     configureOnly: argv.includes("--configure-only"),
     frozenDeps: argv.includes("--frozen-deps"),
+    isolateCodexHistory: argv.includes("--isolate-codex-history"),
     check: argv.includes("--check"),
     help: argv.includes("--help"),
     home: homeValue ? path.resolve(homeValue) : null,
@@ -309,11 +310,12 @@ export function runCodex(args, { home, key, interactive = false } = {}) {
       if (!safe.ok) return reject(new Error(`${safe.reason}: ${safe.detail}`));
     }
     const command = shell ? [winQuote(cli), ...args.map(winQuote)].join(" ") : cli;
-    const env = { ...process.env, ...(home ? { CODEX_HOME: home } : {}) };
-    // The selected CODEX_HOME must decide which login is used; an ambient API key could otherwise
-    // make the subscription home look like an API-key login (or override the key supplied on stdin).
+    const env = { ...process.env, ...(home ? { CODEX_HOME: home, CODEX_SQLITE_HOME: home } : {}) };
+    // The selected CODEX_HOME must decide which login is used; ambient credentials could otherwise
+    // make an empty home look signed in (or override the key supplied on stdin).
     delete env.OPENAI_API_KEY;
     delete env.CODEX_API_KEY;
+    if (home) delete env.CODEX_ACCESS_TOKEN;
     const child = spawn(command, shell ? [] : args, {
       shell,
       windowsHide: true,
@@ -332,6 +334,17 @@ export function runCodex(args, { home, key, interactive = false } = {}) {
       : reject(new Error(`codex ${args.join(" ")} failed: ${(err || out || `exit ${code}`)
         .replace(/sk-[A-Za-z0-9*_-]+/g, "[redacted]")}`)));
   });
+}
+
+async function ensureCodexCli(codex = runCodex, install = () => runNpm(["install", "-g", "@openai/codex@latest"])) {
+  try {
+    await codex(["--version"]);
+  } catch (error) {
+    if (!/not found on PATH|ENOENT/i.test(error.message)) throw error;
+    console.log(say("Codex CLI가 없어 npm으로 설치합니다.", "Codex CLI is missing; installing it with npm."));
+    await install();
+    await codex(["--version"]);
+  }
 }
 
 export function ensureApiHomeConfig(home) {
@@ -357,12 +370,13 @@ export function ensureApiHomeConfig(home) {
   }
 }
 
-export function apiProfile(home, models, previous = {}) {
+export function apiProfile(home, models, previous = {}, isolateSqlite = false) {
   return {
     ...previous,
     extends: "codex",
     label: "Codex (API)",
-    env: { ...(previous.env || {}), CODEX_HOME: home },
+    env: { ...(previous.env || {}), CODEX_HOME: home,
+      ...(isolateSqlite && !previous.env?.CODEX_SQLITE_HOME ? { CODEX_SQLITE_HOME: home } : {}) },
     models: models.map((model, index) => ({
       id: model.id,
       label: model.label || model.id,
@@ -417,29 +431,192 @@ export async function verifyApiModels(key, available, previous = [], extraIds = 
   return results;
 }
 
-function backupPaseoConfig() {
-  const file = path.join(PASEO_HOME, "config.json");
-  const backup = path.join(PASEO_HOME, "config-backup", new Date().toISOString().replace(/[:.]/g, "-"));
+function backupPaseoConfig(paseoHome = PASEO_HOME) {
+  const file = path.join(paseoHome, "config.json");
+  const backup = path.join(paseoHome, "config-backup", new Date().toISOString().replace(/[:.]/g, "-"));
   mkdirSync(backup, { recursive: true });
   copyFileSync(file, path.join(backup, "config.json"));
   return backup;
 }
 
-async function configureCodexAccounts(rl) {
+const CONTEXT_SETTINGS = ["model_context_window", "model_auto_compact_token_limit"];
+
+function topLevelSetting(text, name) {
+  for (const line of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) break;
+    const match = new RegExp(`^\\s*${name}\\s*=\\s*([^#]*?)\\s*(?:#.*)?$`).exec(line);
+    if (match) return match[1].trim();
+  }
+  return null;
+}
+
+function configuredSqliteHome(home) {
+  const file = path.join(home, "config.toml");
+  if (!existsSync(file)) return null;
+  const raw = topLevelSetting(readFileSync(file, "utf8"), "sqlite_home");
+  if (raw === null) return null;
+  let value;
+  try {
+    value = raw.startsWith('"') ? JSON.parse(raw) :
+      raw.startsWith("'") && raw.endsWith("'") ? raw.slice(1, -1) : null;
+  } catch { /* ambiguous TOML path: do not guess where history will go */ }
+  if (typeof value !== "string" || !path.isAbsolute(value)) {
+    throw new Error(`${file} has a non-absolute or unreadable sqlite_home; resolve it before isolating Codex history.`);
+  }
+  return value;
+}
+
+function sameFilesystemPath(a, b) {
+  const canonical = (value) => {
+    const resolved = path.resolve(value);
+    let actual;
+    try { actual = realpathSync(resolved); } catch { actual = resolved; }
+    return process.platform === "win32" ? actual.toLowerCase() : actual;
+  };
+  return canonical(a) === canonical(b);
+}
+
+export function seedSubscriptionContextSettings(sourceHome, subscriptionHome) {
+  const sourceFile = path.join(sourceHome, "config.toml");
+  if (!existsSync(sourceFile)) return;
+  const source = readFileSync(sourceFile, "utf8");
+  const file = path.join(subscriptionHome, "config.toml");
+  const raw = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const additions = CONTEXT_SETTINGS.flatMap((name) => {
+    const value = topLevelSetting(source, name);
+    return value && /^\d+$/.test(value) && topLevelSetting(raw, name) === null ? [`${name} = ${value}`] : [];
+  });
+  if (!additions.length) return;
+  if (existsSync(file)) copyFileSync(file, `${file}.bak-setup-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+  const bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
+  writeFileSync(file, `${bom}${additions.join("\n")}\n${raw.slice(bom.length)}`);
+}
+
+export async function configureIsolatedCodexHome({
+  userHome = homedir(), paseoHome = PASEO_HOME, codex = runCodex,
+  installCodex = () => runNpm(["install", "-g", "@openai/codex@latest"]),
+  reload = () => paseo(["daemon", "reload", "--json"]),
+  interactive = process.stdin.isTTY,
+  appSqliteEnvironment = process.env.CODEX_SQLITE_HOME,
+} = {}) {
+  const subscriptionHome = path.join(userHome, ".codex-paseo-sub");
+  const appHome = path.join(userHome, ".codex");
+  const appConfiguredSqlite = configuredSqliteHome(appHome);
+  if (!appConfiguredSqlite && appSqliteEnvironment && !path.isAbsolute(appSqliteEnvironment)) {
+    throw new Error("The app's CODEX_SQLITE_HOME is relative; resolve it before isolating Codex history.");
+  }
+  const appSqliteHome = appConfiguredSqlite || appSqliteEnvironment || appHome;
+  if (sameFilesystemPath(appSqliteHome, subscriptionHome)) {
+    throw new Error("The Codex app already uses the proposed subscription SQLite home; choose a separate home.");
+  }
+  const subscriptionConfiguredSqlite = configuredSqliteHome(subscriptionHome);
+  if (subscriptionConfiguredSqlite && !sameFilesystemPath(subscriptionConfiguredSqlite, subscriptionHome)) {
+    throw new Error(`${subscriptionHome}/config.toml overrides SQLite into another home; choose a dedicated sqlite_home.`);
+  }
+  const configFile = path.join(paseoHome, "config.json");
+  const config = JSON.parse(readFileSync(configFile, "utf8"));
+  const providers = config.agents?.providers || {};
+  const oldCodex = providers.codex || {};
+  const existingHome = oldCodex.env?.CODEX_HOME;
+  if (existingHome && (!path.isAbsolute(existingHome) || !sameFilesystemPath(existingHome, subscriptionHome))) {
+    throw new Error(`Paseo Codex already uses ${existingHome}; leave that login unchanged or configure it manually.`);
+  }
+  const existingSqliteHome = oldCodex.env?.CODEX_SQLITE_HOME;
+  if (existingSqliteHome && (!path.isAbsolute(existingSqliteHome) ||
+      (!sameFilesystemPath(existingSqliteHome, appHome) && !sameFilesystemPath(existingSqliteHome, subscriptionHome)))) {
+    throw new Error(`Paseo Codex already uses another CODEX_SQLITE_HOME (${existingSqliteHome}); leave it unchanged or configure it manually.`);
+  }
+  const derivedUpdates = {};
+  for (const [id, profile] of Object.entries(providers)) {
+    if (id === "codex" || profile?.extends !== "codex") continue;
+    const ownHome = profile.env?.CODEX_HOME;
+    const ownSqliteHome = profile.env?.CODEX_SQLITE_HOME;
+    if (Object.hasOwn(profile.env || {}, "CODEX_HOME") &&
+        (typeof ownHome !== "string" || !path.isAbsolute(ownHome))) {
+      throw new Error(`${id} has an invalid CODEX_HOME; configure an absolute path first.`);
+    }
+    if (Object.hasOwn(profile.env || {}, "CODEX_SQLITE_HOME") &&
+        (typeof ownSqliteHome !== "string" || !path.isAbsolute(ownSqliteHome))) {
+      throw new Error(`${id} has an invalid CODEX_SQLITE_HOME; configure an absolute path first.`);
+    }
+    if (ownHome && sameFilesystemPath(ownHome, subscriptionHome)) {
+      throw new Error(`${id} already uses ${subscriptionHome}; choose a separate subscription home.`);
+    }
+    if (ownHome && [appHome, appSqliteHome].some((other) => sameFilesystemPath(ownHome, other))) {
+      throw new Error(`${id} still uses a Codex app home; choose a separate provider home before isolating history.`);
+    }
+    if (ownSqliteHome && [appHome, appSqliteHome, subscriptionHome]
+      .some((other) => sameFilesystemPath(ownSqliteHome, other))) {
+      throw new Error(`${id} points CODEX_SQLITE_HOME at another account's history; choose a separate SQLite home.`);
+    }
+    if (ownHome) {
+      const effectiveSqliteHome = configuredSqliteHome(ownHome) || ownSqliteHome || ownHome;
+      if ([appHome, appSqliteHome, subscriptionHome].some((other) => sameFilesystemPath(effectiveSqliteHome, other))) {
+        throw new Error(`${id} config.toml routes SQLite into another account's history; choose a separate sqlite_home.`);
+      }
+    }
+    if (ownHome && !ownSqliteHome) {
+      derivedUpdates[id] = { ...profile, env: { ...profile.env, CODEX_SQLITE_HOME: ownHome } };
+    }
+  }
+  const authFile = path.join(subscriptionHome, "auth.json");
+  const mode = authMode(subscriptionHome);
+  if (existsSync(authFile) && mode !== "chatgpt") {
+    throw new Error(`${subscriptionHome} contains another or unreadable login; it will not be overwritten.`);
+  }
+  const subscriptionConfig = path.join(subscriptionHome, "config.toml");
+  if (existsSync(subscriptionConfig) && /^\s*forced_login_method\s*=\s*["']api["']/m.test(readFileSync(subscriptionConfig, "utf8"))) {
+    throw new Error(`${subscriptionHome} is configured for API login; it will not be overwritten.`);
+  }
+  await ensureCodexCli(codex, installCodex);
+  let status = await codex(["login", "status"], { home: subscriptionHome }).catch(() => null);
+  const signedIn = (result) => /ChatGPT/i.test(`${result?.out || ""} ${result?.err || ""}`);
+  if (!signedIn(status)) {
+    if (/API key/i.test(`${status?.out || ""} ${status?.err || ""}`)) {
+      throw new Error(`${subscriptionHome} uses an API-key login; it will not be overwritten.`);
+    }
+    if (!interactive) throw new Error("Separate Codex subscription login needs an interactive terminal; rerun setup there.");
+    mkdirSync(subscriptionHome, { recursive: true });
+    await codex(["login"], { home: subscriptionHome, interactive: true });
+    status = await codex(["login", "status"], { home: subscriptionHome });
+    if (!signedIn(status)) throw new Error("Separate Codex home did not finish ChatGPT login.");
+  }
+  mkdirSync(subscriptionHome, { recursive: true });
+  seedSubscriptionContextSettings(path.join(userHome, ".codex"), subscriptionHome);
+  const nextCodex = {
+    ...oldCodex,
+    label: oldCodex.label || "Codex (Subscription)",
+    env: { ...(oldCodex.env || {}), CODEX_HOME: subscriptionHome, CODEX_SQLITE_HOME: subscriptionHome },
+  };
+  const nextProviders = { ...providers, codex: nextCodex, ...derivedUpdates };
+  if (JSON.stringify(providers) !== JSON.stringify(nextProviders)) {
+    const backup = backupPaseoConfig(paseoHome);
+    config.agents ||= {};
+    config.agents.providers = nextProviders;
+    writeFileSync(configFile, JSON.stringify(config, null, 2) + "\n");
+    try {
+      const applied = parseJsonObject(await reload());
+      if (!applied?.appliedPaths?.includes("agents.providers")) {
+        throw new Error("Paseo did not apply agents.providers");
+      }
+    } catch (error) {
+      copyFileSync(path.join(backup, "config.json"), configFile);
+      let restoreError = "";
+      try { await reload(); } catch (restoreFailure) { restoreError = `; rollback reload failed: ${restoreFailure.message}`; }
+      throw new Error(`${error.message}; previous Paseo config restored from ${backup}${restoreError}`);
+    }
+    console.log(say(`Paseo 구독 Codex 홈을 분리했습니다. 이전 설정: ${backup}`,
+      `Paseo subscription Codex now has its own home. Previous config: ${backup}`));
+  }
+  return subscriptionHome;
+}
+
+async function configureCodexAccounts(rl, subscriptionHome = path.join(homedir(), ".codex"), isolateSqlite = false) {
   const answer = (await rl.question(say("Codex 계정이 두 개입니까? ChatGPT 구독 + API 키 [y/N]: ",
     "Do you use two Codex accounts, ChatGPT subscription plus API key? [y/N]: "))).trim().toLowerCase();
   if (!["y", "yes", "예", "네"].includes(answer)) return null;
 
-  try {
-    await runCodex(["--version"]);
-  } catch (error) {
-    if (!/not found on PATH|ENOENT/i.test(error.message)) throw error;
-    console.log(say("Codex CLI가 없어 npm으로 설치합니다.", "Codex CLI is missing; installing it with npm."));
-    await runNpm(["install", "-g", "@openai/codex@latest"]);
-    await runCodex(["--version"]);
-  }
-
-  const subscriptionHome = path.join(homedir(), ".codex");
+  await ensureCodexCli();
   let subscription = await runCodex(["login", "status"], { home: subscriptionHome }).catch(() => ({ out: "", err: "" }));
   const loginText = () => `${subscription.out} ${subscription.err}`;
   if (!/ChatGPT/i.test(loginText())) {
@@ -519,7 +696,7 @@ async function configureCodexAccounts(rl) {
   if (!ids.length) throw new Error(say("API 키로 확인된 모델이 없습니다. 키·프로젝트 권한·결제를 확인하세요.",
     "No model was verified for this API key. Check its project access and billing."));
   const models = ids.map((modelId) => available.find((model) => model.id === modelId));
-  const next = apiProfile(home, models, providers[id]);
+  const next = apiProfile(home, models, providers[id], isolateSqlite);
   const subscriptionProfile = { ...(providers.codex || {}), label: "Codex (Subscription)" };
   if (JSON.stringify(providers[id]) !== JSON.stringify(next) ||
       JSON.stringify(providers.codex) !== JSON.stringify(subscriptionProfile)) {
@@ -598,7 +775,7 @@ async function installPlugin(rl) {
 async function main(argv = process.argv.slice(2)) {
   const options = optionsFrom(argv);
   if (options.help) {
-    console.log("Usage: node machinery/setup.mjs [--lang ko|en] [--modules committee,orchestration,loop] [--reconfigure] [--configure-only] [--frozen-deps] [--skip-plugin] [--check] [--home DIR]");
+    console.log("Usage: node machinery/setup.mjs [--lang ko|en] [--modules committee,orchestration,loop] [--reconfigure] [--configure-only] [--frozen-deps] [--isolate-codex-history] [--skip-plugin] [--check] [--home DIR]");
     console.log("Default: loop. Existing ~/.committee settings are kept unless --reconfigure is passed.");
     return;
   }
@@ -618,6 +795,9 @@ async function main(argv = process.argv.slice(2)) {
   }
   if (options.home && !options.skipPlugin && !options.check && !options.configureOnly) {
     throw new Error("--home is for isolated installs; combine it with --skip-plugin.");
+  }
+  if (options.home && options.isolateCodexHistory) {
+    throw new Error("--isolate-codex-history configures the local Paseo login and cannot be combined with --home.");
   }
   if (!options.home && process.env.COMMITTEE_HOME &&
       path.resolve(process.env.COMMITTEE_HOME) !== path.resolve(path.join(homedir(), ".committee"))) {
@@ -673,6 +853,8 @@ async function main(argv = process.argv.slice(2)) {
   const rl = process.stdin.isTTY ? new PromptSession() : null;
   const pending = [];
   try {
+    const isolatedSubscriptionHome = options.isolateCodexHistory
+      ? await configureIsolatedCodexHome({ interactive: Boolean(rl) }) : null;
     const current = existingSettings(options.modules);
     const names = options.reconfigure ? current.names : current.names.filter((name) => !current.present.includes(name));
     if (!names.length) {
@@ -683,7 +865,8 @@ async function main(argv = process.argv.slice(2)) {
         `Role setup needs a terminal. Open the Committee UI or rerun interactively to fill ${names.join(", ")}.json.`));
       pending.push("role settings");
     } else {
-      const apiProviderId = await configureCodexAccounts(rl);
+      const apiProviderId = await configureCodexAccounts(rl,
+        isolatedSubscriptionHome || path.join(homedir(), ".codex"), options.isolateCodexHistory);
       let providerRows = [];
       for (let attempt = 0; attempt < 40; attempt++) {
         providerRows = parseJsonArray(await paseo(["provider", "ls", "--json"])) || [];

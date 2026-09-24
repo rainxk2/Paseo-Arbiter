@@ -62,6 +62,16 @@ local to each machine. Paseo Desktop installation and non-Codex provider sign-in
 see [SETUP.ko.md](SETUP.ko.md). Rerun with `--configure-only --reconfigure` if the API key's model
 access changes later.
 
+To keep new Paseo subscription-Codex sessions out of the Codex desktop app's local history, opt in
+with `node machinery/setup.mjs --configure-only --isolate-codex-history` (or pass
+`--isolate-codex-history` to `setup.cmd` on first install). Setup creates a separate
+`~/.codex-paseo-sub` home and asks you to sign in to the same ChatGPT subscription there once; it
+does not copy auth files or change API credentials, model lists, or saved role choices. The API
+profile's SQLite state is pinned to its existing API home. This separates
+future local sessions; archive older entries in Codex if you also want them off the active list.
+See [Codex state locations](https://learn.chatgpt.com/docs/config-file/environment-variables) and
+[Paseo provider environment overrides](https://paseo.sh/docs/custom-providers).
+
 ## Manual install
 
 Clone this repository, then run these commands from its root:

@@ -76,6 +76,16 @@ Luna에 짧은 API 요청을 보내고, **실제로 성공한 모델만** `Codex
 한 모델만 성공하면 그 모델만 표시됩니다.
 나중에 계정 권한이 바뀌면 `node machinery/setup.mjs --configure-only --reconfigure`로
 다시 확인하세요.
+
+Paseo에서 새로 만드는 구독 Codex 대화를 Codex 앱 작업 기록과 분리하려면 첫 설치 때
+`.\setup.cmd --isolate-codex-history`를 실행하세요. 이미 설치했다면 저장된 모델·역할을
+다시 고르지 않고 `node machinery/setup.mjs --configure-only --isolate-codex-history`만
+실행하면 됩니다. 스크립트가 `~/.codex-paseo-sub` 전용 홈을 만들고 같은 ChatGPT 구독 계정의
+로그인을 한 번 요청합니다. 인증 파일을 복사하지 않습니다. API 프로필의 SQLite 상태 경로는
+기존 API 홈으로 고정하되, 키·허용 모델·역할 선택은 유지합니다.
+기존 Codex 앱 기록은 남으며, 목록에서 숨기려면 해당 작업을 보관 처리하세요.
+[Codex 상태 경로](https://learn.chatgpt.com/docs/config-file/environment-variables)와
+[Paseo 제공자 환경 변수](https://paseo.sh/docs/custom-providers) 문서에 근거한 설정입니다.
 기본 `~/.codex`가 이미 API 키로 로그인돼 있다면 스크립트는 그 자격 증명을 덮어쓰지 않고
 중단합니다. [OpenAI 인증 문서](https://learn.chatgpt.com/docs/auth)에 따라 기본 홈을
 ChatGPT 로그인으로 정리한 뒤 다시 실행하세요.

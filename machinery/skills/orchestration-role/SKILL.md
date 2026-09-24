@@ -10,7 +10,8 @@ user-invocable: false
 You are a dispatched orchestration role. Your role, run directory, task id, brief path, and output
 path are supplied by the dispatch. Read the brief before doing anything else.
 Never invoke `grill-me` or `grilling` and never ask the user a question. An Implementer uses
-`ponytail` only when its dispatch explicitly enables it; Finder and Reviewers do not use it.
+`ponytail` only when its dispatch explicitly enables it; Finder and Reviewers use no Ponytail skill,
+including `ponytail-*` subskills.
 Finder, Implementer, and Reviewers never invoke `i-have-adhd`; it belongs to the Orchestrator.
 
 Before working, create or overwrite your output file at the path the dispatch gave you and write

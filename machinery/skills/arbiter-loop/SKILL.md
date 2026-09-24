@@ -26,8 +26,9 @@ that interview, do not repeat it. Put the agreed decisions in the problem file. 
 ask no further user questions in this or any later Committee or Orchestration stage; record
 assumptions instead. If `iHaveAdhd` is true in the Loop or Committee preference, read and follow
 the installed `i-have-adhd/SKILL.md` for this first Arbiter's user-facing output only. It does
-not add questions. Never use `ponytail` for the Arbiter, even if an older Committee preference
-still enables it. A true `ponytail` in the Loop or Orchestration preference applies only to
+not add questions. Do not auto-use `ponytail` for the Arbiter, even if an older Committee preference
+still enables it. Honor an explicit user request for a named `ponytail-*` skill within the
+analysis-only Arbiter role, without passing it to C1 or C2. A true `ponytail` in the Loop or Orchestration preference applies only to
 later Implementers, not to the Orchestrator. Ignore any older
 `workflowSkills.orchestration.grillMe` preference; Orchestrators never use Grill-me.
 Never read `seats.json` or pins to discover preferences. After adoption, the driver passes

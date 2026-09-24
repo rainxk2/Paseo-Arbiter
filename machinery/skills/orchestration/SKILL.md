@@ -35,7 +35,8 @@ For a direct `/orchestration` invocation, read `workflowSkills.orchestration` in
 or review; decide and record assumptions if something is unclear. When
 `iHaveAdhd` is true, read and follow the installed `i-have-adhd/SKILL.md` for the Orchestrator's
 user-facing output only; do not pass it to Finder, Implementers, or Reviewers. It does not add
-questions during the run. Never use `ponytail` as the Orchestrator. When `ponytail` is true, pass
+questions during the run. Do not auto-use `ponytail` as the Orchestrator; honor an explicit user
+request for a named `ponytail-*` skill within this no-code role. When `ponytail` is true, pass
 `--ponytail` to each Implementer `run-role` call; otherwise do not enable it. Finder and Reviewers
 keep their role protocols. When the loop driver launched this run, follow the effective skills
 named in its prompt instead of reading this preference.

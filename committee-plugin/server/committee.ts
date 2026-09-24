@@ -873,7 +873,7 @@ export function grillPreflightPrompt(input: {
     input.iHaveAdhd
       ? "Read and follow the installed i-have-adhd/SKILL.md for your replies to the user as Arbiter. Do not pass it to Committee members, Finders, Implementers, or Reviewers; the driver configures future Orchestrators separately."
       : "Do not use i-have-adhd for this Arbiter conversation.",
-    "Do not use the ponytail skill as Arbiter; only Implementers may receive Ponytail later.",
+    "Do not auto-use the base ponytail skill as Arbiter. Honor an explicit user request for a named ponytail-* skill within the analysis-only Arbiter role and never pass it to C1 or C2. Only Implementers receive Ponytail automatically later.",
   ].join(" ");
 }
 

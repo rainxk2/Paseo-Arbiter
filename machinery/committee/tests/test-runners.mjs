@@ -1926,7 +1926,9 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
   check(stageSkills({ workflowSkills: { committee: { ponytail: true } } }, "orchestration").ponytail === false,
     "Committee skill switch does not leak into Orchestration");
   const arbiterSkillsPrompt = arbiterPrompt({ dir: "D", n: 1, problemFile: "P", repo: "R", optionalSkills: selectedSkills });
-  check(arbiterSkillsPrompt.includes("Do not use the ponytail skill"), "Ponytail never reaches the Arbiter");
+  check(arbiterSkillsPrompt.includes("No auto-Ponytail") &&
+    arbiterSkillsPrompt.includes("explicit ponytail-* OK for you, never C1/C2"),
+    "Arbiter does not auto-use Ponytail but understands explicit named requests");
   check(arbiterSkillsPrompt.includes("Read and follow the installed i-have-adhd/SKILL.md"),
     "ADHD guidance reaches only the Arbiter prompt");
   const orchestrationSkills = stageSkills({ workflowSkills: {
@@ -1936,15 +1938,17 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
   const orchestratorSkillsPrompt = orchestratorPrompt({
     dir: "D", runNo: 1, repo: "R", verdictFile: "V", optionalSkills: orchestrationSkills,
   });
-  check(orchestratorSkillsPrompt.includes("Do not use ponytail yourself. Pass --ponytail to every Implementer"),
-    "Ponytail is dispatched only to Implementers");
+  check(orchestratorSkillsPrompt.includes("No auto-Ponytail for you") &&
+    orchestratorSkillsPrompt.includes("explicit ponytail-* OK") &&
+    orchestratorSkillsPrompt.includes("Pass --ponytail to every Implementer"),
+    "Orchestrator honors explicit named requests while auto-Ponytail reaches only Implementers");
   check(orchestratorSkillsPrompt.includes("fresh --independent cross-review session") &&
     !orchestratorSkillsPrompt.includes("cross-review from another provider"),
     "Loop Orchestrator receives the fresh-session review rule without a provider-family gate");
   check(orchestratorSkillsPrompt.includes("Read and follow the installed i-have-adhd/SKILL.md"),
     "ADHD guidance reaches only the Orchestrator prompt");
   check(orchestratorPrompt({ dir: "D", runNo: 1, repo: "R", verdictFile: "V", optionalSkills: { ponytail: false } })
-    .includes("Do not use ponytail yourself or enable it for Implementers"),
+    .includes("Ponytail off for Implementers; explicit ponytail-* OK for you"),
     "disabled Ponytail stays off for Orchestration");
 
   // Fixed, realistic, machine-independent paths in the layout the driver actually creates:

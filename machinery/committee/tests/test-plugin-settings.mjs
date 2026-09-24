@@ -323,7 +323,8 @@ try {
   has(preflightCalls[0].prompt, "do not call request_user_input_async", "preflight avoids Paseo question-tool permission requests");
   has(preflightCalls[0].prompt, "do not ask the user any further question", "no questions carry into the chain");
   has(preflightCalls[0].prompt, "Read and follow the installed i-have-adhd/SKILL.md", "preflight Arbiter receives i-have-adhd");
-  has(preflightCalls[0].prompt, "Do not use the ponytail skill as Arbiter", "preflight Arbiter never receives Ponytail");
+  has(preflightCalls[0].prompt, "Do not auto-use the base ponytail skill as Arbiter", "preflight Arbiter does not auto-use Ponytail");
+  has(preflightCalls[0].prompt, "Honor an explicit user request for a named ponytail-* skill", "preflight Arbiter recognizes explicit Ponytail requests");
   const failedPreflight = await startLoopImpl({
     problem: "A feature needs a decision before it can be implemented safely.",
     repo: home,

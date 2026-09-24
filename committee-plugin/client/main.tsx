@@ -866,6 +866,10 @@ function WorkflowSkillsCard({ workflow, value, styles, theme, onSaved, onDirtyCh
           </Pressable>
         </View>
       ))}
+      <Text style={styles.muted}>
+        Ask {workflow === "committee" ? "the Arbiter" : workflow === "orchestration" ? "the Orchestrator" : "the Arbiter or Orchestrator"} in chat for ponytail-review, ponytail-audit, ponytail-debt, ponytail-gain, or ponytail-help.
+        {workflow === "committee" ? "" : " The Ponytail switch applies only the base coding skill to Implementers."}
+      </Text>
       <Text style={styles.muted}>Requires the corresponding skill to be installed on this host.</Text>
       <View style={styles.row}>
         <Button label="Save" busy={save.isPending} onPress={() => save.mutate()} styles={styles} />

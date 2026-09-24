@@ -33,8 +33,11 @@ Incorporate those answers into D1, then ask no more user questions for this judg
 an explicit assumption if a later ambiguity appears. When `grillMe` is off, do not invoke it.
 When `iHaveAdhd` is true, read and follow the installed `i-have-adhd/SKILL.md` for the Arbiter's
 user-facing output only. It does not add a question phase. Do not pass it to C1 or C2: the two
-members must still receive byte-identical instructions. Never use `ponytail` in Committee,
-including when an older config still has `workflowSkills.committee.ponytail: true`. A loop-driver
+members must still receive byte-identical instructions. Do not auto-use `ponytail` in Committee,
+including when an older config still has `workflowSkills.committee.ponytail: true`. If the user
+explicitly asks the Arbiter for a Ponytail skill such as `ponytail-audit`, `ponytail-review`,
+`ponytail-debt`, or `ponytail-gain`, follow it within this analysis-only role and never pass it to
+C1 or C2. A loop-driver
 prompt names the effective skills for a driver-run judgement; follow that prompt instead of
 reading the config. Never open `seats.json` or any pin to learn a switch.
 

@@ -1049,7 +1049,7 @@ function arbiterPrompt({ dir, n, problemFile, repo, seed, planCopy = null, prior
     "Write D1 yourself, run the rounds with the spawn script, and finish with exactly one terminal file.",
     `Only after the terminal file and its seat disclosure are finalized, write ${marker} atomically by writing a temporary file in ${dir} and renaming it. Its JSON fields must be exactly judgementNumber (number ${n}), terminalFilename (the exact terminal filename), terminalSha256 (the SHA-256 of the finalized terminal bytes), and intentNonce (the nonce from adoption-intent.md when present, otherwise a fresh non-empty nonce). Do not write the ready marker before disclosure succeeds.`,
   ];
-  parts.push("Do not use the ponytail skill for this judgement.");
+  parts.push("No auto-Ponytail; explicit ponytail-* OK for you, never C1/C2.");
   if (optionalSkills.iHaveAdhd) {
     parts.push("Read and follow the installed i-have-adhd/SKILL.md for your user-facing output; do not pass it to C1 or C2.");
   }
@@ -1175,8 +1175,8 @@ function orchestratorPrompt({ dir, runNo, repo, verdictFile, planCopy = null, as
     "escalated, failed-procedural, stopped. Write any prettier restatement below it, not instead of it.",
   ];
   parts.push(optionalSkills.ponytail
-    ? "Do not use ponytail yourself. Pass --ponytail to every Implementer run-role call."
-    : "Do not use ponytail yourself or enable it for Implementers.");
+    ? "No auto-Ponytail for you; explicit ponytail-* OK. Pass --ponytail to every Implementer run-role call."
+    : "Ponytail off for Implementers; explicit ponytail-* OK for you.");
   if (optionalSkills.iHaveAdhd) {
     parts.push("Read and follow the installed i-have-adhd/SKILL.md for your user-facing output; do not pass it to dispatched roles.");
   }

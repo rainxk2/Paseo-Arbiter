@@ -9,7 +9,7 @@
 // judgement, when to stop. Only the two agent spawns are replaced, by stubs that write the same
 // terminal files a real agent would.
 
-import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import path from "node:path";
@@ -21,6 +21,12 @@ import { pathToFileURL, TEST_ROOTS } from "./test-roots.mjs";
 // same name. A test that drives production code has to be told where to put its output.
 const docs = path.join(os.tmpdir(), "committee-test-docs");
 process.env.COMMITTEE_DOCS = docs;
+// The deployed suite's normal COMMITTEE_HOME is the operator's live home. Give the real driver its
+// own copy of the transport library so a personal Grill-me switch cannot change these scenarios.
+const testHome = mkdtempSync(path.join(os.tmpdir(), "committee-reopen-home-"));
+cpSync(path.join(TEST_ROOTS.committeeHome, "lib"), path.join(testHome, "lib"), { recursive: true });
+process.env.COMMITTEE_HOME = testHome;
+process.env.COMMITTEE_SEATS = path.join(testHome, "seats.json");
 
 const { runChain } = await import(pathToFileURL(TEST_ROOTS.driver).href);
 // The real guards, not a description of them. The brake-delivery block below runs the prompt the
@@ -1130,5 +1136,10 @@ function makeNumberedStages(script) {
 }
 
 rmSync(tmp, { recursive: true, force: true });
+if (path.dirname(path.resolve(testHome)) !== path.resolve(os.tmpdir()) ||
+    !path.basename(testHome).startsWith("committee-reopen-home-")) {
+  throw new Error(`refusing to remove test home outside the temp directory: ${testHome}`);
+}
+rmSync(testHome, { recursive: true, force: true });
 console.log(`\n${failures === 0 ? "all reopen checks passed" : `${failures} check(s) failed`}`);
 process.exit(failures === 0 ? 0 : 1);

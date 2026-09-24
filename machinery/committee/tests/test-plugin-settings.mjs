@@ -15,8 +15,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SERVER = path.resolve(HERE, "../../../committee-plugin/committee.server.ts");
-const CLIENT = path.resolve(HERE, "../../../committee-plugin/main.client.tsx");
+const SERVER = path.resolve(HERE, "../../../committee-plugin/server/committee.ts");
+const CLIENT = path.resolve(HERE, "../../../committee-plugin/client/main.tsx");
 
 // The plugin has no deployed copy: Paseo runs it straight from the repository directory, so a
 // deployed test tree (~/.committee/tests) has no sibling committee-plugin/ to exercise. Skip in
@@ -216,11 +216,11 @@ try {
   eq(readSettingsImpl().error, null, "  without error");
   eq(writeMaxRoundsImpl({ maxRounds: 10 }).ok, true, "the cap can be written into a file that had none");
 
-  // The bounds live twice: rpc.ts (the client builds the Round-cap button row from them) and the
+  // The bounds live twice: shared/rpc.ts (the client builds the Round-cap button row from them) and the
   // server (writeMaxRoundsImpl refuses by them). Only the server copy was exercised, so an rpc copy
   // drifted to 11 would show an 11 button the server then refuses — a dead switch by another route.
   {
-    const rpcSource = readFileSync(path.resolve(HERE, "../../../committee-plugin/rpc.ts"), "utf8");
+    const rpcSource = readFileSync(path.resolve(HERE, "../../../committee-plugin/shared/rpc.ts"), "utf8");
     const serverSource = readFileSync(SERVER, "utf8");
     const bound = (source, name) => {
       const m = new RegExp(`(?:export\\s+)?const ${name} = (\\d+);`).exec(source);

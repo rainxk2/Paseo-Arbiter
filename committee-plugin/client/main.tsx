@@ -1,5 +1,5 @@
-import type { PluginSurfaceProps, PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin";
+import type { PluginTheme } from "@getpaseo/plugin";
+import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
@@ -18,12 +18,12 @@ import {
   writeMaxRounds,
   writeSettings,
   writeWorkflowSkills,
-} from "./rpc";
+} from "../shared/rpc";
 
 type Tab = "chains" | "committee" | "orchestration" | "start";
 type Layout = PluginSurfaceProps["layout"];
 
-// The theme exposes six colours. Everything below is built from those: unstyled text renders black
+// Colors come from Paseo's theme: unstyled text renders black
 // and disappears in a dark theme, so no Text goes without an explicit colour.
 function useStyles(theme: PluginTheme, layout: Layout) {
   const pad = layout.compact ? 12 : 20;
@@ -48,7 +48,7 @@ function useStyles(theme: PluginTheme, layout: Layout) {
         padding: layout.compact ? 10 : 14,
         gap: 6,
         borderWidth: 1,
-        borderColor: theme.colors.foregroundMuted,
+        borderColor: theme.colors.border,
       },
       row: { flexDirection: "row" as const, alignItems: "center" as const, gap: 8, flexWrap: "wrap" as const },
       button: { paddingVertical: 10, paddingHorizontal: 16, borderRadius: 8, backgroundColor: theme.colors.accent },
@@ -58,12 +58,12 @@ function useStyles(theme: PluginTheme, layout: Layout) {
         paddingHorizontal: 12,
         borderRadius: 8,
         borderWidth: 1,
-        borderColor: theme.colors.foregroundMuted,
+        borderColor: theme.colors.border,
       },
       ghostText: { color: theme.colors.foreground, fontSize: 13 },
       input: {
         borderWidth: 1,
-        borderColor: theme.colors.foregroundMuted,
+        borderColor: theme.colors.border,
         borderRadius: 8,
         padding: 10,
         color: theme.colors.foreground,
@@ -472,17 +472,7 @@ function Picker({
   );
 }
 
-/**
- * A filled status badge, green for good and red for not.
- *
- * The theme carries `statusDanger` but no equivalent green, so the pair is fixed here rather than
- * themed — a status that changes hue with the theme is worse than one that always means the same
- * thing. Both are dark enough to carry white text at readable contrast on either background.
- */
-const TONE = {
-  good: { bg: "#1a7f37", fg: "#ffffff" },
-  bad: { bg: "#b42318", fg: "#ffffff" },
-} as const;
+type StatusTone = "good" | "bad";
 
 /**
  * Why a provider is not ready, as a sentence.
@@ -498,11 +488,11 @@ function notReadyReason(label: string, status: string, detail: string | null): s
   return `${label} is not ready (${status})${tail}`;
 }
 
-function StatusPill({ label, tone }: { label: string; tone: keyof typeof TONE }) {
-  const c = TONE[tone];
+function StatusPill({ label, tone, theme }: { label: string; tone: StatusTone; theme: PluginTheme }) {
   return (
-    <View style={{ paddingVertical: 3, paddingHorizontal: 10, borderRadius: 999, backgroundColor: c.bg }}>
-      <Text style={{ color: c.fg, fontSize: 12, fontWeight: "600" }}>{label}</Text>
+    <View style={{ paddingVertical: 3, paddingHorizontal: 10, borderRadius: 999, backgroundColor: theme.colors.surface1,
+      borderWidth: 1, borderColor: tone === "good" ? theme.colors.statusSuccess : theme.colors.statusDanger }}>
+      <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>{label}</Text>
     </View>
   );
 }
@@ -647,12 +637,13 @@ function SlotCard({
         <Text style={styles.h2}>{slot.label}</Text>
         {/* Both badges are always shown. A state that only appears when something is wrong leaves
             "nothing here" meaning either "fine" or "not checked yet", which are not the same. */}
-        <StatusPill label={dirty ? "Not Applied" : "Applied"} tone={dirty ? "bad" : "good"} />
+        <StatusPill label={dirty ? "Not Applied" : "Applied"} tone={dirty ? "bad" : "good"} theme={theme} />
         {/* `ready` is the provider's own word for working — the CLI prints it as "available", and
             comparing against that display string kept this badge lit on a healthy provider. */}
         <StatusPill
           label={provider?.status === "ready" ? "Ready" : "Not Ready"}
           tone={provider?.status === "ready" ? "good" : "bad"}
+          theme={theme}
         />
         {note ? <Text style={styles.danger}>{note}</Text> : null}
       </View>
@@ -759,7 +750,7 @@ function SlotCard({
  * default judgement deadline is twenty minutes per round of it. The same Applied / Not Applied
  * badge as a slot card, because the file is the truth and the badge says whether it matches.
  */
-function RoundCapCard({ value, styles, onSaved }: { value: number; styles: Styles; onSaved: () => void }) {
+function RoundCapCard({ value, styles, theme, onSaved }: { value: number; styles: Styles; theme: PluginTheme; onSaved: () => void }) {
   const write = useRpc(writeMaxRounds);
   const [draft, setDraft] = useState<number | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -784,7 +775,7 @@ function RoundCapCard({ value, styles, onSaved }: { value: number; styles: Style
     <View style={styles.card}>
       <View style={styles.row}>
         <Text style={styles.h2}>Round cap</Text>
-        <StatusPill label={dirty ? "Not Applied" : "Applied"} tone={dirty ? "bad" : "good"} />
+        <StatusPill label={dirty ? "Not Applied" : "Applied"} tone={dirty ? "bad" : "good"} theme={theme} />
         {note ? <Text style={styles.danger}>{note}</Text> : null}
       </View>
       <Text style={styles.muted}>
@@ -848,7 +839,7 @@ function WorkflowSkillsCard({ workflow, value, styles, theme, onSaved, onDirtyCh
     <View style={styles.card}>
       <View style={styles.row}>
         <Text style={styles.h2}>{workflow === "loop" ? "Arbiter Loop skills" : "Optional skills"}</Text>
-        <StatusPill label={dirty ? "Not Applied" : "Applied"} tone={dirty ? "bad" : "good"} />
+        <StatusPill label={dirty ? "Not Applied" : "Applied"} tone={dirty ? "bad" : "good"} theme={theme} />
         {note ? <Text style={styles.danger}>{note}</Text> : null}
       </View>
       <Text style={styles.muted}>{description}</Text>
@@ -939,6 +930,7 @@ function Settings({
         <RoundCapCard
           value={settings.data.maxRounds}
           styles={styles}
+          theme={theme}
           onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
         />
       ) : null}

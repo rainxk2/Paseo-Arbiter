@@ -9,14 +9,14 @@
 
 ## 1. 처음 실행 전 사람이 할 일
 
-1. [검증된 Paseo Desktop 0.6.1 릴리스](https://github.com/getpaseo/paseo/releases/tag/v0.6.1)를
+1. [Paseo Desktop 0.9.1 릴리스](https://github.com/getpaseo/paseo/releases/tag/v0.9.1) 또는
+   그 이후 버전을
    설치하고 한 번 열어 두세요. Desktop은
    자체 데몬을 실행합니다. 이 설치기는 이미 실행 중인 Paseo에 플러그인을 넣으므로
    Paseo 앱 자체의 다운로드·운영체제 설치 화면은 대신 처리하지 않습니다.
-   현재 이 저장소의 설정 UI는 **Paseo 0.6.1에서 검증**됐습니다. Paseo 0.8부터
-   [플러그인 구조가 바뀌어](https://paseo.sh/docs/plugins/migration) 이 버전의 UI는
-   호환되지 않습니다. 최신 Paseo에서 Runner만 쓰려면 `node machinery/setup.mjs
-   --skip-plugin`을 사용하세요. 스크립트도 호환되지 않는 UI 설치를 거부합니다.
+   설정 UI는 [Paseo 0.8부터 도입된 client/server 플러그인 구조](https://paseo.sh/docs/plugins/migration)로
+   이식됐으며, **데몬과 UI를 여는 Paseo 앱 모두 0.9.1 이상**이어야 합니다. 오래된 버전에서
+   Runner만 설치하려면 `node machinery/setup.mjs --skip-plugin`을 사용하세요.
 2. 사용할 제공자 계정에 로그인하세요. 두 Codex 계정을 쓸 경우 스크립트가 Codex CLI가
    없으면 npm으로 설치하고, 기본 ChatGPT 브라우저 로그인과 별도 API 키 로그인을
    안내합니다. **API 키 생성·입력은 본인이 해야 합니다.** Claude 등 다른 제공자는

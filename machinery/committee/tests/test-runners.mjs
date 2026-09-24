@@ -1593,7 +1593,7 @@ section("loop ??detached environment, inherited transport environment, and entry
   if (!IS_REPOSITORY_LAYOUT) {
     console.log("SKIP  plugin-vector checks (no committee-plugin source in deployed layout)");
   } else {
-    const pluginPath = path.join(path.dirname(REPO_MARKER), "committee-plugin", "committee.server.ts");
+    const pluginPath = path.join(path.dirname(REPO_MARKER), "committee-plugin", "server", "committee.ts");
     const pluginSource = readFileSync(pluginPath, "utf8");
     const start = pluginSource.indexOf("export async function startLoopImpl");
     const end = pluginSource.indexOf("\n  child.unref()", start);

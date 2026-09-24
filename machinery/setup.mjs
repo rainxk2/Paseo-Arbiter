@@ -69,9 +69,11 @@ export function selectedModules(raw = "loop") {
   return modules;
 }
 
-export function legacyPluginSupported(version) {
-  const match = /^(\d+)\.(\d+)\./.exec(String(version || ""));
-  return Boolean(match && Number(match[1]) === 0 && Number(match[2]) < 8);
+export function paseoPluginSupported(version) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z.-]+)?$/.exec(String(version || ""));
+  if (!match) return false;
+  const [major, minor, patch] = match.slice(1).map(Number);
+  return major > 0 || minor > 9 || (minor === 9 && patch >= 1);
 }
 
 export function buildSettings(primary, independent, modules, previous = {}) {
@@ -543,13 +545,6 @@ async function configureCodexAccounts(rl) {
 }
 
 async function installPlugin(rl) {
-  const status = parseJsonObject(await paseo(["daemon", "status", "--json"]));
-  if (!legacyPluginSupported(status?.daemonVersion)) {
-    throw new Error(say(
-      `현재 플러그인 UI는 Paseo 0.8+와 호환되지 않습니다 (감지: ${status?.daemonVersion || "알 수 없음"}). Runner만 설치하려면 --skip-plugin을 사용하세요.`,
-      `This plugin UI is not compatible with Paseo 0.8+ (detected: ${status?.daemonVersion || "unknown"}). Use --skip-plugin to install the runners only.`,
-    ));
-  }
   if (!pluginSwitchEnabled()) {
     console.log("\nPlugins are trusted, unsandboxed code. Backend plugin code can access your daemon machine, including files, processes, credentials, and network services. Client plugin code runs inside the Paseo app.");
     console.log(say("플러그인은 별도 격리 없이 실행되며 이 컴퓨터의 파일·프로세스·자격 증명·네트워크에 접근할 수 있습니다.",
@@ -633,6 +628,13 @@ async function main(argv = process.argv.slice(2)) {
   const ready = await daemonReady(!options.check);
   if (!ready) console.log(say("Paseo 데몬이 꺼져 있습니다. `paseo start`를 실행하세요.",
     "Paseo daemon is stopped; run `paseo start` before setup."));
+  if (!options.skipPlugin && !options.configureOnly) {
+    const version = parseJsonObject(await paseo(["daemon", "status", "--json"]))?.daemonVersion;
+    if (!paseoPluginSupported(version)) throw new Error(say(
+      `플러그인 UI에는 Paseo 0.9.1 이상이 필요합니다 (감지: ${version || "알 수 없음"}). Paseo를 업데이트하거나 Runner만 설치하려면 --skip-plugin을 사용하세요.`,
+      `The plugin UI requires Paseo 0.9.1 or newer (detected: ${version || "unknown"}). Update Paseo, or use --skip-plugin to install only the runners.`,
+    ));
+  }
   console.log(say(`설치 모듈: ${[...options.modules].join(", ")}`, `Modules: ${[...options.modules].join(", ")}`));
   const installArgs = [path.join(REPO, "machinery", "install.mjs"), "--modules", options.rawModules, "--no-configs",
     ...(options.home ? ["--home", options.home] : [])];

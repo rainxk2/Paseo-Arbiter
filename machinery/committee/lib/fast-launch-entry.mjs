@@ -377,6 +377,7 @@ function bundledPaths(runtime) {
   const cliRoot = path.join(asar, "node_modules", "@getpaseo", "cli");
   return {
     client: path.join(cliRoot, "dist", "utils", "client.js"),
+    daemonTarget: path.join(cliRoot, "dist", "utils", "daemon-target.js"),
     workspaceResolver: path.join(cliRoot, "dist", "commands", "agent", "run.js"),
     workspaceBuilder: path.join(cliRoot, "dist", "commands", "workspace", "create.js"),
   };
@@ -407,6 +408,11 @@ export async function loadFastLaunchInternals(runtime) {
     "fast_bridge_client_missing",
     "fast_bridge_client_import_failed",
   );
+  const daemonTargetModule = await importPinnedModule(
+    paths.daemonTarget,
+    "fast_bridge_daemon_target_missing",
+    "fast_bridge_daemon_target_import_failed",
+  );
   const workspaceResolverModule = await importPinnedModule(
     paths.workspaceResolver,
     "fast_bridge_workspace_resolver_missing",
@@ -423,6 +429,12 @@ export async function loadFastLaunchInternals(runtime) {
       "Bundled client.js does not export connectToDaemon",
     );
   }
+  if (typeof daemonTargetModule.selectDaemonTarget !== "function") {
+    throw new FastLaunchEntryError(
+      "fast_bridge_daemon_target_export_missing",
+      "Bundled daemon-target.js does not export selectDaemonTarget",
+    );
+  }
   if (typeof workspaceResolverModule.resolveExistingRunWorkspace !== "function") {
     throw new FastLaunchEntryError(
       "fast_bridge_workspace_resolver_export_missing",
@@ -437,6 +449,7 @@ export async function loadFastLaunchInternals(runtime) {
   }
   return {
     connectToDaemon: clientModule.connectToDaemon,
+    selectDaemonTarget: daemonTargetModule.selectDaemonTarget,
     resolveExistingRunWorkspace: workspaceResolverModule.resolveExistingRunWorkspace,
     buildWorkspaceSource: workspaceBuilderModule.buildWorkspaceSource,
   };
@@ -593,7 +606,10 @@ export async function createFastAgent(payload, { internals, client } = {}) {
   let daemon = client;
   if (!daemon) {
     try {
-      daemon = await loaded.connectToDaemon(valid.host ? { host: valid.host } : undefined);
+      // Paseo 0.9.1 requires an explicit DaemonTarget. Use the CLI's selector so --home,
+      // PASEO_HOME, and PASEO_HOST follow the same precedence as ordinary paseo commands.
+      const target = loaded.selectDaemonTarget(valid.host ? { host: valid.host } : {}, process.env);
+      daemon = await loaded.connectToDaemon({ target });
     } catch (error) {
       throw new FastLaunchEntryError(
         "fast_bridge_unavailable",

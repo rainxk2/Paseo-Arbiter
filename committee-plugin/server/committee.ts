@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { ConfigName } from "./rpc";
+import type { ConfigName } from "../shared/rpc";
 
 const MAX_ARTIFACT_BYTES = 200_000;
 

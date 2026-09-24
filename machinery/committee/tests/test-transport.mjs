@@ -396,6 +396,7 @@ section("resolvePaseoRuntime ??every derived runtime piece has a named refusal")
     eq(runtime.exe, layout.exe, "runtime derives Paseo.exe from paseo.cmd");
     eq(runtime.runner, layout.runner, "runtime derives the unpacked node entrypoint runner");
     eq(runtime.cliRoot, layout.asar, "runtime derives app.asar as the CLI root");
+    eq(runtime.daemonTarget, path.join(layout.asar, "node_modules", "@getpaseo", "cli", "dist", "utils", "daemon-target.js"), "runtime pins the 0.9.1 CLI target selector");
 
     const missingPieces = [
       ["cli", layout.cli, "paseo_cli_missing"],
@@ -424,6 +425,41 @@ section("resolvePaseoRuntime ??every derived runtime piece has a named refusal")
   } finally {
     rmSync(layout.dir, { recursive: true, force: true });
   }
+}
+
+section("0.9.1 bridge supplies the CLI-selected daemon target");
+{
+  const selections = [];
+  const connections = [];
+  let closes = 0;
+  const internals = {
+    selectDaemonTarget(options, env) {
+      selections.push({ options, home: env.PASEO_HOME });
+      return options.host ? { kind: "endpoint", host: options.host } : { kind: "instance", home: env.PASEO_HOME };
+    },
+    async connectToDaemon(options) {
+      connections.push(options);
+      return {
+        async createAgent(request) {
+          return { id: "agent-target", status: "running", provider: request.provider, cwd: request.cwd, title: "Target" };
+        },
+        async close() { closes++; },
+      };
+    },
+    async resolveExistingRunWorkspace(_client, id) { return { id, cwd: "C:\\workspace" }; },
+    buildWorkspaceSource() { throw new Error("existing workspace should not be rebuilt"); },
+  };
+  const payload = { fast: false, provider: "claude", cwd: "C:\\workspace", workspace: "wks-1", initialPrompt: "probe target" };
+  await withEnvironment({ PASEO_HOME: "C:\\isolated-paseo-091", PASEO_HOST: undefined }, async () => {
+    await FAST_ENTRY.createFastAgent(payload, { internals });
+    await FAST_ENTRY.createFastAgent({ ...payload, host: "127.0.0.1:6768" }, { internals });
+  });
+  eq(JSON.stringify(selections[0]?.options), "{}", "local launch asks the CLI selector for its default target");
+  eq(selections[0]?.home, "C:\\isolated-paseo-091", "target selection sees the caller's isolated PASEO_HOME");
+  eq(connections[0]?.target?.kind, "instance", "local launch connects to the selected instance");
+  eq(selections[1]?.options?.host, "127.0.0.1:6768", "explicit host reaches the CLI selector");
+  eq(connections[1]?.target?.host, "127.0.0.1:6768", "explicit host reaches connectToDaemon as an endpoint target");
+  eq(closes, 2, "both 0.9.1 daemon connections close after launch");
 }
 
 section("assertFastMode ??absent and false pass, every other present type fails");
@@ -1890,7 +1926,7 @@ section("exportAgentTranscript — the transcript is written before the hard del
   eq(exported.status, "exported", "a timeline is written to the file it was asked for");
   eq(readFileSync(file, "utf8"), "member said things\n", "  verbatim");
   eq(JSON.stringify(vector), JSON.stringify(["logs", id]), "the vector is the id alone");
-  check(!vector.includes("--json"), "  never --json: paseo logs has no such option and would fail on it");
+  check(!vector.includes("--json"), "  leaves logs in its plain transcript format");
   check(!vector.includes("-f") && !vector.includes("--follow"), "  and never --follow, which streams until interrupted");
 
   const tailed = await T.exportAgentTranscript(id, file, {

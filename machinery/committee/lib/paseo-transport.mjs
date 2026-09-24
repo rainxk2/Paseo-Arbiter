@@ -112,6 +112,7 @@ export function resolvePaseoRuntime(input = {}) {
   const runner = path.join(resources, "app.asar.unpacked", "dist", "daemon", "node-entrypoint-runner.js");
   const cliPackageRoot = path.join(asar, "node_modules", "@getpaseo", "cli");
   const client = path.join(cliPackageRoot, "dist", "utils", "client.js");
+  const daemonTarget = path.join(cliPackageRoot, "dist", "utils", "daemon-target.js");
   const resolveRunWorkspace = path.join(cliPackageRoot, "dist", "commands", "agent", "run.js");
   const buildWorkspaceSource = path.join(cliPackageRoot, "dist", "commands", "workspace", "create.js");
 
@@ -136,6 +137,7 @@ export function resolvePaseoRuntime(input = {}) {
     cliRoot: asar,
     cliPackageRoot,
     client,
+    daemonTarget,
     resolveRunWorkspace,
     buildWorkspaceSource,
     resources,
@@ -1160,8 +1162,8 @@ export async function deleteAgent(agentId, { timeoutMs = REAP_TIMEOUT_MS, run = 
 /**
  * Writes an agent's timeline to a file BEFORE anything deletes it.
  *
- * `paseo logs` has no `--json`: it is not wrapped by the CLI's output layer and prints a curated
- * human transcript on stdout, so this captures stdout as text. `--follow` streams until interrupted
+ * `paseo logs` prints a curated human transcript on stdout. Capture that text without requesting
+ * a structured format. `--follow` streams until interrupted
  * and is never passed. `--tail 0` returns nothing at all, so an explicit 0 is honoured only as
  * "write nothing".
  *

@@ -2,7 +2,7 @@
 //
 // Nothing here touches Node: this file is imported from both sides, so it holds schemas only.
 
-import { defineRpc } from "@getpaseo/plugin/server";
+import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const CONFIG_NAMES = ["seats", "roles", "loop"] as const;

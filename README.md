@@ -12,11 +12,10 @@ status pages in Paseo.
 
 ## Requirements
 
-- [Paseo Desktop 0.6.1](https://github.com/getpaseo/paseo/releases/tag/v0.6.1), opened once so its daemon is running.
-- The included settings plugin is verified on Paseo 0.6.1 and uses the pre-0.8 plugin entry point.
-  Paseo 0.8+ requires a [new plugin layout](https://paseo.sh/docs/plugins/migration); this
-  repository's guided setup refuses its UI install there. The runners can still be installed with
-  `--skip-plugin` while the UI is migrated.
+- [Paseo Desktop 0.9.1 or newer](https://github.com/getpaseo/paseo/releases/tag/v0.9.1), opened once so its daemon is running. The settings plugin uses the
+  [client/server plugin layout](https://paseo.sh/docs/plugins/migration) and requires Paseo 0.9.1+
+  on the daemon and the app that displays its UI. Use `--skip-plugin` for a runner-only installation
+  on an older Paseo version.
 - Node.js 24+. The Windows launcher tries to install or upgrade it through `winget`; the macOS
   launcher tries Homebrew when present. On other systems, install it before running setup.
 - Logged-in provider CLIs for the providers you select. Committee can use two seats from one

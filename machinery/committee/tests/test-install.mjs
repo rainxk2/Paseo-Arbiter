@@ -15,7 +15,7 @@ if (!IS_REPOSITORY_LAYOUT) {
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const installer = path.join(repo, "machinery", "install.mjs");
-const { selectedModules, buildSettings, apiProfile, ensureApiHomeConfig, legacyPluginSupported, probeApiModel, verifyApiModels, runCodex } = await import(pathToFileURL(path.join(repo, "machinery", "setup.mjs")).href);
+const { selectedModules, buildSettings, apiProfile, ensureApiHomeConfig, paseoPluginSupported, probeApiModel, verifyApiModels, runCodex } = await import(pathToFileURL(path.join(repo, "machinery", "setup.mjs")).href);
 const home = mkdtempSync(path.join(tmpdir(), "arbiter-install-"));
 const skill = (name) => path.join(home, ".codex", "skills", name, "SKILL.md");
 const run = (...args) => spawnSync(process.execPath, [installer, "--home", home, ...args], {
@@ -37,10 +37,15 @@ try {
   const independent = { provider: "claude", model: "opus", thinking: "high", mode: "bypassPermissions" };
   const modules = selectedModules("loop");
   assert.deepEqual([...modules].sort(), ["committee", "loop", "orchestration"]);
-  assert.equal(legacyPluginSupported("0.6.1"), true);
-  assert.equal(legacyPluginSupported("0.7.9"), true);
-  assert.equal(legacyPluginSupported("0.8.0"), false);
-  assert.equal(legacyPluginSupported("bad-version"), false);
+  assert.equal(paseoPluginSupported("0.6.1"), false);
+  assert.equal(paseoPluginSupported("0.8.9"), false);
+  assert.equal(paseoPluginSupported("0.9.0"), false);
+  assert.equal(paseoPluginSupported("0.9.1"), true);
+  assert.equal(paseoPluginSupported("v0.9.2"), true);
+  assert.equal(paseoPluginSupported("0.9.1+desktop"), true);
+  assert.equal(paseoPluginSupported("1.0.0"), true);
+  assert.equal(paseoPluginSupported("0.9.1-beta.1"), false);
+  assert.equal(paseoPluginSupported("bad-version"), false);
   const remoteTarget = spawnSync(process.execPath, [path.join(repo, "machinery", "setup.mjs"), "--check", "--lang", "en"], {
     cwd: repo,
     encoding: "utf8",

@@ -212,11 +212,11 @@ const MAX_ROUNDS = 10;
 const DEFAULT_MAX_ROUNDS = 3;
 const WORKFLOWS = ["committee", "orchestration", "loop"] as const;
 type Workflow = (typeof WORKFLOWS)[number];
-type WorkflowSkills = { grillMe: boolean; ponytail: boolean };
+type WorkflowSkills = { grillMe: boolean; ponytail: boolean; iHaveAdhd: boolean };
 const DEFAULT_WORKFLOW_SKILLS = (): Record<Workflow, WorkflowSkills> => ({
-  committee: { grillMe: false, ponytail: false },
-  orchestration: { grillMe: false, ponytail: false },
-  loop: { grillMe: false, ponytail: false },
+  committee: { grillMe: false, ponytail: false, iHaveAdhd: false },
+  orchestration: { grillMe: false, ponytail: false, iHaveAdhd: false },
+  loop: { grillMe: false, ponytail: false, iHaveAdhd: false },
 });
 
 function workflowSkillsFrom(doc: Record<string, any>, errors: string[]) {
@@ -234,7 +234,8 @@ function workflowSkillsFrom(doc: Record<string, any>, errors: string[]) {
       errors.push(`loop.json workflowSkills.${workflow} must be an object`);
       continue;
     }
-    for (const key of ["grillMe", "ponytail"] as const) {
+    for (const key of ["grillMe", "ponytail", "iHaveAdhd"] as const) {
+      if (workflow === "committee" && key === "ponytail") continue;
       if (item[key] === undefined) continue;
       if (typeof item[key] !== "boolean") errors.push(`loop.json workflowSkills.${workflow}.${key} must be a boolean`);
       else skills[workflow][key] = item[key];
@@ -315,8 +316,9 @@ export function readSettingsImpl() {
 }
 
 /** Workflow-wide preferences live beside the lead roles, never beside the blinded seats. */
-export function writeWorkflowSkillsImpl(input: { workflow: Workflow; grillMe: boolean; ponytail: boolean }) {
-  if (!WORKFLOWS.includes(input.workflow) || typeof input.grillMe !== "boolean" || typeof input.ponytail !== "boolean") {
+export function writeWorkflowSkillsImpl(input: { workflow: Workflow; grillMe: boolean; ponytail: boolean; iHaveAdhd: boolean }) {
+  if (!WORKFLOWS.includes(input.workflow) || typeof input.grillMe !== "boolean" ||
+      typeof input.ponytail !== "boolean" || typeof input.iHaveAdhd !== "boolean") {
     return { ok: false, error: "invalid workflow skill preference" };
   }
   const p = configPath("loop");
@@ -335,7 +337,11 @@ export function writeWorkflowSkillsImpl(input: { workflow: Workflow; grillMe: bo
     return { ok: false, error: "loop.json key workflowSkills must be an object" };
   }
   doc.workflowSkills ||= {};
-  doc.workflowSkills[input.workflow] = { grillMe: input.grillMe, ponytail: input.ponytail };
+  doc.workflowSkills[input.workflow] = {
+    grillMe: input.grillMe,
+    ponytail: input.workflow === "committee" ? false : input.ponytail,
+    iHaveAdhd: input.iHaveAdhd,
+  };
   mkdirSync(path.dirname(p), { recursive: true });
   writeFileSync(p, JSON.stringify(doc, null, 2) + "\n");
   return { ok: true, error: null };
@@ -851,15 +857,17 @@ export function grillPreflightPrompt(input: {
   repo: string;
   project: string;
   maxJudgements: number;
-  ponytail: boolean;
+  iHaveAdhd: boolean;
 }) {
   return [
     "Use the installed grill-me skill and its grilling dependency now; if the grill-me alias is not callable, read and follow the installed grilling SKILL.md directly. Interview the user about the problem file named below, including decisions the later implementation would need. Ask questions only during this opening interview and wait for the user to confirm shared understanding.",
     `Problem file: ${input.problemPath}. Repository: ${input.repo}. Project: ${input.project}. Judgement cap: ${input.maxJudgements}.`,
     "Do not begin a judgement or start the loop until the user confirms the interview is complete. Then update the problem file with the agreed requirements and decisions, and follow the installed arbiter-loop skill's Route A as this conversation's first Arbiter. Use the problem file, repository, project, and cap above. Its adoption handoff starts the unattended driver after the first Committee verdict.",
     "After the opening interview, do not ask the user any further question in Committee, Orchestration, or a reopened judgement. Make and record an explicit assumption when needed.",
-    input.ponytail ? "Use the installed ponytail skill for the subsequent judgement and implementation stages." :
-      "Do not use the ponytail skill for this chain unless a later workflow-specific setting enables it.",
+    input.iHaveAdhd
+      ? "Read and follow the installed i-have-adhd/SKILL.md for your replies to the user as Arbiter. Do not pass it to Committee members, Finders, Implementers, or Reviewers; the driver configures future Orchestrators separately."
+      : "Do not use i-have-adhd for this Arbiter conversation.",
+    "Do not use the ponytail skill as Arbiter; only Implementers may receive Ponytail later.",
   ].join(" ");
 }
 
@@ -902,7 +910,7 @@ export async function startLoopImpl(input: {
   writeFileSync(problemPath, input.problem.endsWith("\n") ? input.problem : `${input.problem}\n`);
 
   if (opening) {
-    const ponytail = settings.workflowSkills.loop.ponytail || settings.workflowSkills.committee.ponytail;
+    const iHaveAdhd = settings.workflowSkills.loop.iHaveAdhd || settings.workflowSkills.committee.iHaveAdhd;
     try {
       const agent = await paseo.agents.create({
         config: {
@@ -912,7 +920,7 @@ export async function startLoopImpl(input: {
         },
         cwd: repo,
         title: `Grill-me → Arbiter Loop: ${input.project}`,
-        prompt: grillPreflightPrompt({ problemPath, repo, project: input.project, maxJudgements: input.maxJudgements, ponytail }),
+        prompt: grillPreflightPrompt({ problemPath, repo, project: input.project, maxJudgements: input.maxJudgements, iHaveAdhd }),
         labels: { project: input.project, stage: "grill-preflight" },
       });
       return { ok: true, error: null, project: input.project, problemPath, logPath: "", pid: null, preflight: true, agentId: agent.id };

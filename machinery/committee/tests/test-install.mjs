@@ -26,7 +26,7 @@ const run = (...args) => spawnSync(process.execPath, [installer, "--home", home,
 
 try {
   const locked = JSON.parse(readFileSync(path.join(repo, "skills-lock.json"), "utf8")).skills;
-  for (const name of ["grill-me", "grilling", "ponytail"]) {
+  for (const name of ["grill-me", "grilling", "i-have-adhd", "ponytail"]) {
     const file = path.join(repo, "machinery", "skills", name, "SKILL.md");
     // Git may check out CRLF on Windows; the lock records the upstream LF content.
     assert.equal(createHash("sha256").update(readFileSync(file, "utf8").replace(/\r\n/g, "\n")).digest("hex"),
@@ -149,14 +149,18 @@ try {
   assert.ok(existsSync(skill("committee-member")));
   assert.ok(existsSync(skill("grill-me")));
   assert.ok(existsSync(skill("grilling")));
-  assert.ok(existsSync(skill("ponytail")));
+  assert.ok(existsSync(skill("i-have-adhd")));
+  assert.equal(existsSync(skill("ponytail")), false);
   assert.equal(existsSync(skill("orchestration")), false);
   assert.equal(existsSync(path.join(home, ".committee", "seats.json")), false);
 
+  rmSync(skill("i-have-adhd"));
   const orchestration = run("--modules", "orchestration", "--no-configs");
   assert.equal(orchestration.status, 0, orchestration.stdout + orchestration.stderr);
+  assert.ok(existsSync(skill("i-have-adhd")));
   assert.ok(existsSync(skill("orchestration")));
   assert.ok(existsSync(skill("orchestration-role")));
+  assert.ok(existsSync(skill("ponytail")));
   assert.equal(existsSync(skill("arbiter-loop")), false);
 
   const loop = run("--modules", "loop", "--no-configs");

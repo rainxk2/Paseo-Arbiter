@@ -123,16 +123,19 @@ The shared transport library is installed with every module. Tests are copied in
 every installation. The plugin is optional and is installed separately so Paseo's plugin switch
 and trust decision stay with each user.
 
-Every module also installs the optional `grill-me` and `grilling` skills from
+Every module also installs `grill-me` and `grilling` from
 [Matt Pocock's skills](https://github.com/mattpocock/skills) and
-[`ponytail`](https://github.com/DietrichGebert/ponytail), pinned in `skills-lock.json` with
-their MIT licenses. The Committee, Orchestration, and Start tabs each have separate switches,
-off by default, saved locally in `~/.committee/loop.json`. Grill-me asks the user its questions
+[`i-have-adhd`](https://github.com/ayghri/i-have-adhd). Orchestration additionally installs
+[`ponytail`](https://github.com/DietrichGebert/ponytail) for Implementers. These are pinned in
+`skills-lock.json` with their MIT licenses. The Committee, Orchestration, and Start tabs have separate switches,
+off by default, saved locally in `~/.committee/loop.json`. Committee offers Grill-me and
+i-have-adhd; Orchestration and Start also offer Ponytail. Grill-me asks the user its questions
 only before work begins. When enabled for a loop started from the Start tab, it opens an attended
 Arbiter agent for the first Committee judgement; after the user confirms the interview, that agent
 continues the chain unattended. Later Committee and Orchestration stages do not ask questions.
-Ponytail guides the selected lead agents and Implementers; the Committee's blinded members keep
-identical inputs.
+i-have-adhd changes only the user-facing Arbiter and Orchestrator responses. Ponytail applies only
+to Orchestration Implementers, including Implementers in an Arbiter Loop. Committee C1/C2,
+Orchestration Finder, and Reviewers receive neither skill.
 Direct CLI launches with Grill-me enabled must finish an attended interview first and pass
 `--preflight-complete`; otherwise the driver refuses to start.
 

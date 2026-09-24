@@ -116,7 +116,7 @@ const SlotSchema = z.object({
 
 export const WORKFLOW_KEYS = ["committee", "orchestration", "loop"] as const;
 export type WorkflowKey = (typeof WORKFLOW_KEYS)[number];
-const WorkflowSkillsSchema = z.object({ grillMe: z.boolean(), ponytail: z.boolean() });
+const WorkflowSkillsSchema = z.object({ grillMe: z.boolean(), ponytail: z.boolean(), iHaveAdhd: z.boolean() });
 
 /**
  * The committee's round cap: a top-level `maxRounds` in seats.json beside the seats, an integer from
@@ -152,6 +152,7 @@ export const writeWorkflowSkills = defineRpc({
     workflow: z.enum(WORKFLOW_KEYS),
     grillMe: z.boolean(),
     ponytail: z.boolean(),
+    iHaveAdhd: z.boolean(),
   }),
   output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
 });

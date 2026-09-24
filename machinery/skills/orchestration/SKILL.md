@@ -34,10 +34,12 @@ For a direct `/orchestration` invocation, read `workflowSkills.orchestration` in
 Wait for the user's confirmation that the interview is complete, then record its decisions in
 the run plan. Do not ask further user questions during implementation or review; decide and
 record assumptions if something new is unclear. When `grillMe` is off, do not invoke it. When
-`ponytail` is true, use the installed ponytail skill before dividing work into tasks;
-also have each Implementer use it, without asking the user questions. Otherwise do not use it
-for this run. Finder and Reviewers keep their role protocols. When the loop driver launched this
-run, follow the effective skills named in its prompt instead of reading this preference.
+`iHaveAdhd` is true, read and follow the installed `i-have-adhd/SKILL.md` for the Orchestrator's
+user-facing output only; do not pass it to Finder, Implementers, or Reviewers. It does not add
+questions during the run. Never use `ponytail` as the Orchestrator. When `ponytail` is true, pass
+`--ponytail` to each Implementer `run-role` call; otherwise do not enable it. Finder and Reviewers
+keep their role protocols. When the loop driver launched this run, follow the effective skills
+named in its prompt instead of reading this preference.
 
 ## Roles
 

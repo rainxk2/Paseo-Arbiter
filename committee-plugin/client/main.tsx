@@ -806,7 +806,7 @@ function RoundCapCard({ value, styles, theme, onSaved }: { value: number; styles
   );
 }
 
-type WorkflowSkills = { grillMe: boolean; ponytail: boolean };
+type WorkflowSkills = { grillMe: boolean; ponytail: boolean; iHaveAdhd: boolean };
 type Workflow = "committee" | "orchestration" | "loop";
 
 function WorkflowSkillsCard({ workflow, value, styles, theme, onSaved, onDirtyChange }: {
@@ -821,7 +821,10 @@ function WorkflowSkillsCard({ workflow, value, styles, theme, onSaved, onDirtyCh
   const [draft, setDraft] = useState<WorkflowSkills | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const cur = draft ?? value;
-  const dirty = draft !== null && (cur.grillMe !== value.grillMe || cur.ponytail !== value.ponytail);
+  const keys: (keyof WorkflowSkills)[] = workflow === "committee"
+    ? ["grillMe", "iHaveAdhd"]
+    : ["grillMe", "ponytail", "iHaveAdhd"];
+  const dirty = draft !== null && keys.some((key) => cur[key] !== value[key]);
   const save = useMutation({
     mutationFn: () => write({ workflow, ...cur }),
     onSuccess: (res) => {
@@ -831,10 +834,11 @@ function WorkflowSkillsCard({ workflow, value, styles, theme, onSaved, onDirtyCh
     onError: (e) => setNote(String(e)),
   });
   const description = workflow === "committee"
-    ? "Grill-me asks questions before D1 only. Ponytail applies to the Arbiter; C1 and C2 keep identical blind inputs."
+    ? "Grill-me asks questions before D1 only. i-have-adhd shapes the Arbiter's replies to you; C1 and C2 keep identical blind inputs."
     : workflow === "orchestration"
-      ? "Grill-me asks questions before the run plan only. Ponytail applies to the Orchestrator and Implementers; reviews stay independent."
-      : "Grill-me opens an attended first Arbiter agent; after you confirm its interview, the chain continues without questions. Ponytail applies to lead stages.";
+      ? "Grill-me asks questions before the run plan only. i-have-adhd shapes the Orchestrator's replies to you. Ponytail applies only to Implementers."
+      : "Grill-me opens an attended first Arbiter agent; after you confirm its interview, the chain continues without questions. i-have-adhd applies to Arbiter and Orchestrator; Ponytail only to Implementers.";
+  const skillLabel = (key: keyof WorkflowSkills) => key === "grillMe" ? "Grill-me" : key === "ponytail" ? "Ponytail" : "i-have-adhd";
   return (
     <View style={styles.card}>
       <View style={styles.row}>
@@ -843,20 +847,20 @@ function WorkflowSkillsCard({ workflow, value, styles, theme, onSaved, onDirtyCh
         {note ? <Text style={styles.danger}>{note}</Text> : null}
       </View>
       <Text style={styles.muted}>{description}</Text>
-      {(["grillMe", "ponytail"] as const).map((key) => (
+      {keys.map((key) => (
         <View key={key} style={styles.row}>
           <Pressable
             accessibilityRole="switch"
-            accessibilityLabel={`${key === "grillMe" ? "Grill-me" : "Ponytail"}: ${cur[key] ? "on" : "off"}`}
+            accessibilityLabel={`${skillLabel(key)}: ${cur[key] ? "on" : "off"}`}
             accessibilityState={{ checked: cur[key] }}
             onPress={() => {
               const next = { ...cur, [key]: !cur[key] };
               setDraft(next);
-              onDirtyChange?.(next.grillMe !== value.grillMe || next.ponytail !== value.ponytail);
+              onDirtyChange?.(keys.some((skill) => next[skill] !== value[skill]));
             }}
             style={[styles.ghost, { borderColor: cur[key] ? theme.colors.accent : theme.colors.foregroundMuted }]}
           >
-            <Text style={styles.body1}>{key === "grillMe" ? "Grill-me" : "Ponytail"}: {cur[key] ? "on" : "off"}</Text>
+            <Text style={styles.body1}>{skillLabel(key)}: {cur[key] ? "on" : "off"}</Text>
           </Pressable>
         </View>
       ))}
@@ -1057,6 +1061,10 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
   const opening = Boolean(settings.data?.workflowSkills.loop.grillMe || settings.data?.workflowSkills.committee.grillMe ||
     settings.data?.workflowSkills.orchestration.grillMe);
   const inheritedGrill = opening && !settings.data?.workflowSkills.loop.grillMe;
+  const inheritedAdhd = !settings.data?.workflowSkills.loop.iHaveAdhd &&
+    (settings.data?.workflowSkills.committee.iHaveAdhd || settings.data?.workflowSkills.orchestration.iHaveAdhd);
+  const inheritedPonytail = !settings.data?.workflowSkills.loop.ponytail &&
+    settings.data?.workflowSkills.orchestration.ponytail;
 
   return (
     <View style={{ gap: 12 }}>
@@ -1082,6 +1090,12 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
       ) : null}
       {inheritedGrill ? (
         <Text style={styles.muted}>Grill-me is on in Committee or Orchestration settings, so this chain interviews you once at the opening.</Text>
+      ) : null}
+      {inheritedAdhd ? (
+        <Text style={styles.muted}>i-have-adhd is on in a stage setting, so this chain applies it to that stage's Arbiter or Orchestrator.</Text>
+      ) : null}
+      {inheritedPonytail ? (
+        <Text style={styles.muted}>Ponytail is on in Orchestration settings, so this chain applies it to Implementers.</Text>
       ) : null}
 
       <View style={styles.card}>

@@ -23,9 +23,11 @@ them, use the installed `grill-me` and `grilling` skills **before** D1, finish e
 question round, and wait for the user's confirmation. If this conversation already completed
 that interview, do not repeat it. Put the agreed decisions in the problem file. After that,
 ask no further user questions in this or any later Committee or Orchestration stage; record
-assumptions instead. A true `ponytail` in the Loop or Committee preference enables the
-installed ponytail skill for this first Arbiter judgement; false or absent in both means do
-not use it.
+assumptions instead. If `iHaveAdhd` is true in the Loop or Committee preference, read and follow
+the installed `i-have-adhd/SKILL.md` for this first Arbiter's user-facing output only. It does
+not add questions. Never use `ponytail` for the Arbiter, even if an older Committee preference
+still enables it. A true `ponytail` in the Loop or Orchestration preference applies only to
+later Implementers, not to the Orchestrator.
 Never read `seats.json` or pins to discover preferences. After adoption, the driver passes
 the effective skill settings to the next Arbiter and Orchestrator stages.
 

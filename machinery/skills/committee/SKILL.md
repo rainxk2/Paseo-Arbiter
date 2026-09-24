@@ -29,12 +29,12 @@ For a direct `/committee` or `$committee` invocation, read only `workflowSkills.
 Finish every question round and wait for the user's confirmation of shared understanding.
 Incorporate those answers into D1, then ask no more user questions for this judgement; record
 an explicit assumption if a later ambiguity appears. When `grillMe` is off, do not invoke it.
-When
-`ponytail` is true, use the installed ponytail skill before framing D1; otherwise do not use
-it for this judgement. This applies to the
-Arbiter, not C1 or C2: the two members must still receive byte-identical instructions. A
-loop-driver prompt names the effective skills for a driver-run judgement; follow that prompt
-instead of reading the config. Never open `seats.json` or any pin to learn a switch.
+When `iHaveAdhd` is true, read and follow the installed `i-have-adhd/SKILL.md` for the Arbiter's
+user-facing output only. It does not add a question phase. Do not pass it to C1 or C2: the two
+members must still receive byte-identical instructions. Never use `ponytail` in Committee,
+including when an older config still has `workflowSkills.committee.ponytail: true`. A loop-driver
+prompt names the effective skills for a driver-run judgement; follow that prompt instead of
+reading the config. Never open `seats.json` or any pin to learn a switch.
 
 ## Roles and lifetimes
 

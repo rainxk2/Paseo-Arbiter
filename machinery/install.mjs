@@ -59,9 +59,9 @@ if (MODULES.has("loop")) {
   MODULES.add("orchestration");
 }
 const SKILLS = new Set([
-  "grill-me", "grilling", "ponytail",
+  "grill-me", "grilling", "i-have-adhd",
   ...(MODULES.has("committee") ? ["committee", "committee-member"] : []),
-  ...(MODULES.has("orchestration") ? ["orchestration", "orchestration-role"] : []),
+  ...(MODULES.has("orchestration") ? ["orchestration", "orchestration-role", "ponytail"] : []),
   ...(MODULES.has("loop") ? ["arbiter-loop"] : []),
 ]);
 const NO_CONFIGS = has("--no-configs");

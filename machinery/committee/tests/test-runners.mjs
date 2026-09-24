@@ -1866,23 +1866,42 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
     `${lift(s, "arbiterPrompt")}; return arbiterPrompt;`,
   )(path, readyMarkerPath);
   const stageSkills = new Function(`${lift(s, "stageSkills")}; return stageSkills;`)();
+  const workflowSkillsError = new Function(`${lift(s, "workflowSkillsError")}; return workflowSkillsError;`)();
   const needsOpeningInterview = new Function(`${lift(s, "needsOpeningInterview")}; return needsOpeningInterview;`)();
   check(needsOpeningInterview({ workflowSkills: { orchestration: { grillMe: true } } }),
     "an Orchestration Grill-me switch moves the interview to the Loop opening");
   check(!needsOpeningInterview({ workflowSkills: { loop: { grillMe: false } } }),
     "disabled Grill-me does not require an interview");
+  check(workflowSkillsError({ workflowSkills: { committee: { iHaveAdhd: "yes" } } })?.reason === "loop_config_skills_invalid",
+    "invalid ADHD preference is refused");
+  check(workflowSkillsError({ workflowSkills: { committee: { ponytail: "old-value" } } }) === null,
+    "legacy Committee Ponytail preference is ignored");
   const selectedSkills = stageSkills({ workflowSkills: {
-    committee: { ponytail: false, grillMe: false },
+    committee: { ponytail: true, grillMe: false },
     orchestration: { ponytail: false, grillMe: false },
-    loop: { ponytail: true, grillMe: false },
+    loop: { ponytail: true, iHaveAdhd: true, grillMe: false },
   } }, "committee");
-  check(selectedSkills.ponytail === true, "Loop Ponytail switch reaches the Committee stage");
+  check(selectedSkills.ponytail === false, "Committee ignores both legacy and Loop Ponytail switches");
+  check(selectedSkills.iHaveAdhd === true, "Loop ADHD switch reaches the Arbiter");
   check(stageSkills({ workflowSkills: { committee: { ponytail: true } } }, "orchestration").ponytail === false,
     "Committee skill switch does not leak into Orchestration");
-  check(arbiterPrompt({ dir: "D", n: 1, problemFile: "P", repo: "R", optionalSkills: selectedSkills })
-    .includes("Use the installed ponytail skill"), "enabled Ponytail reaches the Arbiter prompt");
+  const arbiterSkillsPrompt = arbiterPrompt({ dir: "D", n: 1, problemFile: "P", repo: "R", optionalSkills: selectedSkills });
+  check(arbiterSkillsPrompt.includes("Do not use the ponytail skill"), "Ponytail never reaches the Arbiter");
+  check(arbiterSkillsPrompt.includes("Read and follow the installed i-have-adhd/SKILL.md"),
+    "ADHD guidance reaches only the Arbiter prompt");
+  const orchestrationSkills = stageSkills({ workflowSkills: {
+    orchestration: { ponytail: true, iHaveAdhd: true },
+  } }, "orchestration");
+  const orchestratorSkillsPrompt = orchestratorPrompt({
+    dir: "D", runNo: 1, repo: "R", verdictFile: "V", optionalSkills: orchestrationSkills,
+  });
+  check(orchestratorSkillsPrompt.includes("Do not use ponytail yourself. Pass --ponytail to every Implementer"),
+    "Ponytail is dispatched only to Implementers");
+  check(orchestratorSkillsPrompt.includes("Read and follow the installed i-have-adhd/SKILL.md"),
+    "ADHD guidance reaches only the Orchestrator prompt");
   check(orchestratorPrompt({ dir: "D", runNo: 1, repo: "R", verdictFile: "V", optionalSkills: { ponytail: false } })
-    .includes("Do not use the ponytail skill"), "disabled Ponytail reaches the Orchestrator prompt");
+    .includes("Do not use ponytail yourself or enable it for Implementers"),
+    "disabled Ponytail stays off for Orchestration");
 
   // Fixed, realistic, machine-independent paths in the layout the driver actually creates:
   // judgements under <Documents>\Committee\<project> and runs under <Documents>\Orchestration\<project>.
@@ -1941,7 +1960,7 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
   const PLAN_COPY = `${runDir(PROJECT)}\\source-plan.md`;
   const orchestratorPlanWith = (opts) =>
     orchestratorPrompt({ dir: runDir(PROJECT), runNo: 14, repo: REPO_PATH, ...opts });
-  const arbiterPlanWith = (priorJudgements = []) =>
+  const arbiterPlanWith = (priorJudgements = [], optionalSkills = {}) =>
     arbiterPrompt({
       dir: judgementDir(PROJECT),
       n: 3,
@@ -1950,6 +1969,7 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
       seed: `${runDir(PROJECT)}\\escalation-001.md`,
       planCopy: PLAN_COPY,
       priorJudgements,
+      optionalSkills,
     });
 
   // One budget per stage shape, each roughly 100-200 characters above its measured prompt — tight
@@ -1968,10 +1988,12 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
   const ORCHESTRATOR_BRAKE_BUDGET = 1900;
   const ORCHESTRATOR_PLAN_BUDGET = 1650;
   const ORCHESTRATOR_PLAN_BRAKE_BUDGET = 2100;
+  const ORCHESTRATOR_SKILLS_BRAKE_BUDGET = 2300;
   // The arbiter keeps one budget: the plan-chain later-committee shape is now the stage's worst
   // case (measured 1578, against 1505 for the ordinary seeded shape) and it still lands inside the
   // existing 1700 with the calibrated margin, so a new constant would only relabel the same number.
   const ARBITER_PROMPT_BUDGET = 1700;
+  const ARBITER_ADHD_BUDGET = 1850;
   const orchestratorBase = orchestratorWith(0).length;
   const orchestratorBraked = orchestratorWith(1).length;
   // Seeded is the arbiter's real worst case: every chain that reopens after an escalation launches
@@ -2006,6 +2028,14 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
     askedFile: ASKED_FILE,
     askedCount: 8,
   }).length;
+  const arbiterAdhd = arbiterPlanWith(["judgement-001", "judgement-002"], { iHaveAdhd: true }).length;
+  const orchestratorSkillsBraked = orchestratorPlanWith({
+    verdictFile: `${DOCS}\\Committee\\${PROJECT}\\judgement-003\\j003-verdict.md`,
+    planCopy: PLAN_COPY,
+    askedFile: ASKED_FILE,
+    askedCount: 8,
+    optionalSkills: { iHaveAdhd: true, ponytail: true },
+  }).length;
   check(
     arbiterPlanFirst <= ARBITER_PROMPT_BUDGET,
     `a plan chain's first-committee arbiter prompt fits the arbiter budget (${arbiterPlanFirst}/${ARBITER_PROMPT_BUDGET})`,
@@ -2013,6 +2043,14 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
   check(
     arbiterPlanLater <= ARBITER_PROMPT_BUDGET,
     `a plan chain's later-committee arbiter prompt fits it too (${arbiterPlanLater}/${ARBITER_PROMPT_BUDGET})`,
+  );
+  check(
+    arbiterAdhd <= ARBITER_ADHD_BUDGET,
+    `an ADHD-enabled arbiter prompt fits its budget (${arbiterAdhd}/${ARBITER_ADHD_BUDGET})`,
+  );
+  check(
+    orchestratorSkillsBraked <= ORCHESTRATOR_SKILLS_BRAKE_BUDGET,
+    `an ADHD/Ponytail orchestration prompt fits its budget (${orchestratorSkillsBraked}/${ORCHESTRATOR_SKILLS_BRAKE_BUDGET})`,
   );
   check(
     orchestratorPlanStart <= ORCHESTRATOR_PLAN_BUDGET,

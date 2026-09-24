@@ -221,7 +221,7 @@ function workflowSkillsError(cfg) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       return { reason: "loop_config_skills_invalid", message: `loop.json workflowSkills.${workflow} must be an object` };
     }
-    for (const key of ["grillMe", "ponytail"]) {
+    for (const key of ["grillMe", "iHaveAdhd", ...(workflow === "committee" ? [] : ["ponytail"])]) {
       if (item[key] !== undefined && typeof item[key] !== "boolean") {
         return { reason: "loop_config_skills_invalid", message: `loop.json workflowSkills.${workflow}.${key} must be a boolean` };
       }
@@ -234,7 +234,8 @@ function stageSkills(cfg, workflow) {
   const prefs = cfg.workflowSkills || {};
   return {
     grillMe: prefs.loop?.grillMe === true || prefs[workflow]?.grillMe === true,
-    ponytail: prefs.loop?.ponytail === true || prefs[workflow]?.ponytail === true,
+    iHaveAdhd: prefs.loop?.iHaveAdhd === true || prefs[workflow]?.iHaveAdhd === true,
+    ponytail: workflow === "orchestration" && (prefs.loop?.ponytail === true || prefs.orchestration?.ponytail === true),
   };
 }
 
@@ -1049,9 +1050,10 @@ function arbiterPrompt({ dir, n, problemFile, repo, seed, planCopy = null, prior
     "Write D1 yourself, run the rounds with the spawn script, and finish with exactly one terminal file.",
     `Only after the terminal file and its seat disclosure are finalized, write ${marker} atomically by writing a temporary file in ${dir} and renaming it. Its JSON fields must be exactly judgementNumber (number ${n}), terminalFilename (the exact terminal filename), terminalSha256 (the SHA-256 of the finalized terminal bytes), and intentNonce (the nonce from adoption-intent.md when present, otherwise a fresh non-empty nonce). Do not write the ready marker before disclosure succeeds.`,
   ];
-  parts.push(optionalSkills.ponytail
-    ? "Use the installed ponytail skill for this judgement."
-    : "Do not use the ponytail skill for this judgement.");
+  parts.push("Do not use the ponytail skill for this judgement.");
+  if (optionalSkills.iHaveAdhd) {
+    parts.push("Read and follow the installed i-have-adhd/SKILL.md for your user-facing output; do not pass it to C1 or C2.");
+  }
   if (planCopy) {
     // A plan chain hands the committee the escalation, not the plan, and the plan is named only as
     // standing context. The plan is a document written for an implementer — "here is what to
@@ -1174,8 +1176,11 @@ function orchestratorPrompt({ dir, runNo, repo, verdictFile, planCopy = null, as
     "escalated, failed-procedural, stopped. Write any prettier restatement below it, not instead of it.",
   ];
   parts.push(optionalSkills.ponytail
-    ? "Use the installed ponytail skill for this run. Pass --ponytail to every Implementer run-role call."
-    : "Do not use the ponytail skill for this run.");
+    ? "Do not use ponytail yourself. Pass --ponytail to every Implementer run-role call."
+    : "Do not use ponytail yourself or enable it for Implementers.");
+  if (optionalSkills.iHaveAdhd) {
+    parts.push("Read and follow the installed i-have-adhd/SKILL.md for your user-facing output; do not pass it to dispatched roles.");
+  }
   if (askedFile && askedCount > 0) {
     // The chain brake, delivered as a path rather than as text — the same shape rolePrompt already
     // uses for a brief, and for the same reason.

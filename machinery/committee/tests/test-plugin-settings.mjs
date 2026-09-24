@@ -319,6 +319,8 @@ try {
   eq(preflightCalls[0].config.provider, "claude/opus", "preflight uses the configured Arbiter");
   has(preflightCalls[0].prompt, "wait for the user to confirm shared understanding", "preflight waits for the user");
   has(preflightCalls[0].prompt, "grilling SKILL.md directly", "preflight can run when the grill-me alias is user-only");
+  has(preflightCalls[0].prompt, "Ask interview questions in your normal chat reply", "preflight questions appear as chat messages");
+  has(preflightCalls[0].prompt, "do not call request_user_input_async", "preflight avoids Paseo question-tool permission requests");
   has(preflightCalls[0].prompt, "do not ask the user any further question", "no questions carry into the chain");
   has(preflightCalls[0].prompt, "Read and follow the installed i-have-adhd/SKILL.md", "preflight Arbiter receives i-have-adhd");
   has(preflightCalls[0].prompt, "Do not use the ponytail skill as Arbiter", "preflight Arbiter never receives Ponytail");

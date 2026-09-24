@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // First-run installer. Builds and checks the plugin, installs the selected runners, then asks the
-// operator to choose two real Paseo profiles. Existing machine settings are kept by default.
+// operator to choose Paseo role profiles. Existing machine settings are kept by default.
 
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -704,15 +704,9 @@ async function main(argv = process.argv.slice(2)) {
       });
       const primaryRow = await pick(say("주 제공자 (C1, 구현·검토·Arbiter)",
         "Primary provider (C1, implementer, reviewer, arbiter)"), safeRows.map((row) => ({ ...row, id: row.provider })), rl);
-      const secondaryRows = options.modules.has("orchestration")
-        ? safeRows.filter((row) => providerFamily(row.provider) !== providerFamily(primaryRow.provider))
-        : safeRows;
-      if (!secondaryRows.length) {
-        throw new Error(say("Orchestration에는 다른 제공자 계열이 필요합니다. Claude 등 다른 제공자로 로그인한 뒤 다시 실행하세요.",
-          "Orchestration needs another provider family. Sign in to Claude or another provider, then rerun setup."));
-      }
-      const secondaryRow = await pick(say("독립 제공자 (C2와 Cross-review)",
-        "Independent provider (C2 and cross-review)"), secondaryRows.map((row) => ({ ...row, id: row.provider })), rl);
+      const secondaryRow = await pick(say("두 번째 세션의 제공자 (C2와 Cross-review; 같은 제공자·모델 가능)",
+        "Second session provider (C2 and cross-review; same provider/model is allowed)"),
+        safeRows.map((row) => ({ ...row, id: row.provider })), rl, safeRows.length === 1 ? 0 : -1);
       if (providerFamily(primaryRow.provider) === providerFamily(secondaryRow.provider)) {
         console.log(say("두 Committee 좌석이 같은 제공자 계열을 사용하므로 의견의 독립성이 줄어듭니다.",
           "Both Committee seats use one provider family; their opinions will be less independent."));
@@ -729,7 +723,7 @@ async function main(argv = process.argv.slice(2)) {
         await client.close();
       }
       console.log(`\n${say("주 제공자", "Primary")}: ${primary.provider}/${primary.model} · ${primary.thinking || "default"} · ${primary.mode}`);
-      console.log(`${say("독립 제공자", "Independent")}: ${independent.provider}/${independent.model} · ${independent.thinking || "default"} · ${independent.mode}`);
+      console.log(`${say("두 번째 세션", "Second session")}: ${independent.provider}/${independent.model} · ${independent.thinking || "default"} · ${independent.mode}`);
       const answer = (await rl.question(say(`${COMMITTEE}에 ${names.join(", ")}.json을 저장할까요? [y/N] `,
         `Save ${names.join(", ")}.json under ${COMMITTEE}? [y/N] `))).trim().toLowerCase();
       if (answer === "y" || answer === "yes") {

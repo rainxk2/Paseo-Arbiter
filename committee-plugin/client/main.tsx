@@ -1246,7 +1246,7 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
           <Settings
             group="orchestration"
             title="Orchestration"
-            intro="Who builds. The Finder reads, the Implementer writes in its own worktree, and two Reviewers check the result — the second from a different provider, which the runner enforces."
+            intro="Who builds. The Finder reads, the Implementer writes in its own worktree, and two fresh Reviewer sessions check the result. Cross-review may use the same provider and model."
             styles={styles}
             theme={theme}
           />

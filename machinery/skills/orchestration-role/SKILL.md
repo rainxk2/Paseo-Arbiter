@@ -79,8 +79,10 @@ Separate what you found into: defects that make the change wrong, risks that mak
 preferences. Only the first two block. If you would reject the change, say exactly what would make
 it acceptable.
 
-You are one of two independent reviewers of this attempt. Do not look for the other review and do
-not try to agree with it. Your value is being uncorrelated with it.
+You are one of two reviewers in separate sessions for this attempt. Do not read the other review
+file (`review-1.md` or `review-2.md`, including attempt-suffixed variants), and do not try to agree
+with it. Judge the same diff and brief yourself. This is a role instruction, not filesystem
+isolation; using the same model may yield similar conclusions.
 
 ## Browser
 

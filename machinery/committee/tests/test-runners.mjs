@@ -716,6 +716,9 @@ section("orchestration — each role is told where its work is");
   check(!/worktree at/.test(revNo), "with no recorded worktree the sentence is omitted, not left blank");
   check(revYes.includes("C:\\wt\\lively-otter"), "with one, the reviewer is told exactly where to look");
   check(/not in the repository's main checkout/i.test(revYes), "and told where not to look");
+  const crossReview = rolePrompt({ ...base, role: "reviewer", out: "D:\\run-001\\review-2.md" });
+  check(crossReview.includes(base.brief) && crossReview.includes("review-2.md"), "cross-review sees the shared brief and its own output");
+  check(!crossReview.includes("review-1.md"), "cross-review prompt does not carry the first review");
 
   for (const role of ["finder", "implementer", "reviewer"]) {
     const p = rolePrompt({ ...base, role });
@@ -1935,6 +1938,9 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
   });
   check(orchestratorSkillsPrompt.includes("Do not use ponytail yourself. Pass --ponytail to every Implementer"),
     "Ponytail is dispatched only to Implementers");
+  check(orchestratorSkillsPrompt.includes("fresh --independent cross-review session") &&
+    !orchestratorSkillsPrompt.includes("cross-review from another provider"),
+    "Loop Orchestrator receives the fresh-session review rule without a provider-family gate");
   check(orchestratorSkillsPrompt.includes("Read and follow the installed i-have-adhd/SKILL.md"),
     "ADHD guidance reaches only the Orchestrator prompt");
   check(orchestratorPrompt({ dir: "D", runNo: 1, repo: "R", verdictFile: "V", optionalSkills: { ponytail: false } })
@@ -2285,8 +2291,7 @@ section("every launch rides the bridge: config boundaries, payload threading, an
   check(/bits\.push\(`fast \$\{s\.fast === true/.test(committee), "seat disclosure appends strict fast on/off state");
   check(!/\bfast\b/.test(lift(committee, "seatLabels")), "fast is not added to committee labels");
   check(!/\bfast\b/.test(lift(committee, "memberPrompt")), "fast is not added to member prompts");
-  check(orchestration.includes("let fast = roleCfg.fast === true"), "ordinary role runs read fast strictly");
-  check(orchestration.includes("fast = cfg.reviewer.independentFast === true"), "swapped cross-reviews read independentFast strictly");
+  check(orchestration.includes("configuredRoleProfile(cfg, o.role, o.independent)"), "role launches use the configured profile selection");
 
   // The split is gone in both directions. The shape this suite used to DEMAND of all three
   // runners — `if (fast !== true) { const safe = assertShellSafe(resolvePaseo(), args); … }` — is
@@ -3363,14 +3368,40 @@ section("arbiter-loop — a shipped run is audited for its independent reviews")
   fs.rmSync(rdir, { recursive: true, force: true });
 }
 
-// ---------------------------------------------------------------- provider families in the runners
+// ---------------------------------------------------------------- independent reviewer profile
 
-section("runners — provider difference is judged by family, not id");
+section("orchestration — cross-review profile is independent of provider family");
 {
   const role = src("orchestration/run-role.mjs");
-  check(/if \(first && sameProviderFamily\(provider, first\)\)/.test(role), "the cross-review swaps providers when the reviewer is in the first review's family");
-  check(/if \(!alt \|\| sameProviderFamily\(alt, first\)\)/.test(role), "and refuses when the alternative is in that family too");
-  check(!/provider === first|alt === first/.test(role), "no id-equality check survives in the independent branch");
+  const configuredRoleProfile = new Function(`${lift(role, "configuredRoleProfile")}; return configuredRoleProfile;`)();
+  const reviewer = {
+    provider: "codex", model: "gpt-6-sol", mode: "full-access", thinking: "xhigh", fast: true,
+    independentProvider: "codex-sub", independentModel: "gpt-6-luna",
+    independentMode: "full-access", independentThinking: "max", independentFast: false,
+  };
+  const cfg = { reviewer };
+  const same = (actual, expected, label) => check(JSON.stringify(actual) === JSON.stringify(expected), label, JSON.stringify(actual));
+  same(configuredRoleProfile(cfg, "reviewer", false), {
+    provider: "codex", model: "gpt-6-sol", mode: "full-access", thinking: "xhigh", fast: true,
+  }, "first review keeps its configured profile");
+  same(configuredRoleProfile(cfg, "reviewer", true), {
+    provider: "codex-sub", model: "gpt-6-luna", mode: "full-access", thinking: "max", fast: false,
+  }, "cross-review honors its configured Codex API profile in the same provider family");
+  same(configuredRoleProfile({ reviewer: { ...reviewer, independentProvider: "codex", independentModel: "gpt-6-sol" } }, "reviewer", true), {
+    provider: "codex", model: "gpt-6-sol", mode: "full-access", thinking: "max", fast: false,
+  }, "cross-review may also use the exact same provider and model in a new agent");
+  same(configuredRoleProfile({ reviewer: { ...reviewer, independentFast: true } }, "reviewer", true), {
+    provider: "codex-sub", model: "gpt-6-luna", mode: "full-access", thinking: "max", fast: true,
+  }, "cross-review reads its own Fast preference rather than inheriting the first review's");
+  same(configuredRoleProfile({ reviewer: { provider: "codex", model: "gpt-6-sol", mode: "full-access", thinking: "xhigh" } }, "reviewer", true), {
+    provider: "codex", model: "gpt-6-sol", mode: "full-access", thinking: "xhigh", fast: false,
+  }, "missing cross-review profile falls back to the reviewer profile");
+  same(configuredRoleProfile({ reviewer: { provider: "codex", model: "gpt-6-sol", mode: "full-access", thinking: "xhigh", independentProvider: "claude" } }, "reviewer", true), {
+    provider: "claude", model: null, mode: null, thinking: null, fast: false,
+  }, "a different provider does not inherit incompatible model, mode or thinking IDs");
+  check(!role.includes("no_independent_provider"), "the old provider-family refusal is removed");
+  check(role.includes("const nonce = randomUUID()") && role.includes("review=${o.independent ? \"2\" : \"1\"}"),
+    "each reviewer launch uses a fresh nonce and distinct review label");
   const committee = src("committee/spawn-round.mjs");
   check(/sameProviderFamily\(pin\.seats\.c1\.provider, pin\.seats\.c2\.provider\)/.test(committee), "the seat disclosure reports a shared provider by family");
 }

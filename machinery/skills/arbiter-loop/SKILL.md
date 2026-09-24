@@ -19,8 +19,9 @@ merge, an escalation, or a decision.
 For Route A's first judgement, read the `workflowSkills.loop` and
 `workflowSkills.committee` preferences from
 `~/.committee/loop.json` (or `COMMITTEE_HOME/loop.json`). If `grillMe` is true in either,
-use the installed `grill-me` and `grilling` skills **before** D1, finish every
-question round, and wait for the user's confirmation. If this conversation already completed
+use the installed `grill-me` and `grilling` skills **before** D1. Ask interview questions in your
+normal chat reply, never through `request_user_input_async` or another question tool; finish every
+question round and wait for the user's confirmation. If this conversation already completed
 that interview, do not repeat it. Put the agreed decisions in the problem file. After that,
 ask no further user questions in this or any later Committee or Orchestration stage; record
 assumptions instead. If `iHaveAdhd` is true in the Loop or Committee preference, read and follow
@@ -553,8 +554,8 @@ valid `{"error":...}` object. Neither is something you invent.
 ## Status
 
 **Six live chains, the last of them on a real codebase rather than a fixture.** Problem file ->
-judgement (verdict) -> run (finder, implementer in its own worktree, review, independent cross-review
-by a different provider, merge) -> merged commit, tests green, source checkout untouched until the
+judgement (verdict) -> run (finder, implementer in its own worktree, review, fresh cross-review
+session, merge) -> merged commit, tests green, source checkout untouched until the
 merge.
 
 The sixth is the one worth reading. Three committee rounds -- the first time R3 has opened on a real
@@ -575,8 +576,8 @@ Twelve defects have surfaced across these chains and are fixed:
 - a reviewer was denied the tool it needed to write its own output and deadlocked;
 - the per-stage approver was shut down while its agent was still working, stranding it;
 - a run that merged its work wrote its status as a markdown heading and was recorded as `unknown`;
-- a falsely-reported reviewer failure suppressed the marker that makes the cross-review swap
-  providers, which would have voided the independence guarantee silently;
+- a falsely-reported reviewer failure suppressed the marker that formerly made the cross-review
+  swap providers, which would have voided that run's provider-diversity rule silently;
 - the permission allow-list stalled runs on tool names nobody had enumerated;
 - a JSON parser read from the last brace, so `paseo inspect` returned nothing and two callers
   silently stopped working;

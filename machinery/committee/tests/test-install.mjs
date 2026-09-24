@@ -35,7 +35,7 @@ try {
     assert.ok(existsSync(path.join(repo, "machinery", "skills", name, "LICENSE")));
   }
   const primary = { provider: "codex", model: "gpt-6-sol", thinking: "high", mode: "full-access" };
-  const independent = { provider: "claude", model: "opus", thinking: "high", mode: "bypassPermissions" };
+  const independent = { ...primary };
   const modules = selectedModules("loop");
   assert.deepEqual([...modules].sort(), ["committee", "loop", "orchestration"]);
   assert.equal(paseoPluginSupported("0.6.1"), false);
@@ -60,9 +60,11 @@ try {
   });
   assert.equal(docs.seats.maxRounds, 5);
   assert.equal(docs.seats.c1.model, "gpt-6-sol");
-  assert.equal(docs.seats.c2.provider, "claude");
+  assert.equal(docs.seats.c2.provider, "codex");
+  assert.equal(docs.seats.c2.model, docs.seats.c1.model);
   assert.equal(docs.roles.reap, false);
-  assert.equal(docs.roles.reviewer.independentProvider, "claude");
+  assert.equal(docs.roles.reviewer.independentProvider, "codex");
+  assert.equal(docs.roles.reviewer.independentModel, docs.roles.reviewer.model);
   assert.equal("fast" in docs.seats.c1, false);
   assert.equal("independentFast" in docs.roles.reviewer, false);
   assert.equal(docs.loop.orchestrator.provider, "codex");

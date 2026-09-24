@@ -54,8 +54,9 @@ without writing. See [README.md](README.md) for first-time setup and MIGRATE.md 
   operator's live settings, edited through the plugin's settings cards, and they diverge from the tracked copies on
   purpose — which provider carries which seat, which slots run fast, which model arbitrates are
   operating decisions, not code. A deploy that "syncs the map" would silently revert them: measured
-  on 2026-08-27, it would have flipped the cross-review back to the provider the runner refuses
-  (`no_independent_provider`), re-enabled fast on Claude slots the account cannot pay for, and
+  on 2026-08-27, it would have flipped the cross-review back to a provider that the runner refused
+  at that time (`no_independent_provider`); the current runner permits same-provider Cross-review.
+  It also would have re-enabled fast on Claude slots the account cannot pay for, and
   undone the arbiter's thinking level. The tracked copies exist so the repo records a working
   default and the `.example`/`.expensive` variants; they flow live only on a fresh machine that has
   no `~/.committee` yet, unless `--no-configs` was selected, and even then file-by-file, never over

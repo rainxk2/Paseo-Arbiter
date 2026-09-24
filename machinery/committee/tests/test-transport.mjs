@@ -2219,7 +2219,7 @@ section("provider families — an extends provider is the same provider");
   eq(T.providerFamily("copilot", { providers }), "copilot", "an id with no entry is its own family");
   eq(T.providerFamily("loop", { providers }), "loop", "a self-referencing entry terminates");
   eq(T.providerFamily("a", { providers }), "a", "a cycle terminates at the first repeat");
-  check(T.sameProviderFamily("codex-sub", "codex", { providers }), "codex-sub and codex are the same provider for independence rules");
+  check(T.sameProviderFamily("codex-sub", "codex", { providers }), "codex-sub and codex share a provider family for Committee disclosure");
   check(!T.sameProviderFamily("codex-sub", "claude-next", { providers }), "codex-sub and claude-next are different");
   check(!T.sameProviderFamily("", "", { providers }), "two empty ids are not a match");
   eq(T.providerFamily("codex-sub", { providers: {} }), "codex-sub", "without config an id stands alone");

@@ -75,7 +75,7 @@ function defaultJudgementTimeout(cap) {
 // ---------------------------------------------------------------- review audit
 
 // Every attempt must carry two sealed reviews before its merge — the reviewer's and an
-// --independent cross-review from another provider. The orchestrator is told so in its prompt and
+// --independent cross-review from a fresh reviewer session. The orchestrator is told so in its prompt and
 // in the skill; this is the driver's own check of what actually happened, read from the files. It
 // names the tasks whose latest attempt shipped without a sealed review-2 so the chain log says so.
 export function tasksMissingIndependentReview(rdir) {
@@ -1166,7 +1166,7 @@ function orchestratorPrompt({ dir, runNo, repo, verdictFile, planCopy = null, as
     // itself on the most expensive model, and had merged on one review by deciding alone that a
     // second was unnecessary.
     "Do not survey the repository yourself: every what-exists or where-is question is a finder query, and you read its findings file; open repository files only to cross-verify a review claim or to diagnose a failed merge.",
-    "Every attempt gets two reviews — the reviewer, then an --independent cross-review from another provider — and merges only when both accept; a disagreement that matters is a committee question.",
+    "Every attempt gets two reviews — the reviewer, then a fresh --independent cross-review session — and merges only when both accept; a disagreement that matters is a committee question.",
     "You never edit a file yourself: diagnose a failed merge and send it back to an implementer.",
     // The status line is a machine contract, and it has been broken once: an outcome written as a
     // markdown heading was read as "unknown" and a shipped run was reported as stopped.

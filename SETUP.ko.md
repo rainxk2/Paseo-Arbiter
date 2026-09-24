@@ -20,8 +20,8 @@
 2. 사용할 제공자 계정에 로그인하세요. 두 Codex 계정을 쓸 경우 스크립트가 Codex CLI가
    없으면 npm으로 설치하고, 기본 ChatGPT 브라우저 로그인과 별도 API 키 로그인을
    안내합니다. **API 키 생성·입력은 본인이 해야 합니다.** Claude 등 다른 제공자는
-   해당 CLI를 설치하고 로그인해야 합니다. Orchestration의 Cross-review에는 Codex와
-   다른 제공자 계열이 필요합니다. Paseo의 [제공자 안내](https://paseo.sh/docs/supported-providers)에
+   해당 CLI를 설치하고 로그인해야 합니다. Cross-review도 Codex로 실행할 수 있으므로
+   Claude 설치는 선택 사항입니다. Paseo의 [제공자 안내](https://paseo.sh/docs/supported-providers)에
    설치 경로가 있습니다.
 3. Windows에서 `winget`을 사용할 수 없거나 macOS에 Homebrew가 없거나 Linux에서
    Node.js 24 이상이 없다면 [Node.js](https://nodejs.org/en/download)를 설치하세요.
@@ -44,9 +44,9 @@ paseo provider models claude --thinking
 ```
 
 Committee는 같은 제공자에서 두 좌석을 실행할 수 있지만, 서로 다른 제공자를 쓰면 두 의견이
-더 독립적입니다. Orchestration의 Cross-review에는 **다른 제공자 계열**이 필요합니다.
-Codex의 두 로그인은 계정이 달라도 같은 계열이므로 Codex와 Claude처럼 서로 다른 계열을
-준비하세요.
+더 독립적입니다. Orchestration의 Cross-review는 **새 Reviewer 세션**에서 같은 작업을
+다시 검토합니다. 같은 제공자·모델을 써도 되지만, 다른 제공자를 쓰면 판단의 다양성이
+커질 수 있습니다. 두 Reviewer는 서로의 리뷰를 읽지 않도록 지시받습니다.
 
 ## 2. 저장소를 받고 한 번에 설정하기
 
@@ -233,8 +233,8 @@ Driver를 CLI에서 Committee 판단으로 직접 시작할 때 Grill-me가 켜�
    `full-access`, Claude 역할에는 `bypassPermissions`처럼 쓰기와 비대화형 실행이
    가능한 모드를 선택합니다. `Implementer`는 코드에 쓸 수 있어야 합니다.
 3. 처음에는 `Fast off`로 두고 `Save`를 누릅니다. `not offered by this provider`가
-   보이면 그 카드의 모델을 다시 고르세요. `Cross-review`는 `Reviewer`와 다른
-   제공자 계열이어야 합니다. Codex 로그인 두 개는 같은 계열입니다.
+   보이면 그 카드의 모델을 다시 고르세요. `Cross-review`는 `Reviewer`와 같은
+   제공자·모델도 선택할 수 있으며, 별도의 새 세션으로 실행됩니다.
 
 필요하면 `Round cap`을 조정하세요. 기본값 3은 **한 번의 Committee 판단 안에서** 가능한
 최대 라운드 수입니다.
@@ -308,7 +308,7 @@ paseo plugin ls
 | 제공자가 `Not Ready` | `paseo provider diagnostic <provider-id>`, 해당 CLI 로그인 상태 |
 | API 프로필에 모델이 너무 많이 보임 | `models`를 썼는지 확인(`additionalModels` 아님), `paseo reload --json` 실행, 설정 탭 다시 열기 |
 | 모델에 `not offered by this provider` 표시 | 그 카드의 Provider와 Model을 다시 선택하고 `Save` |
-| Cross-review 시작이 거부됨 | Reviewer와 다른 제공자 계열 선택 |
+| Cross-review 시작이 거부됨 | Cross-review 카드의 제공자·모델·권한 모드와 해당 계정의 사용 가능 상태 확인 |
 
 API 키나 `auth.json`을 저장소에 넣지 마세요. 이 저장소의 설치 스크립트는 개인 설정을
 GitHub로 복사하지 않습니다.

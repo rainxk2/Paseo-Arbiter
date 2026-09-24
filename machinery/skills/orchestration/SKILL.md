@@ -160,13 +160,14 @@ acting on it.** Verification is mechanical first, independent second.
    Playwright MCP tools (`mcp__playwright__browser_*`, headless Edge), so "nobody had a browser"
    is no longer a reason to leave the UI untested.
 2. **Independent — every attempt, no exceptions.** Once review-1 is sealed, the orchestrator
-   spawns the `--independent` cross-review: a second reviewer from a different provider (the runner
-   enforces the swap), blind to the first review's text, given the same diff and brief. Two
-   independent reviews that agree is evidence; one review is an opinion. The orchestrator does not
-   decide that a second review is unnecessary — a run whose every review claim was "mechanically
-   checkable" merged on one review that way, and this rule exists so that the judgement is never
-   the orchestrator's alone. The driver checks the files afterwards and logs any task that shipped
-   without a sealed review-2.
+   spawns the `--independent` cross-review in a fresh reviewer session, with its own output and
+   the same diff and brief. The role protocol tells it not to read review-1; this is an instruction,
+   not filesystem isolation. It may use the same provider and model, though that can make the
+   conclusions more correlated. Two separate reviews that agree are evidence; one review is an
+   opinion. The orchestrator does not decide that a second review is unnecessary — a run whose
+   every review claim was "mechanically checkable" merged on one review that way, and this rule
+   exists so that the judgement is never the orchestrator's alone. The driver checks the files
+   afterwards and logs any task that shipped without a sealed review-2.
 
 That includes an attempt review-1 rejected: spawn review-2 anyway, then cross-verify both before
 writing the rework brief.
@@ -522,16 +523,14 @@ keeps the rework on the original worktree.
 - `~/.claude/skills/orchestration/run-role.mjs`
 - `~/.codex/skills/orchestration/run-role.mjs`
 
-Unlike the committee, orchestration is **not blinded**. There is no decorrelation guarantee to
-protect here; knowing that the implementer is a particular model is useful for the orchestrator's
-judgement. The one exception is `--independent`: a cross-review must come from a different provider
-than the review it is checking, and the runner enforces that rather than the orchestrator choosing.
-"Different" means a different family: a Paseo provider that `extends` another (`codex-sub`, Codex
-behind a subscription login, extends `codex`) is the same provider for this rule, because the same
-model on a different bill is not a second opinion.
+Unlike the committee, orchestration is **not blinded**. Knowing which model wrote a result is
+useful for the Orchestrator's judgement. `--independent` creates a fresh reviewer session with a
+separate `review-2` output, even when its selected provider and model match review-1. The reviewer
+protocol forbids reading the other review, but it does not enforce filesystem isolation. Using a
+different model or provider can make the opinions less correlated.
 
 Each role in `~/.committee/roles.json` may set `fast` to a boolean; absent means off. The reviewer
-also has `independentFast`, which is read separately for the provider-swapped cross-review and never
+also has `independentFast`, which is read separately for the Cross-review slot and never
 inherits `reviewer.fast`. A present non-boolean in `fast` or `independentFast` is refused before
 reservation or launch as `roles_config_invalid`.
 

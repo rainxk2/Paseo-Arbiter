@@ -130,8 +130,8 @@ implementer ──diff──► reviewer ──review-1.md──► orchestrator
                                                     │
                                     ┌───────────────┴───────────────┐
                                     ▼                               ▼
-                          mechanical re-check              independent reviewer
-                       (run the test, read the diff)      (different provider, blind
+                          mechanical re-check              second reviewer
+                       (run the test, read the diff)      (fresh session, blind
                         — the orchestrator does this       to review-1, same diff)
                         itself, and records that it did)          │
                                     └───────────────┬───────────────┘
@@ -147,9 +147,10 @@ break, just moved downstream one layer. So:
 - **Mechanical first.** Any review claim that a command can settle is settled by running it. The
   orchestrator runs it and records the command and its output. A claim nothing can check is not yet
   a finding.
-- **Independent second.** For judgement claims — wrong abstraction, will not scale — a second
-  reviewer from a **different provider**, given the same diff and brief and never the first review's
-  text. The runner enforces the provider difference rather than the orchestrator choosing it.
+- **Independent second.** For judgement claims — wrong abstraction, will not scale — a fresh
+  reviewer session gets the same diff and brief. The reviewer protocol forbids reading the first
+  review; this is an instruction, not filesystem isolation. The same provider and model may be used,
+  though a different provider can add diversity of judgement.
 - **Disagreement is a committee question.** Two independent reviews that split on something that
   changes what to build is precisely the input committee is for. The orchestrator does not pick a
   side.
@@ -163,9 +164,9 @@ afterwards — `run.md`, `decisions.md`, `outcome.md` — not during.
 That removes the obvious safety rail, so it is worth being explicit about what carries the weight
 instead. Three things, and they are structural rather than procedural:
 
-1. **Two independent reviews before any merge.** A single reviewer shares the brief and often the
-   model family with the implementer it checks; two, from different providers, do not. Nothing
-   merges on one opinion.
+1. **Two separate reviews before any merge.** Each starts in a fresh reviewer session with its own
+   output, and neither is instructed to read the other's review. Using the same model can produce
+   correlated conclusions; nothing merges on one opinion.
 2. **The orchestrator never edits a file.** It runs git operations and reads; it changes no content,
    ever. This is what makes it safe to let it merge — an orchestrator that could edit would become
    an unreviewed author, and its edits are the one class of change nothing here checks.
@@ -474,7 +475,7 @@ foundation, and the rules below are the residue of live failures — they are no
 | Argument-vector guard | **retired for launches, kept for CLI operations** — every launch rides the payload-file bridge; the shared guard still fronts inspect/archive/ls vectors, and the tests forbid it from ever standing in front of a launch again |
 | R3 | not run |
 | Orchestration roles | **proven** — run 001: finder → implementer → reviewer → cross-review → merge |
-| Cross-verification | **proven** — two reviews, different providers, each ran the tests itself |
+| Cross-verification | **proven** — the recorded run used two providers; each reviewer ran the tests itself |
 | Worktree isolation | **proven**, after it was found broken: an absolute repo path in the prompt sent the implementer to the main checkout |
 | Failed merge → diagnose → reimplement | **proven** — run 002, on a conflict that genuinely needed judgement |
 | Escalation edge | designed; the file contract exists, nothing has produced one yet |

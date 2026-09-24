@@ -3,8 +3,7 @@
 //
 // The Orchestrator calls this instead of running `paseo` itself.  Unlike the committee's spawn
 // script this is not a blinding boundary: orchestration has no decorrelation guarantee to protect,
-// so role identity is returned.  The one exception is `--independent`, where the runner refuses to
-// reuse the provider that wrote the review being cross-checked.
+// so role identity is returned. `--independent` launches a fresh reviewer agent with its own output.
 //
 //   node run-role.mjs --dir RUNDIR --run N --role finder      --task f001 --brief findings/f001.brief.md
 //   node run-role.mjs --dir RUNDIR --run N --role implementer --task t001 --brief tasks/t001/brief.md [--worktree]
@@ -41,7 +40,7 @@ const T = await import(pathToFileURL(LIB).href);
 const {
   resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
   lastJsonObject, inspectAgent, readAgentState, findAgentByLabels, outputState, awaitCompletion,
-  parseDuration, staggerSameProvider, assertFastMode, sameProviderFamily,
+  parseDuration, staggerSameProvider, assertFastMode,
   awaitMemoryHeadroom, deleteAgent, exportAgentTranscript, newestMtimeUnder, IDLE_GRACE_MS,
 } = T;
 
@@ -92,6 +91,30 @@ function readRolesConfig() {
     if (!fast.ok) fail("roles_config_invalid", `${p}: ${fast.reason}: ${fast.detail}`);
   }
   return cfg;
+}
+
+function configuredRoleProfile(cfg, role, independent) {
+  const primary = cfg[role];
+  if (!independent) return {
+    provider: primary.provider,
+    model: primary.model || null,
+    mode: primary.mode || null,
+    thinking: primary.thinking || null,
+    fast: primary.fast === true,
+  };
+
+  const reviewer = cfg.reviewer;
+  const provider = reviewer.independentProvider || primary.provider;
+  // A missing option inherits the reviewer slot only on the same provider. Provider-specific
+  // model, mode and thinking IDs must otherwise be chosen by that provider, not carried across.
+  const sameProvider = provider === primary.provider;
+  return {
+    provider,
+    model: reviewer.independentModel || (sameProvider ? primary.model || null : null),
+    mode: reviewer.independentMode || (sameProvider ? primary.mode || null : null),
+    thinking: reviewer.independentThinking || (sameProvider ? primary.thinking || null : null),
+    fast: reviewer.independentFast === true,
+  };
 }
 
 function configuredPonytail() {
@@ -1232,7 +1255,6 @@ async function performRoleLaunch(options, timeoutMs, { launchFastAgent, findAgen
 
 async function modeRun(o) {
   const cfg = readRolesConfig();
-  const roleCfg = cfg[o.role];
   const out = outputPath(o.dir, o.role, o.task, o.independent, o.attempt);
 
   if (stateOf(out) === "complete") {
@@ -1272,30 +1294,7 @@ async function modeRun(o) {
     return { ...annotated, warning: warnings.length === 1 ? warnings[0] : warnings };
   };
 
-  let provider = roleCfg.provider;
-  let model = roleCfg.model || null;
-  let mode = roleCfg.mode || null;
-  let thinking = roleCfg.thinking || null;
-  let fast = roleCfg.fast === true;
-  if (o.independent) {
-    const first = readFirstReviewProvider(o.dir, o.task, o.attempt);
-    const alt = cfg.reviewer.independentProvider || cfg.finder.provider;
-    // Same family, not same id: `codex-sub` (a subscription login) is still Codex, and a
-    // cross-review by the same model on a different bill checks nothing.
-    if (first && sameProviderFamily(provider, first)) {
-      if (!alt || sameProviderFamily(alt, first)) {
-        return withReworkWarning({ result: "failure", reason: "no_independent_provider", role: o.role, task: o.task });
-      }
-      provider = alt;
-      model = cfg.reviewer.independentModel || null;
-      // Permission modes are provider-specific: claude uses bypassPermissions, while codex uses full-access.
-      // Carrying one across the swap fails the spawn outright. Take the configured independent mode, or
-      // fall back to the mode that provider already uses elsewhere, or let it default.
-      mode = cfg.reviewer.independentMode || (cfg[roleForProvider(cfg, alt)] || {}).mode || null;
-      thinking = cfg.reviewer.independentThinking || roleCfg.thinking || null;
-      fast = cfg.reviewer.independentFast === true;
-    }
-  }
+  const { provider, model, mode, thinking, fast } = configuredRoleProfile(cfg, o.role, o.independent);
 
   mkdirSync(path.dirname(out), { recursive: true });
   const brief = path.resolve(o.dir, o.brief);
@@ -1682,12 +1681,6 @@ async function modeRun(o) {
     provider,
     ...(blocked ? { blocker: blockerFile } : {}),
   });
-}
-
-// Which configured role already runs on this provider, so its provider-specific settings can be
-// borrowed for a cross-review rather than reinvented.
-function roleForProvider(cfg, provider) {
-  return ROLES.find((r) => cfg[r] && cfg[r].provider === provider) || "finder";
 }
 
 // The implementer's real working directory, taken from the agent rather than guessed: Paseo picks
@@ -2117,19 +2110,6 @@ async function modeCleanup(o) {
   return cleanupOutput(current, o.task, result, lingering);
 }
 
-// Keyed by attempt: a rework's cross-review must avoid the provider that reviewed *that* rework, not
-// the one that reviewed the original. One marker shared across attempts would let attempt 2's
-// cross-review reuse the very provider it exists to check, which is the failure this marker was
-// added to prevent in the first place.
-function reviewProviderMarker(dir, task, attempt) {
-  return path.join(dir, "tasks", task, `.review-1-provider${attemptSuffix(attempt)}`);
-}
-
-function readFirstReviewProvider(dir, task, attempt) {
-  const marker = reviewProviderMarker(dir, task, attempt);
-  return existsSync(marker) ? readFileSync(marker, "utf8").trim() : null;
-}
-
 function modeStatus(o) {
   const roles = {};
   for (const role of ROLES) {
@@ -2226,18 +2206,6 @@ async function main() {
   if (!o.brief) fail("bad_argument", "--brief <path relative to RUNDIR> is required.");
 
   const out = await modeRun(o);
-  // Record which provider wrote review-1 so --independent can refuse to reuse it.
-  //
-  // Keyed on the file being sealed, not on the reported result. A live run reported a reviewer as
-  // failed after it had in fact written its review, which suppressed this marker — and without the
-  // marker the cross-review would have silently reused the same provider it was meant to check,
-  // voiding the independence guarantee. The filesystem is the authority here as everywhere else.
-  if (o.role === "reviewer" && !o.independent && out.provider) {
-    const reviewFile = outputPath(o.dir, "reviewer", o.task, false, o.attempt);
-    if (stateOf(reviewFile) === "complete") {
-      writeFileSync(reviewProviderMarker(o.dir, o.task, o.attempt), out.provider + "\n");
-    }
-  }
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");
   process.exit(out.result === "failure" ? 1 : 0);
 }

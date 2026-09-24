@@ -20,8 +20,8 @@ status pages in Paseo.
   launcher tries Homebrew when present. On other systems, install it before running setup.
 - Logged-in provider CLIs for the providers you select. Committee can use two seats from one
   provider, though two different provider families give more independent opinions.
-- Orchestration's cross-review needs a second provider family. A second login that `extends` the
-  same provider is still the same family.
+- Orchestration starts Cross-review in a fresh reviewer session. It may use the same provider and
+  model as the first review; a different provider can add diversity of judgement.
 
 Provider IDs, models, reasoning levels, and permission modes are **local choices**. Inspect them
 with `paseo provider ls` and `paseo provider models <provider> --thinking`. No credentials or
@@ -45,7 +45,7 @@ node machinery/setup.mjs
 ```
 
 The script asks for Korean or English, installs and updates compatible npm dependencies, audits and
-tests them, installs the `loop` runners, asks you to choose primary and independent provider
+tests them, installs the `loop` runners, asks you to choose primary and second-session provider
 profiles, writes local role settings, and installs or reloads the Paseo plugin. If you use two Codex
 logins, it can create a separate API-key home and profile after you enter the key in a hidden prompt.
 It keeps existing settings; use `--reconfigure` to choose new profiles

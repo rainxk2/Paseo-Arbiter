@@ -26,7 +26,9 @@ and records `blocked_on_permission` rather than waiting for an approver.
 For a direct `/committee` or `$committee` invocation, read only `workflowSkills.committee` in
 `~/.committee/loop.json` (or `COMMITTEE_HOME/loop.json`); absent switches mean off. When
 `grillMe` is true, use the installed `grill-me` skill and its `grilling` dependency before D1.
-Finish every question round and wait for the user's confirmation of shared understanding.
+Ask each question round in a normal chat reply, not through `request_user_input_async` or another
+question tool: Paseo presents those tool calls as permission requests. Finish every round and wait
+for the user's reply and confirmation of shared understanding.
 Incorporate those answers into D1, then ask no more user questions for this judgement; record
 an explicit assumption if a later ambiguity appears. When `grillMe` is off, do not invoke it.
 When `iHaveAdhd` is true, read and follow the installed `i-have-adhd/SKILL.md` for the Arbiter's

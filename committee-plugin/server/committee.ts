@@ -196,7 +196,7 @@ const SLOTS = [
   { key: "reviewer", group: "orchestration", file: "roles", objectKey: "reviewer", prefix: "",
     label: "Reviewer", note: "Reads the diff against the brief." },
   { key: "reviewer.independent", group: "orchestration", file: "roles", objectKey: "reviewer", prefix: "independent",
-    label: "Cross-review", note: "Checks the review. The runner refuses to reuse the reviewer's provider, so pick a different one." },
+    label: "Cross-review", note: "A fresh Reviewer session checks the same change and is told not to read the first review. The same provider and model are allowed." },
   { key: "orchestrator", group: "orchestration", file: "loop", objectKey: "orchestrator", prefix: "",
     label: "Orchestrator", note: "Drives the run, cross-verifies the review, and merges. Never edits a file." },
 ] as const;
@@ -866,7 +866,7 @@ export function grillPreflightPrompt(input: {
   iHaveAdhd: boolean;
 }) {
   return [
-    "Use the installed grill-me skill and its grilling dependency now; if the grill-me alias is not callable, read and follow the installed grilling SKILL.md directly. Interview the user about the problem file named below, including decisions the later implementation would need. Ask questions only during this opening interview and wait for the user to confirm shared understanding.",
+    "Use the installed grill-me skill and its grilling dependency now; if the grill-me alias is not callable, read and follow the installed grilling SKILL.md directly. Interview the user about the problem file named below, including decisions the later implementation would need. Ask interview questions in your normal chat reply; do not call request_user_input_async or any other question tool. Ask questions only during this opening interview and wait for the user to confirm shared understanding.",
     `Problem file: ${input.problemPath}. Repository: ${input.repo}. Project: ${input.project}. Judgement cap: ${input.maxJudgements}.`,
     "Do not begin a judgement or start the loop until the user confirms the interview is complete. Then update the problem file with the agreed requirements and decisions, and follow the installed arbiter-loop skill's Route A as this conversation's first Arbiter. Use the problem file, repository, project, and cap above. Its adoption handoff starts the unattended driver after the first Committee verdict.",
     "After the opening interview, do not ask the user any further question in Committee, Orchestration, or a reopened judgement. Make and record an explicit assumption when needed.",

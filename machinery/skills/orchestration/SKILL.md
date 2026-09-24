@@ -29,11 +29,10 @@ is about keeping that writing bounded, reviewed, and reversible.
 ## Optional lead-agent skills
 
 For a direct `/orchestration` invocation, read `workflowSkills.orchestration` in
-`~/.committee/loop.json` (or `COMMITTEE_HOME/loop.json`); absent switches mean off. When
-`grillMe` is true, use the installed `grill-me` and `grilling` skills before dividing the work.
-Wait for the user's confirmation that the interview is complete, then record its decisions in
-the run plan. Do not ask further user questions during implementation or review; decide and
-record assumptions if something new is unclear. When `grillMe` is off, do not invoke it. When
+`~/.committee/loop.json` (or `COMMITTEE_HOME/loop.json`); absent switches mean off. Never use
+`grill-me` or `grilling` as the Orchestrator, even if an older config has
+`workflowSkills.orchestration.grillMe: true`. Do not ask the user questions during implementation
+or review; decide and record assumptions if something is unclear. When
 `iHaveAdhd` is true, read and follow the installed `i-have-adhd/SKILL.md` for the Orchestrator's
 user-facing output only; do not pass it to Finder, Implementers, or Reviewers. It does not add
 questions during the run. Never use `ponytail` as the Orchestrator. When `ponytail` is true, pass

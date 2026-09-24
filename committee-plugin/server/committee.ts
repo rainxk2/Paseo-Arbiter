@@ -235,7 +235,8 @@ function workflowSkillsFrom(doc: Record<string, any>, errors: string[]) {
       continue;
     }
     for (const key of ["grillMe", "ponytail", "iHaveAdhd"] as const) {
-      if (workflow === "committee" && key === "ponytail") continue;
+      if ((workflow === "committee" && key === "ponytail") ||
+          (workflow === "orchestration" && key === "grillMe")) continue;
       if (item[key] === undefined) continue;
       if (typeof item[key] !== "boolean") errors.push(`loop.json workflowSkills.${workflow}.${key} must be a boolean`);
       else skills[workflow][key] = item[key];
@@ -338,7 +339,7 @@ export function writeWorkflowSkillsImpl(input: { workflow: Workflow; grillMe: bo
   }
   doc.workflowSkills ||= {};
   doc.workflowSkills[input.workflow] = {
-    grillMe: input.grillMe,
+    grillMe: input.workflow === "orchestration" ? false : input.grillMe,
     ponytail: input.workflow === "committee" ? false : input.ponytail,
     iHaveAdhd: input.iHaveAdhd,
   };
@@ -525,6 +526,7 @@ export async function readProviderOptionsImpl(paseo: any) {
 
   const entries: any[] = Array.isArray(snapshot?.entries) ? snapshot.entries : [];
   const labels = paseoProviderLabels();
+  const configuredProviders = paseoProviderConfig();
 
   const providers = await Promise.all(
     entries
@@ -544,12 +546,16 @@ export async function readProviderOptionsImpl(paseo: any) {
           if (Array.isArray(md?.modes)) modes = md.modes;
           error = error || mo?.error || md?.error || null;
         }
+        const family = configuredProviders[String(e.provider)]?.extends ?? e.provider;
+        const preferredMode = family === "codex" ? "full-access" : family === "claude" ? "bypassPermissions" : null;
         return {
           id: String(e.provider),
           label: labels[String(e.provider)] ?? String(e.label ?? e.provider),
           status: String(e.status ?? "unknown"),
           error,
-          defaultModeId: e.defaultModeId ? String(e.defaultModeId) : (modes.find((m: any) => m.isDefault)?.id ?? null),
+          defaultModeId: modes.some((m: any) => m.id === preferredMode)
+            ? preferredMode
+            : (e.defaultModeId ? String(e.defaultModeId) : (modes.find((m: any) => m.isDefault)?.id ?? null)),
           modes: modes.map((m: any) => ({
             id: String(m.id),
             label: String(m.label ?? m.id),
@@ -896,8 +902,7 @@ export async function startLoopImpl(input: {
   if (settings.error) {
     return { ok: false, error: settings.error, project: input.project, problemPath: "", logPath: "", pid: null, preflight: false, agentId: null };
   }
-  const opening = settings.workflowSkills.loop.grillMe || settings.workflowSkills.committee.grillMe ||
-    settings.workflowSkills.orchestration.grillMe;
+  const opening = settings.workflowSkills.loop.grillMe || settings.workflowSkills.committee.grillMe;
   const arbiter = opening ? settings.slots.find((slot) => slot.key === "arbiter") : null;
   if (opening && (!arbiter?.provider || !arbiter.model)) {
     return { ok: false, error: "Configure the Arbiter provider and model before starting Grill-me.", project: input.project, problemPath: "", logPath: "", pid: null, preflight: false, agentId: null };

@@ -823,7 +823,9 @@ function WorkflowSkillsCard({ workflow, value, styles, theme, onSaved, onDirtyCh
   const cur = draft ?? value;
   const keys: (keyof WorkflowSkills)[] = workflow === "committee"
     ? ["grillMe", "iHaveAdhd"]
-    : ["grillMe", "ponytail", "iHaveAdhd"];
+    : workflow === "orchestration"
+      ? ["ponytail", "iHaveAdhd"]
+      : ["grillMe", "ponytail", "iHaveAdhd"];
   const dirty = draft !== null && keys.some((key) => cur[key] !== value[key]);
   const save = useMutation({
     mutationFn: () => write({ workflow, ...cur }),
@@ -836,8 +838,8 @@ function WorkflowSkillsCard({ workflow, value, styles, theme, onSaved, onDirtyCh
   const description = workflow === "committee"
     ? "Grill-me asks questions before D1 only. i-have-adhd shapes the Arbiter's replies to you; C1 and C2 keep identical blind inputs."
     : workflow === "orchestration"
-      ? "Grill-me asks questions before the run plan only. i-have-adhd shapes the Orchestrator's replies to you. Ponytail applies only to Implementers."
-      : "Grill-me opens an attended first Arbiter agent; after you confirm its interview, the chain continues without questions. i-have-adhd applies to Arbiter and Orchestrator; Ponytail only to Implementers.";
+      ? "i-have-adhd shapes the Orchestrator's replies to you. Ponytail guides Implementers' code only. Grill-me belongs to the Committee Arbiter."
+      : "Grill-me opens an attended first Committee Arbiter; after you confirm its interview, the chain continues without questions. i-have-adhd applies to Arbiter and Orchestrator; Ponytail only to Implementers.";
   const skillLabel = (key: keyof WorkflowSkills) => key === "grillMe" ? "Grill-me" : key === "ponytail" ? "Ponytail" : "i-have-adhd";
   return (
     <View style={styles.card}>
@@ -1058,8 +1060,7 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
 
   const ready = Boolean(problem.trim().length >= 20 && repo.trim() && project.trim() &&
     settings.data && !settings.data.error && !settings.isFetching && !skillsDirty);
-  const opening = Boolean(settings.data?.workflowSkills.loop.grillMe || settings.data?.workflowSkills.committee.grillMe ||
-    settings.data?.workflowSkills.orchestration.grillMe);
+  const opening = Boolean(settings.data?.workflowSkills.loop.grillMe || settings.data?.workflowSkills.committee.grillMe);
   const inheritedGrill = opening && !settings.data?.workflowSkills.loop.grillMe;
   const inheritedAdhd = !settings.data?.workflowSkills.loop.iHaveAdhd &&
     (settings.data?.workflowSkills.committee.iHaveAdhd || settings.data?.workflowSkills.orchestration.iHaveAdhd);
@@ -1089,7 +1090,7 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
         />
       ) : null}
       {inheritedGrill ? (
-        <Text style={styles.muted}>Grill-me is on in Committee or Orchestration settings, so this chain interviews you once at the opening.</Text>
+        <Text style={styles.muted}>Grill-me is on in Committee settings, so the opening Arbiter interviews you once.</Text>
       ) : null}
       {inheritedAdhd ? (
         <Text style={styles.muted}>i-have-adhd is on in a stage setting, so this chain applies it to that stage's Arbiter or Orchestrator.</Text>

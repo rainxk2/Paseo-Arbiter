@@ -221,7 +221,7 @@ function workflowSkillsError(cfg) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       return { reason: "loop_config_skills_invalid", message: `loop.json workflowSkills.${workflow} must be an object` };
     }
-    for (const key of ["grillMe", "iHaveAdhd", ...(workflow === "committee" ? [] : ["ponytail"])]) {
+    for (const key of [...(workflow === "orchestration" ? [] : ["grillMe"]), "iHaveAdhd", ...(workflow === "committee" ? [] : ["ponytail"])]) {
       if (item[key] !== undefined && typeof item[key] !== "boolean") {
         return { reason: "loop_config_skills_invalid", message: `loop.json workflowSkills.${workflow}.${key} must be a boolean` };
       }
@@ -233,14 +233,13 @@ function workflowSkillsError(cfg) {
 function stageSkills(cfg, workflow) {
   const prefs = cfg.workflowSkills || {};
   return {
-    grillMe: prefs.loop?.grillMe === true || prefs[workflow]?.grillMe === true,
     iHaveAdhd: prefs.loop?.iHaveAdhd === true || prefs[workflow]?.iHaveAdhd === true,
     ponytail: workflow === "orchestration" && (prefs.loop?.ponytail === true || prefs.orchestration?.ponytail === true),
   };
 }
 
-function needsOpeningInterview(cfg) {
-  return ["committee", "orchestration", "loop"].some((workflow) =>
+function needsOpeningInterview(cfg, fromPlan = false) {
+  return !fromPlan && ["committee", "loop"].some((workflow) =>
     cfg.workflowSkills?.[workflow]?.grillMe === true);
 }
 
@@ -1462,7 +1461,7 @@ async function main() {
   if (fastError) fail(fastError.reason, fastError.message);
   const skillsError = workflowSkillsError(cfg);
   if (skillsError) fail(skillsError.reason, skillsError.message);
-  if (needsOpeningInterview(cfg) && !o.fromJudgement && !o.preflightComplete) {
+  if (needsOpeningInterview(cfg, o.fromPlan !== undefined) && !o.fromJudgement && !o.preflightComplete) {
     fail("grill_me_preflight_required", "Grill-me is enabled. Complete its questions in an attended conversation before starting the unattended driver; then pass --preflight-complete, or continue a completed Route A judgement with --from-judgement.");
   }
   const deadline = resolveJudgementTimeout(o);
@@ -1545,7 +1544,7 @@ export async function runChain(
   const cfg = loopConfig();
   const skillsError = workflowSkillsError(cfg);
   if (skillsError) return { result: "failure", status: "failed", reason: skillsError.reason, message: skillsError.message };
-  if (needsOpeningInterview(cfg) && !o.fromJudgement && !o.preflightComplete) {
+  if (needsOpeningInterview(cfg, o.fromPlan !== undefined) && !o.fromJudgement && !o.preflightComplete) {
     return { result: "failure", status: "failed", reason: "grill_me_preflight_required", message: "Complete Grill-me in an attended conversation before running this chain." };
   }
   const judgeRoot = adoption ? adoption.judgeRoot : path.join(documentsRoot(), "Committee", project);

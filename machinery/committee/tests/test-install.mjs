@@ -18,11 +18,12 @@ const installer = path.join(repo, "machinery", "install.mjs");
 const { selectedModules, buildSettings, apiProfile, ensureApiHomeConfig, paseoPluginSupported, probeApiModel, verifyApiModels, runCodex } = await import(pathToFileURL(path.join(repo, "machinery", "setup.mjs")).href);
 const home = mkdtempSync(path.join(tmpdir(), "arbiter-install-"));
 const skill = (name) => path.join(home, ".codex", "skills", name, "SKILL.md");
-const run = (...args) => spawnSync(process.execPath, [installer, "--home", home, ...args], {
+const runAt = (targetHome, ...args) => spawnSync(process.execPath, [installer, "--home", targetHome, ...args], {
   cwd: repo,
   encoding: "utf8",
   timeout: 60_000,
 });
+const run = (...args) => runAt(home, ...args);
 
 try {
   const locked = JSON.parse(readFileSync(path.join(repo, "skills-lock.json"), "utf8")).skills;
@@ -142,6 +143,14 @@ try {
   const invalid = run("--modules", "unknown", "--no-configs");
   assert.equal(invalid.status, 2, invalid.stdout + invalid.stderr);
   assert.equal(existsSync(path.join(home, ".committee")), false);
+
+  const orchestrationOnlyHome = path.join(home, "orchestration-only");
+  const orchestrationOnly = runAt(orchestrationOnlyHome, "--modules", "orchestration", "--no-configs");
+  assert.equal(orchestrationOnly.status, 0, orchestrationOnly.stdout + orchestrationOnly.stderr);
+  assert.equal(existsSync(path.join(orchestrationOnlyHome, ".codex", "skills", "grill-me", "SKILL.md")), false);
+  assert.equal(existsSync(path.join(orchestrationOnlyHome, ".codex", "skills", "grilling", "SKILL.md")), false);
+  assert.ok(existsSync(path.join(orchestrationOnlyHome, ".codex", "skills", "ponytail", "SKILL.md")));
+  assert.ok(existsSync(path.join(orchestrationOnlyHome, ".codex", "skills", "i-have-adhd", "SKILL.md")));
 
   const committee = run("--modules", "committee", "--no-configs");
   assert.equal(committee.status, 0, committee.stdout + committee.stderr);

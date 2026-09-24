@@ -199,32 +199,36 @@ paseo provider models codex-api --thinking
 확인합니다. `Codex (API)` 카드의 모델 선택지에는 설치할 때 지정한 허용 모델만
 보여야 합니다.
 
-**Optional skills**에서 Committee는 `Grill-me`와 `i-have-adhd`, Orchestration과
-**Start**는 여기에 `Ponytail`도 켜고 `Save`할 수 있습니다. **Start** 탭의 스위치는
+**Optional skills**에서 Committee는 `Grill-me`와 `i-have-adhd`, Orchestration은
+`Ponytail`과 `i-have-adhd`, **Start**는 세 가지를 켜고 `Save`할 수 있습니다.
+**Start** 탭의 스위치는
 Arbiter Loop용입니다. 기본값은 모두 꺼짐이고, 설정은 이 컴퓨터의
-`~/.committee/loop.json`에 저장됩니다. 설치 스크립트는 세 스킬과 Grill-me가 의존하는
-`grilling`도 함께 설치합니다. 출처와 고정된 버전은
+`~/.committee/loop.json`에 저장됩니다. Committee 설치에는 `Grill-me`와 그 의존 스킬
+`grilling`, Orchestration 설치에는 `Ponytail`이 포함되며 `i-have-adhd`는 모든 모듈에
+설치됩니다. 출처와 고정된 버전은
 `skills-lock.json`, 라이선스는 각 스킬 폴더의 `LICENSE`에 있습니다.
 
-Grill-me를 켜면 **시작할 때만** 사용자에게 질문합니다. Committee 단독 실행에서는
-첫 판단 D1 전에, Orchestration 단독 실행에서는 작업 계획 전에 문답을 마칩니다.
-Loop를 **Start** 탭에서 시작할 때는 먼저 별도 Paseo Arbiter 에이전트가 열립니다.
-Committee 또는 Orchestration의 Grill-me 스위치가 켜져 있어도 Loop에서는 문답을
-이 첫 단계로 모읍니다.
+Grill-me는 **처음 Committee 판단을 맡은 Arbiter**만 실행합니다. Committee 단독 실행에서는
+첫 판단 D1 전에 문답을 마칩니다. Loop를 **Start** 탭에서 시작해 첫 단계가 Committee이고
+Committee나 Start의 Grill-me 스위치가 켜져 있다면 별도 Paseo Arbiter 에이전트가 열려
+그곳에서 시작 문답을 마칩니다. 계획(`--from-plan`)에서 시작해 처음에 Committee가 없는
+Loop는 문답을 건너뜁니다. Orchestrator는 Grill-me를 실행하지 않습니다.
 그 에이전트에서 질문에 답하고 합의가 끝났다고 확인하면 첫 Committee 판단을 마치고
 무인 Loop로 넘깁니다. 이후 Committee 재개나 Orchestration 단계는 더 이상 질문하지
 않고 필요한 가정을 기록하며 진행합니다. `i-have-adhd`는 사용자와 직접 대화하는
 Committee Arbiter와 Orchestration Orchestrator에게만 적용됩니다. `Ponytail`은
-Orchestration Implementer에게만 적용되며, Loop 안의 Implementer도 포함합니다.
+Orchestration Implementer의 코드 선택에만 적용되며, Loop 안의 Implementer도 포함합니다.
+대화 스타일에는 적용되지 않습니다.
 Committee C1/C2와 Orchestration Finder·Reviewer에게는 두 스킬을 전달하지 않습니다.
-Driver를 CLI에서 직접 시작할 때 Grill-me가 켜져 있다면 먼저 대화에서 문답을
+Driver를 CLI에서 Committee 판단으로 직접 시작할 때 Grill-me가 켜져 있다면 먼저 대화에서 문답을
 끝내고 `--preflight-complete`를 전달하세요. 문답이 끝나지 않은 무인 실행은
 `grill_me_preflight_required`로 거부됩니다.
 
 자동 설정을 건너뛰었거나 카드를 바꾸고 싶을 때만 다음 순서로 직접 설정하세요.
 
-1. `Provider`를 먼저 고릅니다. 다른 제공자로 바꾸면 모델·추론 단계·권한 모드도 그
-   제공자의 기본값으로 바뀝니다.
+1. `Provider`를 먼저 고릅니다. 다른 제공자로 바꾸면 모델·추론 단계는 그 제공자의
+   기본값으로, 권한 모드는 Codex `full-access` 또는 Claude `bypassPermissions`로 바뀝니다.
+   이미 저장된 카드의 권한 모드는 직접 바꾸기 전까지 유지됩니다.
 2. `Model`, `Reasoning`, `Permission mode`를 고릅니다. Codex 역할에는
    `full-access`, Claude 역할에는 `bypassPermissions`처럼 쓰기와 비대화형 실행이
    가능한 모드를 선택합니다. `Implementer`는 코드에 쓸 수 있어야 합니다.

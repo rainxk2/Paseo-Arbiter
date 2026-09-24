@@ -70,7 +70,14 @@ try {
   const apiModel = { id: "gpt-5.6-luna", label: "GPT-5.6-Luna", thinkingOptions: [{ id: "max", label: "Maximum" }] };
   const snapshot = { entries: [{
     provider: "codex", label: "Codex", status: "ready", models: [baseModel],
-    modes: [{ id: "full-access", label: "Full Access", isDefault: true }],
+    defaultModeId: "auto-review",
+    modes: [{ id: "auto-review", label: "Auto Review", isDefault: true }, { id: "full-access", label: "Full Access" }],
+  }, {
+    provider: "claude", label: "Claude", status: "ready", models: [baseModel],
+    modes: [{ id: "default", label: "Default", isDefault: true }, { id: "bypassPermissions", label: "Full Access" }],
+  }, {
+    provider: "copilot", label: "Copilot", status: "ready", models: [baseModel],
+    modes: [{ id: "standard", label: "Standard", isDefault: true }],
   }] };
   const catalog = await readProviderOptionsImpl({ providers: {
     waitForReady: async () => snapshot,
@@ -86,6 +93,21 @@ try {
   eq(api?.models[0]?.thinking[0]?.id, "max", "custom model keeps its reasoning choices");
   eq(catalog.providers.find((p) => p.id === "codex")?.models[0]?.id, "gpt-6-astra",
     "base provider keeps its separate catalog");
+  eq(catalog.providers.find((p) => p.id === "codex")?.defaultModeId, "full-access",
+    "Codex prefers offered Full Access over Paseo's auto-review default");
+  eq(api?.defaultModeId, "full-access", "custom Codex profile inherits Full Access selection");
+  eq(catalog.providers.find((p) => p.id === "claude")?.defaultModeId, "bypassPermissions",
+    "Claude prefers its noninteractive permission mode");
+  eq(catalog.providers.find((p) => p.id === "copilot")?.defaultModeId, "standard",
+    "other providers keep Paseo's offered default");
+  const explicitCustom = await readProviderOptionsImpl({ providers: {
+    waitForReady: async () => ({ entries: [...snapshot.entries, {
+      provider: "codex-sub", label: "codex-sub", status: "ready", models: [apiModel],
+      defaultModeId: "auto-review", modes: snapshot.entries[0].modes,
+    }] }),
+  } });
+  eq(explicitCustom.providers.find((p) => p.id === "codex-sub")?.defaultModeId, "full-access",
+    "custom Codex snapshot entry also prefers offered Full Access");
   const failedCatalog = await readProviderOptionsImpl({ providers: {
     waitForReady: async () => snapshot,
     listModels: async () => { throw new Error("profile catalog unavailable"); },
@@ -120,7 +142,7 @@ try {
   eq(readSettingsImpl().workflowSkills.committee.iHaveAdhd, false, "absent i-have-adhd preference defaults off");
   eq(writeWorkflowSkillsImpl({ workflow: "committee", grillMe: true, ponytail: true, iHaveAdhd: true }).ok, true,
     "Committee skill preferences save");
-  eq(writeWorkflowSkillsImpl({ workflow: "orchestration", grillMe: false, ponytail: true, iHaveAdhd: true }).ok, true,
+  eq(writeWorkflowSkillsImpl({ workflow: "orchestration", grillMe: true, ponytail: true, iHaveAdhd: true }).ok, true,
     "Orchestration skill preferences save independently");
   eq(writeWorkflowSkillsImpl({ workflow: "loop", grillMe: true, ponytail: true, iHaveAdhd: true }).ok, true,
     "Loop skill preferences save independently");
@@ -128,9 +150,20 @@ try {
   eq(skillDoc.arbiter.model, "opus", "skill preference save preserves the Arbiter model");
   eq(skillDoc.orchestrator.model, "luna", "skill preference save preserves the Orchestrator model");
   eq(skillDoc.workflowSkills.committee.ponytail, false, "Committee Ponytail is forced off on write");
+  eq(skillDoc.workflowSkills.orchestration.grillMe, false, "Orchestration Grill-me is forced off on write");
   eq(readSettingsImpl().workflowSkills.committee.iHaveAdhd, true, "saved Committee i-have-adhd reads back");
   eq(readSettingsImpl().workflowSkills.orchestration.iHaveAdhd, true, "saved Orchestration i-have-adhd reads back");
   eq(readSettingsImpl().workflowSkills.orchestration.ponytail, true, "saved Orchestration preference reads back");
+  skillDoc.workflowSkills.orchestration.grillMe = true;
+  writeJson("loop", skillDoc);
+  eq(readSettingsImpl().workflowSkills.orchestration.grillMe, false, "legacy Orchestration Grill-me is ignored on read");
+  skillDoc.workflowSkills.orchestration.grillMe = "true";
+  writeJson("loop", skillDoc);
+  eq(readSettingsImpl().workflowSkills.orchestration.grillMe, false, "malformed legacy Orchestration Grill-me remains off");
+  check(!String(readSettingsImpl().error).includes("workflowSkills.orchestration.grillMe"),
+    "malformed legacy Orchestration Grill-me does not add a settings error");
+  skillDoc.workflowSkills.orchestration.grillMe = false;
+  writeJson("loop", skillDoc);
   eq(readSettingsImpl().workflowSkills.loop.grillMe, true, "saved Loop preference reads back");
   eq(readSettingsImpl().workflowSkills.loop.iHaveAdhd, true, "saved Loop i-have-adhd reads back");
   eq(writeWorkflowSkillsImpl({ workflow: "loop", grillMe: "yes", ponytail: false, iHaveAdhd: false }).ok, false,
@@ -157,6 +190,8 @@ try {
   const malformed = readSettingsImpl();
   const c1 = malformed.slots.find((slot) => slot.key === "c1");
   const independent = malformed.slots.find((slot) => slot.key === "reviewer.independent");
+  eq(malformed.slots.find((slot) => slot.key === "c2")?.mode, "auto",
+    "provider picker default does not rewrite an existing saved mode");
   eq(c1?.fast, false, 'string "false" never reads as Fast on');
   eq(independent?.fast, false, "non-boolean independentFast reads as off");
   has(malformed.error, "seats.json", "non-boolean error names its file");
@@ -262,6 +297,11 @@ try {
 
   // The Start tab's Grill-me path creates one attended agent. It must not detach the loop driver
   // before the user answers and confirms the interview.
+  const preflightSkills = readJson("loop");
+  preflightSkills.workflowSkills.loop.grillMe = false;
+  preflightSkills.workflowSkills.committee.grillMe = true;
+  preflightSkills.workflowSkills.orchestration.grillMe = true; // legacy setting must not affect the decision
+  writeJson("loop", preflightSkills);
   const preflightCalls = [];
   const preflight = await startLoopImpl({
     problem: "A feature needs a decision before it can be implemented safely.",
@@ -292,6 +332,25 @@ try {
   has(failedPreflight.error, "host offline", "failed agent creation reports why");
   has(grillPreflightPrompt({ problemPath: "P", repo: "R", project: "X", maxJudgements: 1, iHaveAdhd: false }),
     "Do not use i-have-adhd", "disabled i-have-adhd does not reach the preflight Arbiter");
+  preflightSkills.workflowSkills.committee.grillMe = false;
+  preflightSkills.workflowSkills.loop.grillMe = true;
+  writeJson("loop", preflightSkills);
+  const loopPreflight = await startLoopImpl({
+    problem: "Loop Grill-me also belongs to the Arbiter.", repo: home, project: "LoopPreflight", maxJudgements: 2,
+  }, { agents: { create: async () => ({ id: "loop-preflight-agent" }) } }, path.join(home, "fake-loop-run.mjs"));
+  eq(loopPreflight.preflight, true, "Loop Grill-me alone starts an attended Arbiter preflight");
+
+  preflightSkills.workflowSkills.loop.grillMe = false;
+  writeJson("loop", preflightSkills);
+  const fakeRunner = path.join(home, "fake-loop-run.mjs");
+  writeFileSync(fakeRunner, "");
+  const orchestrationOnly = await startLoopImpl({
+    problem: "Legacy Orchestration Grill-me must not start an attended agent.",
+    repo: home, project: "OrchestrationOnly", maxJudgements: 2,
+  }, { agents: { create: async () => { preflightCalls.push("unexpected"); } } }, fakeRunner);
+  eq(orchestrationOnly.ok, true, "legacy Orchestration Grill-me permits a normal loop start");
+  eq(orchestrationOnly.preflight, false, "legacy Orchestration Grill-me never starts a preflight");
+  eq(preflightCalls.length, 1, "legacy Orchestration Grill-me never creates an attended agent");
 
   const calls = [];
   const fakePaseo = {

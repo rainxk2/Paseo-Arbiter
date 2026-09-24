@@ -1652,7 +1652,7 @@ section("loop — the CLI refuses conflicting and uncarriable plan arguments");
   const cli = (args) => {
     const res = spawnSync(process.execPath, [TEST_ROOTS.driver, ...args], {
       encoding: "utf8",
-      env: { ...process.env, COMMITTEE_HOME: home, COMMITTEE_DOCS: docs },
+      env: { ...process.env, COMMITTEE_HOME: home, COMMITTEE_DOCS: docs, COMMITTEE_SEATS: path.join(home, "seats.json") },
     });
     const json = /\{[\s\S]*\}\s*$/.exec(res.stdout || "");
     let parsed = null;
@@ -1690,6 +1690,35 @@ section("loop — the CLI refuses conflicting and uncarriable plan arguments");
   refusal(["--from-plan", path.join(home, "absent.md"), "--repo", repo], "plan_missing", "a missing plan is refused");
 
   check(!existsSync(docs), "no refused invocation reached the chain", docs);
+  writeFileSync(path.join(home, "loop.json"), JSON.stringify({
+    arbiter: { provider: "claude", model: "claude-opus-5", mode: "bypassPermissions" },
+    orchestrator: { provider: "claude", model: "claude-opus-5", mode: "bypassPermissions" },
+    workflowSkills: {
+      committee: { grillMe: true },
+      orchestration: { grillMe: true },
+      loop: { grillMe: true },
+    },
+  }));
+  writeFileSync(path.join(home, "seats.json"), JSON.stringify({ maxRounds: 11 }));
+  refusal(["--from-plan", plan, "--repo", repo], "seats_config_invalid",
+    "a plan start with Grill-me enabled passes the preflight gate and reaches deadline validation");
+  let stages = 0;
+  const previousHome = process.env.COMMITTEE_HOME;
+  const previousDocs = process.env.COMMITTEE_DOCS;
+  try {
+    process.env.COMMITTEE_HOME = home;
+    process.env.COMMITTEE_DOCS = docs;
+    const result = await DRIVER.runChain({ fromPlan: plan, repo, maxJudgements: 1, project: "FromPlanGrillTest" }, {
+      runStage: async () => { stages++; return { ok: false, reason: "test-stop" }; },
+    });
+    eq(stages, 1, "runChain skips Grill-me preflight for a plan and reaches the Orchestrator stub");
+    check(result.reason !== "grill_me_preflight_required", "runChain never requires an opening interview for a plan");
+  } finally {
+    if (previousHome === undefined) delete process.env.COMMITTEE_HOME;
+    else process.env.COMMITTEE_HOME = previousHome;
+    if (previousDocs === undefined) delete process.env.COMMITTEE_DOCS;
+    else process.env.COMMITTEE_DOCS = previousDocs;
+  }
   rmSync(home, { recursive: true, force: true });
 }
 
@@ -1868,14 +1897,22 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
   const stageSkills = new Function(`${lift(s, "stageSkills")}; return stageSkills;`)();
   const workflowSkillsError = new Function(`${lift(s, "workflowSkillsError")}; return workflowSkillsError;`)();
   const needsOpeningInterview = new Function(`${lift(s, "needsOpeningInterview")}; return needsOpeningInterview;`)();
-  check(needsOpeningInterview({ workflowSkills: { orchestration: { grillMe: true } } }),
-    "an Orchestration Grill-me switch moves the interview to the Loop opening");
+  check(!needsOpeningInterview({ workflowSkills: { orchestration: { grillMe: true } } }),
+    "legacy Orchestration Grill-me does not open an Arbiter interview");
+  check(needsOpeningInterview({ workflowSkills: { committee: { grillMe: true } } }),
+    "Committee Grill-me opens the first Arbiter interview");
+  check(needsOpeningInterview({ workflowSkills: { loop: { grillMe: true } } }),
+    "Loop Grill-me opens the first Arbiter interview");
+  check(!needsOpeningInterview({ workflowSkills: { committee: { grillMe: true }, loop: { grillMe: true } } }, true),
+    "a plan start has no opening Committee Arbiter to interview");
   check(!needsOpeningInterview({ workflowSkills: { loop: { grillMe: false } } }),
     "disabled Grill-me does not require an interview");
   check(workflowSkillsError({ workflowSkills: { committee: { iHaveAdhd: "yes" } } })?.reason === "loop_config_skills_invalid",
     "invalid ADHD preference is refused");
   check(workflowSkillsError({ workflowSkills: { committee: { ponytail: "old-value" } } }) === null,
     "legacy Committee Ponytail preference is ignored");
+  check(workflowSkillsError({ workflowSkills: { orchestration: { grillMe: "old-value" } } }) === null,
+    "legacy Orchestration Grill-me preference is ignored");
   const selectedSkills = stageSkills({ workflowSkills: {
     committee: { ponytail: true, grillMe: false },
     orchestration: { ponytail: false, grillMe: false },
@@ -1890,8 +1927,9 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
   check(arbiterSkillsPrompt.includes("Read and follow the installed i-have-adhd/SKILL.md"),
     "ADHD guidance reaches only the Arbiter prompt");
   const orchestrationSkills = stageSkills({ workflowSkills: {
-    orchestration: { ponytail: true, iHaveAdhd: true },
+    orchestration: { ponytail: true, iHaveAdhd: true, grillMe: true },
   } }, "orchestration");
+  check(!("grillMe" in orchestrationSkills), "Orchestration stage skills never include Grill-me");
   const orchestratorSkillsPrompt = orchestratorPrompt({
     dir: "D", runNo: 1, repo: "R", verdictFile: "V", optionalSkills: orchestrationSkills,
   });
@@ -3011,7 +3049,7 @@ section("loop — the judgement deadline scales with the round cap, and an expli
   // Where it lives: after the config gates, before detaching, and nowhere near runChain.
   const mainBody = lift(s, "main");
   check(
-    /if \(fastError\) fail\(fastError\.reason, fastError\.message\);\s*const skillsError = workflowSkillsError\(cfg\);\s*if \(skillsError\) fail\(skillsError\.reason, skillsError\.message\);\s*if \(needsOpeningInterview\(cfg\).*?const deadline = resolveJudgementTimeout\(o\);\s*if \(!deadline\.ok\) fail\(deadline\.reason, deadline\.message\);\s*o\.judgementTimeout = deadline\.timeout;\s*if \(o\.detach\) return relaunchDetached\(argv\);/s.test(mainBody),
+    /if \(fastError\) fail\(fastError\.reason, fastError\.message\);\s*const skillsError = workflowSkillsError\(cfg\);\s*if \(skillsError\) fail\(skillsError\.reason, skillsError\.message\);\s*if \(needsOpeningInterview\(cfg, o\.fromPlan !== undefined\).*?const deadline = resolveJudgementTimeout\(o\);\s*if \(!deadline\.ok\) fail\(deadline\.reason, deadline\.message\);\s*o\.judgementTimeout = deadline\.timeout;\s*if \(o\.detach\) return relaunchDetached\(argv\);/s.test(mainBody),
     "main resolves the deadline after the config gates and before detaching — validate first, detach second",
   );
   check(!lift(s, "runChain").includes("resolveJudgementTimeout"), "runChain never rescales: the reopen suite drives it with its own explicit deadline");

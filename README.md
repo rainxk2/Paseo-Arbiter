@@ -101,6 +101,8 @@ Check that `paseo plugin ls` reports `committee-plugin` as `running`.
 
 Open the Committee and Orchestration pages in Paseo and fill in the seat and role cards. Select
 each provider, model, reasoning level, and permission mode from the choices reported by Paseo.
+On a new provider selection, the permission mode defaults to Codex `full-access` or Claude
+`bypassPermissions` when offered; existing saved modes are kept until you change them.
 Set C1 and C2, Finder, Implementer, Reviewer, Cross-review, Arbiter, and Orchestrator before
 starting a full loop. The cards write local `~/.committee/seats.json`, `roles.json`, and `loop.json`.
 Without the plugin, create those files from the examples in
@@ -123,21 +125,23 @@ The shared transport library is installed with every module. Tests are copied in
 every installation. The plugin is optional and is installed separately so Paseo's plugin switch
 and trust decision stay with each user.
 
-Every module also installs `grill-me` and `grilling` from
-[Matt Pocock's skills](https://github.com/mattpocock/skills) and
-[`i-have-adhd`](https://github.com/ayghri/i-have-adhd). Orchestration additionally installs
+Committee installs `grill-me` and `grilling` from
+[Matt Pocock's skills](https://github.com/mattpocock/skills). Every module installs
+[`i-have-adhd`](https://github.com/ayghri/i-have-adhd); Orchestration installs
 [`ponytail`](https://github.com/DietrichGebert/ponytail) for Implementers. These are pinned in
-`skills-lock.json` with their MIT licenses. The Committee, Orchestration, and Start tabs have separate switches,
-off by default, saved locally in `~/.committee/loop.json`. Committee offers Grill-me and
-i-have-adhd; Orchestration and Start also offer Ponytail. Grill-me asks the user its questions
-only before work begins. When enabled for a loop started from the Start tab, it opens an attended
-Arbiter agent for the first Committee judgement; after the user confirms the interview, that agent
-continues the chain unattended. Later Committee and Orchestration stages do not ask questions.
-i-have-adhd changes only the user-facing Arbiter and Orchestrator responses. Ponytail applies only
-to Orchestration Implementers, including Implementers in an Arbiter Loop. Committee C1/C2,
-Orchestration Finder, and Reviewers receive neither skill.
-Direct CLI launches with Grill-me enabled must finish an attended interview first and pass
-`--preflight-complete`; otherwise the driver refuses to start.
+`skills-lock.json` with their MIT licenses. The Committee, Orchestration, and Start tabs have
+separate switches, off by default, saved locally in `~/.committee/loop.json`. Committee offers
+Grill-me and i-have-adhd; Orchestration offers Ponytail and i-have-adhd; Start offers all three.
+Grill-me runs only with a Committee Arbiter, before its first judgement. When enabled for a loop
+that begins with Committee, the Start tab opens an attended Arbiter agent for the interview; after
+the user confirms it, the chain continues unattended. A loop started from a plan skips the
+interview because it has no opening Committee judgement. Orchestrators and later Committee
+judgements never ask questions.
+i-have-adhd changes only the user-facing Arbiter and Orchestrator responses. Ponytail guides only
+Implementers' code decisions, including Implementers in an Arbiter Loop; it does not shape replies.
+Committee C1/C2, Orchestration Finder, and Reviewers receive neither skill. Direct CLI launches
+that begin with a Committee judgement and have Grill-me enabled must finish an attended interview
+first and pass `--preflight-complete`; otherwise the driver refuses to start.
 
 Paseo Remote Control belongs to each machine's own daemon. This repository does not contain
 pairing keys or connected-host settings, and its installer does not copy `~/.paseo` from another

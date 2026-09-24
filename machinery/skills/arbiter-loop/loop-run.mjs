@@ -197,10 +197,50 @@ function loopConfig() {
   if (!existsSync(p)) return fallback;
   try {
     const c = JSON.parse(readFileSync(p, "utf8"));
-    return { arbiter: { ...fallback.arbiter, ...(c.arbiter || {}) }, orchestrator: { ...fallback.orchestrator, ...(c.orchestrator || {}) } };
-  } catch {
-    return fallback;
+    if (!c || typeof c !== "object" || Array.isArray(c)) throw new Error("expected a JSON object");
+    return {
+      arbiter: { ...fallback.arbiter, ...(c.arbiter || {}) },
+      orchestrator: { ...fallback.orchestrator, ...(c.orchestrator || {}) },
+      workflowSkills: c.workflowSkills,
+    };
+  } catch (error) {
+    return { ...fallback, configError: `${p}: ${error.message}` };
   }
+}
+
+function workflowSkillsError(cfg) {
+  if (cfg.configError) return { reason: "loop_config_unreadable", message: cfg.configError };
+  const skills = cfg.workflowSkills;
+  if (skills === undefined) return null;
+  if (!skills || typeof skills !== "object" || Array.isArray(skills)) {
+    return { reason: "loop_config_skills_invalid", message: "loop.json workflowSkills must be an object" };
+  }
+  for (const workflow of ["committee", "orchestration", "loop"]) {
+    const item = skills[workflow];
+    if (item === undefined) continue;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { reason: "loop_config_skills_invalid", message: `loop.json workflowSkills.${workflow} must be an object` };
+    }
+    for (const key of ["grillMe", "ponytail"]) {
+      if (item[key] !== undefined && typeof item[key] !== "boolean") {
+        return { reason: "loop_config_skills_invalid", message: `loop.json workflowSkills.${workflow}.${key} must be a boolean` };
+      }
+    }
+  }
+  return null;
+}
+
+function stageSkills(cfg, workflow) {
+  const prefs = cfg.workflowSkills || {};
+  return {
+    grillMe: prefs.loop?.grillMe === true || prefs[workflow]?.grillMe === true,
+    ponytail: prefs.loop?.ponytail === true || prefs[workflow]?.ponytail === true,
+  };
+}
+
+function needsOpeningInterview(cfg) {
+  return ["committee", "orchestration", "loop"].some((workflow) =>
+    cfg.workflowSkills?.[workflow]?.grillMe === true);
 }
 
 // The round cap the seat runner will enforce for this chain's judgements, read from the same file
@@ -999,7 +1039,7 @@ function adoptionRunRoot(adoption) {
   return path.join(docsRoot, "Orchestration", adoption.project);
 }
 
-function arbiterPrompt({ dir, n, problemFile, repo, seed, planCopy = null, priorJudgements = [] }) {
+function arbiterPrompt({ dir, n, problemFile, repo, seed, planCopy = null, priorJudgements = [], optionalSkills = {} }) {
   const marker = readyMarkerPath(dir, n);
   const parts = [
     "Use the committee skill and follow it exactly. You are the Arbiter.",
@@ -1009,6 +1049,9 @@ function arbiterPrompt({ dir, n, problemFile, repo, seed, planCopy = null, prior
     "Write D1 yourself, run the rounds with the spawn script, and finish with exactly one terminal file.",
     `Only after the terminal file and its seat disclosure are finalized, write ${marker} atomically by writing a temporary file in ${dir} and renaming it. Its JSON fields must be exactly judgementNumber (number ${n}), terminalFilename (the exact terminal filename), terminalSha256 (the SHA-256 of the finalized terminal bytes), and intentNonce (the nonce from adoption-intent.md when present, otherwise a fresh non-empty nonce). Do not write the ready marker before disclosure succeeds.`,
   ];
+  parts.push(optionalSkills.ponytail
+    ? "Use the installed ponytail skill for this judgement."
+    : "Do not use the ponytail skill for this judgement.");
   if (planCopy) {
     // A plan chain hands the committee the escalation, not the plan, and the plan is named only as
     // standing context. The plan is a document written for an implementer — "here is what to
@@ -1046,7 +1089,7 @@ function arbiterPrompt({ dir, n, problemFile, repo, seed, planCopy = null, prior
       "evidence of what was tried and what stopped it. Write your own D1 from it — do not copy it.",
     );
   }
-  parts.push("Do not ask the user anything: nobody is watching. Where the committee guide allows a question, write the assumption instead.");
+  parts.push("Do not rerun grill-me or ask the user anything: nobody is watching. Where the committee guide allows a question, write the assumption instead.");
   return parts.join(" ");
 }
 
@@ -1099,7 +1142,7 @@ function parseLeftovers(outcome) {
 // rather than the list itself, so there is no parameter here that can carry agent-authored text onto
 // a command line by accident. `planCopy` follows the same discipline: it names the driver's own copy
 // in the run directory, so there is no parameter that is truthy but never reaches the text.
-function orchestratorPrompt({ dir, runNo, repo, verdictFile, planCopy = null, askedFile = null, askedCount = 0 }) {
+function orchestratorPrompt({ dir, runNo, repo, verdictFile, planCopy = null, askedFile = null, askedCount = 0, optionalSkills = {} }) {
   const parts = [
     "Use the orchestration skill and follow it exactly. You are the Orchestrator.",
     `Run directory: ${dir}. Run number: ${runNo}. Repository: ${repo}.`,
@@ -1130,6 +1173,9 @@ function orchestratorPrompt({ dir, runNo, repo, verdictFile, planCopy = null, as
     "a bare lowercase line, no heading, no bold, no backticks — where <value> is one of shipped,",
     "escalated, failed-procedural, stopped. Write any prettier restatement below it, not instead of it.",
   ];
+  parts.push(optionalSkills.ponytail
+    ? "Use the installed ponytail skill for this run. Pass --ponytail to every Implementer run-role call."
+    : "Do not use the ponytail skill for this run.");
   if (askedFile && askedCount > 0) {
     // The chain brake, delivered as a path rather than as text — the same shape rolePrompt already
     // uses for a brief, and for the same reason.
@@ -1160,7 +1206,7 @@ function orchestratorPrompt({ dir, runNo, repo, verdictFile, planCopy = null, as
       "That is enforced from the escalation file you write, not from this sentence — a repeat stops the chain.",
     );
   }
-  parts.push("Do not ask the user anything: nobody is watching. Decide, record the decision, and continue.");
+  parts.push("Do not rerun grill-me or ask the user anything: nobody is watching. Decide, record the decision, and continue.");
   return parts.join(" ");
 }
 
@@ -1282,6 +1328,7 @@ function parseArgs(argv) {
     }
     else if (a === "--run-timeout") o.runTimeout = take();
     else if (a === "--detach") o.detach = true;
+    else if (a === "--preflight-complete") o.preflightComplete = true;
     else if (a === "--from-judgement") {
       o.fromJudgement = take();
       if (!o.fromJudgement) fail("bad_argument", "--from-judgement <absolute-dir> is required.");
@@ -1408,6 +1455,11 @@ async function main() {
   if (modeError) fail(modeError.reason, modeError.message);
   const fastError = loopConfigFastError(cfg);
   if (fastError) fail(fastError.reason, fastError.message);
+  const skillsError = workflowSkillsError(cfg);
+  if (skillsError) fail(skillsError.reason, skillsError.message);
+  if (needsOpeningInterview(cfg) && !o.fromJudgement && !o.preflightComplete) {
+    fail("grill_me_preflight_required", "Grill-me is enabled. Complete its questions in an attended conversation before starting the unattended driver; then pass --preflight-complete, or continue a completed Route A judgement with --from-judgement.");
+  }
   const deadline = resolveJudgementTimeout(o);
   if (!deadline.ok) fail(deadline.reason, deadline.message);
   o.judgementTimeout = deadline.timeout;
@@ -1486,6 +1538,11 @@ export async function runChain(
     };
   }
   const cfg = loopConfig();
+  const skillsError = workflowSkillsError(cfg);
+  if (skillsError) return { result: "failure", status: "failed", reason: skillsError.reason, message: skillsError.message };
+  if (needsOpeningInterview(cfg) && !o.fromJudgement && !o.preflightComplete) {
+    return { result: "failure", status: "failed", reason: "grill_me_preflight_required", message: "Complete Grill-me in an attended conversation before running this chain." };
+  }
   const judgeRoot = adoption ? adoption.judgeRoot : path.join(documentsRoot(), "Committee", project);
   const runRoot = adoption ? adoptionRunRoot(adoption) : path.join(documentsRoot(), "Orchestration", project);
   mkdirSync(judgeRoot, { recursive: true });
@@ -1616,6 +1673,7 @@ export async function runChain(
           // driver's own record, so this counts a needs-evidence handoff exactly as it counts a
           // verdict: both are judgements this arbiter's committee is not the first to make.
           priorJudgements: links.filter((l) => l.kind === "judgement").map((l) => path.basename(l.dir)),
+          optionalSkills: stageSkills(cfg, "committee"),
         });
         const jplace = await stagePlacement(`Committee - ${String(jn).padStart(3, "0")}`, jdir);
         jres = await runStage({
@@ -1719,6 +1777,7 @@ export async function runChain(
       planCopy,
       askedFile,
       askedCount: asked.length,
+      optionalSkills: stageSkills(cfg, "orchestration"),
     });
     const rplace = await stagePlacement(`Orchestration - ${String(rn).padStart(3, "0")}`, rdir);
     const rres = await runStage({

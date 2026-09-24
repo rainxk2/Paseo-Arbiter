@@ -9,9 +9,14 @@
 
 ## 1. 처음 실행 전 사람이 할 일
 
-1. [Paseo Desktop](https://paseo.sh/download)을 설치하고 한 번 열어 두세요. Desktop은
+1. [검증된 Paseo Desktop 0.6.1 릴리스](https://github.com/getpaseo/paseo/releases/tag/v0.6.1)를
+   설치하고 한 번 열어 두세요. Desktop은
    자체 데몬을 실행합니다. 이 설치기는 이미 실행 중인 Paseo에 플러그인을 넣으므로
    Paseo 앱 자체의 다운로드·운영체제 설치 화면은 대신 처리하지 않습니다.
+   현재 이 저장소의 설정 UI는 **Paseo 0.6.1에서 검증**됐습니다. Paseo 0.8부터
+   [플러그인 구조가 바뀌어](https://paseo.sh/docs/plugins/migration) 이 버전의 UI는
+   호환되지 않습니다. 최신 Paseo에서 Runner만 쓰려면 `node machinery/setup.mjs
+   --skip-plugin`을 사용하세요. 스크립트도 호환되지 않는 UI 설치를 거부합니다.
 2. 사용할 제공자 계정에 로그인하세요. 두 Codex 계정을 쓸 경우 스크립트가 Codex CLI가
    없으면 npm으로 설치하고, 기본 ChatGPT 브라우저 로그인과 별도 API 키 로그인을
    안내합니다. **API 키 생성·입력은 본인이 해야 합니다.** Claude 등 다른 제공자는
@@ -189,6 +194,25 @@ paseo provider models codex-api --thinking
 확인합니다. `Codex (API)` 카드의 모델 선택지에는 설치할 때 지정한 허용 모델만
 보여야 합니다.
 
+각 탭의 **Optional skills**에서 `Grill-me`, `Ponytail`을 각각 켜고 `Save`할 수
+있습니다. **Start** 탭에는 Arbiter Loop용 스위치가 따로 있습니다. 기본값은 모두
+꺼짐이고, 설정은 이 컴퓨터의 `~/.committee/loop.json`에 저장됩니다. 설치 스크립트는
+두 스킬과 Grill-me가 의존하는 `grilling`도 함께 설치합니다. 출처와 고정된 버전은
+`skills-lock.json`, 라이선스는 각 스킬 폴더의 `LICENSE`에 있습니다.
+
+Grill-me를 켜면 **시작할 때만** 사용자에게 질문합니다. Committee 단독 실행에서는
+첫 판단 D1 전에, Orchestration 단독 실행에서는 작업 계획 전에 문답을 마칩니다.
+Loop를 **Start** 탭에서 시작할 때는 먼저 별도 Paseo Arbiter 에이전트가 열립니다.
+Committee 또는 Orchestration의 Grill-me 스위치가 켜져 있어도 Loop에서는 문답을
+이 첫 단계로 모읍니다.
+그 에이전트에서 질문에 답하고 합의가 끝났다고 확인하면 첫 Committee 판단을 마치고
+무인 Loop로 넘깁니다. 이후 Committee 재개나 Orchestration 단계는 더 이상 질문하지
+않고 필요한 가정을 기록하며 진행합니다. Ponytail은 선택한 Arbiter·Orchestrator와
+Implementer에 적용되고, Committee의 C1/C2에는 동일 입력을 유지합니다.
+Driver를 CLI에서 직접 시작할 때 Grill-me가 켜져 있다면 먼저 대화에서 문답을
+끝내고 `--preflight-complete`를 전달하세요. 문답이 끝나지 않은 무인 실행은
+`grill_me_preflight_required`로 거부됩니다.
+
 자동 설정을 건너뛰었거나 카드를 바꾸고 싶을 때만 다음 순서로 직접 설정하세요.
 
 1. `Provider`를 먼저 고릅니다. 다른 제공자로 바꾸면 모델·추론 단계·권한 모드도 그
@@ -221,8 +245,21 @@ paseo run --provider codex-api/gpt-5.6-luna --thinking high --mode full-access -
 아카이브하세요. 스크립트가 기존 API 프로필을 재사용했다면 예시의 `codex-api` 대신 화면에
 표시된 제공자 ID를 쓰세요. 전체 흐름을 시작할 때는 플러그인의 **Start** 탭에서 문제 설명(20자 이상),
 Git 저장소 경로, 프로젝트 이름, `Judgement cap`을 입력하고 `Start chain`을 누릅니다.
+Grill-me가 켜져 있으면 버튼이 `Start with Grill-me`로 바뀌며, 새로 생긴 Paseo
+에이전트를 열어 시작 질문에 답해야 합니다.
 `Judgement cap`은 판단을 새로 여는 횟수로, 위의 `Round cap`과 다릅니다. 진행 상황은
 **Chains** 탭에서 봅니다. 전체 흐름은 수십 분 걸릴 수 있으니 첫 확인에 쓰지는 마세요.
+
+## 다른 컴퓨터의 Remote Control
+
+이 저장소에는 Paseo 페어링 키나 연결된 호스트 목록이 포함되지 않습니다. 설치 스크립트도
+다른 컴퓨터의 `~/.paseo`를 복사하지 않습니다. 따라서 새 컴퓨터에 저장소만 받아 설치하면
+그 컴퓨터의 Paseo 데몬을 사용합니다. Remote Control에서 휴대폰 등을 연결하려면 **그
+컴퓨터**의 Paseo에서 직접 페어링해야 합니다. 다른 사람에게 내 페어링 링크를 보내거나
+`~/.paseo` 디렉터리를 복사하지 마세요. 어느 호스트를 보고 있는지 확신이 없으면
+Paseo **Settings → 해당 호스트 → Overview → Full status**에서 호스트 이름과 서버 ID를
+확인하세요. `PASEO_HOST`를 다른 컴퓨터 주소로 직접 설정한 경우에는 그 설정도
+제거해야 로컬 호스트를 대상으로 합니다. [Paseo 연결 안내](https://paseo.sh/docs/connectivity)
 
 ## 업데이트할 때
 

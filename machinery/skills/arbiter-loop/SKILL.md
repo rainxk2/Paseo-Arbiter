@@ -16,6 +16,19 @@ orchestration makes it real; an escalation sends a question that turned out to b
 to the committee. It runs to completion with **nobody in the middle** -- no approval gate on a
 merge, an escalation, or a decision.
 
+For Route A's first judgement, read only the `workflowSkills.loop` and
+`workflowSkills.committee` and `workflowSkills.orchestration` preferences from
+`~/.committee/loop.json` (or `COMMITTEE_HOME/loop.json`). If `grillMe` is true in any of
+them, use the installed `grill-me` and `grilling` skills **before** D1, finish every
+question round, and wait for the user's confirmation. If this conversation already completed
+that interview, do not repeat it. Put the agreed decisions in the problem file. After that,
+ask no further user questions in this or any later Committee or Orchestration stage; record
+assumptions instead. A true `ponytail` in the Loop or Committee preference enables the
+installed ponytail skill for this first Arbiter judgement; false or absent in both means do
+not use it.
+Never read `seats.json` or pins to discover preferences. After adoption, the driver passes
+the effective skill settings to the next Arbiter and Orchestrator stages.
+
 ## Three entry routes
 
 A chain has three supported starting routes. They meet at the same driver after iteration 1.
@@ -108,6 +121,11 @@ surface. A test pins the plugin start vector to carry no `--from-plan`.
 ```text
 node LOOP --detach --from-plan <absolute file> --repo <repo path> [--project <project>]
 ```
+
+If any workflow's `grillMe` switch is on, run and finish the attended Grill-me interview before
+this command, incorporate the agreed decisions into the plan, and add `--preflight-complete`.
+The driver refuses to start with Grill-me enabled and no completed preflight. Once detached,
+neither Orchestration nor a later Committee asks the user anything.
 
 Some work has nothing to decide. A plan already worked out, a decision already taken elsewhere,
 mechanical work with no fork in it -- there is no question for a committee, and running one anyway

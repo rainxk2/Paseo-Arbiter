@@ -21,6 +21,7 @@ import {
   writeConfigImpl,
   writeMaxRoundsImpl,
   writeSettingsImpl,
+  writeWorkflowSkillsImpl,
 } from "./committee.server";
 import { MainSurface } from "./main.client";
 import {
@@ -37,6 +38,7 @@ import {
   writeConfig,
   writeMaxRounds,
   writeSettings,
+  writeWorkflowSkills,
 } from "./rpc";
 
 export default function contribute(plugin: PluginContext) {
@@ -45,6 +47,7 @@ export default function contribute(plugin: PluginContext) {
   plugin.handle(readSettings, () => readSettingsImpl());
   plugin.handle(writeSettings, (input) => writeSettingsImpl(input));
   plugin.handle(writeMaxRounds, (input) => writeMaxRoundsImpl(input));
+  plugin.handle(writeWorkflowSkills, (input) => writeWorkflowSkillsImpl(input));
   // The provider catalogue comes from the daemon this plugin is installed on, so the handler needs
   // its `paseo` handle rather than a list compiled here.
   plugin.handle(readProviderOptions, (_input, { paseo }) => readProviderOptionsImpl(paseo));
@@ -54,7 +57,7 @@ export default function contribute(plugin: PluginContext) {
   plugin.handle(readArtifact, ({ path }) => readArtifactImpl(path));
   plugin.handle(listArtifacts, ({ dir }) => listArtifactsImpl(dir));
   plugin.handle(listDirectories, ({ path }) => listDirectoriesImpl(path));
-  plugin.handle(startLoop, (input) => startLoopImpl(input));
+  plugin.handle(startLoop, (input, { paseo }) => startLoopImpl(input, paseo));
 
   plugin.addSurface("main", MainSurface);
   plugin.addSidebarItem({

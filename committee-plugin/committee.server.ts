@@ -210,6 +210,38 @@ const field = (prefix: string, name: string) =>
 const MIN_ROUNDS = 3;
 const MAX_ROUNDS = 10;
 const DEFAULT_MAX_ROUNDS = 3;
+const WORKFLOWS = ["committee", "orchestration", "loop"] as const;
+type Workflow = (typeof WORKFLOWS)[number];
+type WorkflowSkills = { grillMe: boolean; ponytail: boolean };
+const DEFAULT_WORKFLOW_SKILLS = (): Record<Workflow, WorkflowSkills> => ({
+  committee: { grillMe: false, ponytail: false },
+  orchestration: { grillMe: false, ponytail: false },
+  loop: { grillMe: false, ponytail: false },
+});
+
+function workflowSkillsFrom(doc: Record<string, any>, errors: string[]) {
+  const skills = DEFAULT_WORKFLOW_SKILLS();
+  const raw = doc.workflowSkills;
+  if (raw === undefined) return skills;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    errors.push("loop.json key workflowSkills must be an object");
+    return skills;
+  }
+  for (const workflow of WORKFLOWS) {
+    const item = raw[workflow];
+    if (item === undefined) continue;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      errors.push(`loop.json workflowSkills.${workflow} must be an object`);
+      continue;
+    }
+    for (const key of ["grillMe", "ponytail"] as const) {
+      if (item[key] === undefined) continue;
+      if (typeof item[key] !== "boolean") errors.push(`loop.json workflowSkills.${workflow}.${key} must be a boolean`);
+      else skills[workflow][key] = item[key];
+    }
+  }
+  return skills;
+}
 
 function maxRoundsError(value: unknown): string | null {
   if (value === undefined) return null;
@@ -223,7 +255,8 @@ function readJson(name: ConfigName): Record<string, any> {
   const p = configPath(name);
   if (!existsSync(p)) return {};
   try {
-    return JSON.parse(readFileSync(p, "utf8"));
+    const doc = JSON.parse(readFileSync(p, "utf8"));
+    return doc && typeof doc === "object" && !Array.isArray(doc) ? doc : {};
   } catch {
     return {};
   }
@@ -237,7 +270,10 @@ export function readSettingsImpl() {
     const p = configPath(n);
     if (!existsSync(p)) continue;
     try {
-      JSON.parse(readFileSync(p, "utf8"));
+      const doc = JSON.parse(readFileSync(p, "utf8"));
+      if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+        errors.push(`${n}.json must contain a JSON object`);
+      }
     } catch (e: any) {
       // Named rather than swallowed: a file that will not parse makes every slot read as empty,
       // which looks like "nothing is configured" instead of "this file is broken".
@@ -274,7 +310,35 @@ export function readSettingsImpl() {
   const capError = maxRoundsError(seatsDoc.maxRounds);
   if (capError) errors.push(capError);
   const maxRounds = capError || seatsDoc.maxRounds === undefined ? DEFAULT_MAX_ROUNDS : (seatsDoc.maxRounds as number);
-  return { home: committeeHome(), slots, maxRounds, error: errors.length ? errors.join(" | ") : null };
+  const workflowSkills = workflowSkillsFrom(load("loop"), errors);
+  return { home: committeeHome(), slots, maxRounds, workflowSkills, error: errors.length ? errors.join(" | ") : null };
+}
+
+/** Workflow-wide preferences live beside the lead roles, never beside the blinded seats. */
+export function writeWorkflowSkillsImpl(input: { workflow: Workflow; grillMe: boolean; ponytail: boolean }) {
+  if (!WORKFLOWS.includes(input.workflow) || typeof input.grillMe !== "boolean" || typeof input.ponytail !== "boolean") {
+    return { ok: false, error: "invalid workflow skill preference" };
+  }
+  const p = configPath("loop");
+  let doc: Record<string, any> = {};
+  if (existsSync(p)) {
+    try {
+      doc = JSON.parse(readFileSync(p, "utf8"));
+    } catch (e: any) {
+      return { ok: false, error: `refusing to overwrite loop.json, which is not valid JSON: ${e.message}` };
+    }
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    return { ok: false, error: "refusing to overwrite loop.json, which must contain an object" };
+  }
+  if (doc.workflowSkills !== undefined && (!doc.workflowSkills || typeof doc.workflowSkills !== "object" || Array.isArray(doc.workflowSkills))) {
+    return { ok: false, error: "loop.json key workflowSkills must be an object" };
+  }
+  doc.workflowSkills ||= {};
+  doc.workflowSkills[input.workflow] = { grillMe: input.grillMe, ponytail: input.ponytail };
+  mkdirSync(path.dirname(p), { recursive: true });
+  writeFileSync(p, JSON.stringify(doc, null, 2) + "\n");
+  return { ok: true, error: null };
 }
 
 /**
@@ -782,25 +846,53 @@ function resolveLoopRunner(): string | null {
  * plugin subprocess. Progress is read back from the filesystem by `listChainsImpl`, which is the
  * same way every other part of this system learns what happened.
  */
-export function startLoopImpl(input: {
+export function grillPreflightPrompt(input: {
+  problemPath: string;
+  repo: string;
+  project: string;
+  maxJudgements: number;
+  ponytail: boolean;
+}) {
+  return [
+    "Use the installed grill-me skill and its grilling dependency now; if the grill-me alias is not callable, read and follow the installed grilling SKILL.md directly. Interview the user about the problem file named below, including decisions the later implementation would need. Ask questions only during this opening interview and wait for the user to confirm shared understanding.",
+    `Problem file: ${input.problemPath}. Repository: ${input.repo}. Project: ${input.project}. Judgement cap: ${input.maxJudgements}.`,
+    "Do not begin a judgement or start the loop until the user confirms the interview is complete. Then update the problem file with the agreed requirements and decisions, and follow the installed arbiter-loop skill's Route A as this conversation's first Arbiter. Use the problem file, repository, project, and cap above. Its adoption handoff starts the unattended driver after the first Committee verdict.",
+    "After the opening interview, do not ask the user any further question in Committee, Orchestration, or a reopened judgement. Make and record an explicit assumption when needed.",
+    input.ponytail ? "Use the installed ponytail skill for the subsequent judgement and implementation stages." :
+      "Do not use the ponytail skill for this chain unless a later workflow-specific setting enables it.",
+  ].join(" ");
+}
+
+export async function startLoopImpl(input: {
   problem: string;
   repo: string;
   project: string;
   maxJudgements: number;
-}) {
-  const runner = resolveLoopRunner();
+}, paseo: any, runnerOverride?: string) {
+  const runner = runnerOverride ?? resolveLoopRunner();
   if (!runner) {
-    return { ok: false, error: "loop-run.mjs not found in any provider skill home", project: input.project, problemPath: "", logPath: "", pid: null };
+    return { ok: false, error: "loop-run.mjs not found in any provider skill home", project: input.project, problemPath: "", logPath: "", pid: null, preflight: false, agentId: null };
   }
   const repo = path.resolve(input.repo);
   if (!existsSync(repo)) {
-    return { ok: false, error: `repository not found: ${repo}`, project: input.project, problemPath: "", logPath: "", pid: null };
+    return { ok: false, error: `repository not found: ${repo}`, project: input.project, problemPath: "", logPath: "", pid: null, preflight: false, agentId: null };
   }
   // The same guard the runners apply: a path carrying a newline or a cmd.exe percent pair cannot
   // cross the command line safely, and failing here names the reason.
   const unsafe = (p: string) => /[\r\n]/.test(p) || (process.platform === "win32" && p.includes("%"));
   if (unsafe(repo)) {
-    return { ok: false, error: `repository path contains a character the command line cannot carry: ${repo}`, project: input.project, problemPath: "", logPath: "", pid: null };
+    return { ok: false, error: `repository path contains a character the command line cannot carry: ${repo}`, project: input.project, problemPath: "", logPath: "", pid: null, preflight: false, agentId: null };
+  }
+
+  const settings = readSettingsImpl();
+  if (settings.error) {
+    return { ok: false, error: settings.error, project: input.project, problemPath: "", logPath: "", pid: null, preflight: false, agentId: null };
+  }
+  const opening = settings.workflowSkills.loop.grillMe || settings.workflowSkills.committee.grillMe ||
+    settings.workflowSkills.orchestration.grillMe;
+  const arbiter = opening ? settings.slots.find((slot) => slot.key === "arbiter") : null;
+  if (opening && (!arbiter?.provider || !arbiter.model)) {
+    return { ok: false, error: "Configure the Arbiter provider and model before starting Grill-me.", project: input.project, problemPath: "", logPath: "", pid: null, preflight: false, agentId: null };
   }
 
   const dir = path.join(committeeHome(), "problems");
@@ -808,6 +900,26 @@ export function startLoopImpl(input: {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const problemPath = path.join(dir, `${input.project}-${stamp}.md`);
   writeFileSync(problemPath, input.problem.endsWith("\n") ? input.problem : `${input.problem}\n`);
+
+  if (opening) {
+    const ponytail = settings.workflowSkills.loop.ponytail || settings.workflowSkills.committee.ponytail;
+    try {
+      const agent = await paseo.agents.create({
+        config: {
+          provider: `${arbiter!.provider}/${arbiter!.model}`,
+          ...(arbiter!.mode ? { modeId: arbiter!.mode } : {}),
+          ...(arbiter!.thinking ? { thinkingOptionId: arbiter!.thinking } : {}),
+        },
+        cwd: repo,
+        title: `Grill-me → Arbiter Loop: ${input.project}`,
+        prompt: grillPreflightPrompt({ problemPath, repo, project: input.project, maxJudgements: input.maxJudgements, ponytail }),
+        labels: { project: input.project, stage: "grill-preflight" },
+      });
+      return { ok: true, error: null, project: input.project, problemPath, logPath: "", pid: null, preflight: true, agentId: agent.id };
+    } catch (error: any) {
+      return { ok: false, error: `Grill-me agent could not start: ${error.message || error}`, project: input.project, problemPath, logPath: "", pid: null, preflight: false, agentId: null };
+    }
+  }
 
   // Not `stdio: "ignore"`. The runner exits non-zero on a bad argument or an unreachable paseo
   // binary, and a detached child that dies silently would leave the surface reporting "started"
@@ -828,5 +940,5 @@ export function startLoopImpl(input: {
   );
   child.unref();
 
-  return { ok: true, error: null, project: input.project, problemPath, logPath, pid: child.pid ?? null };
+  return { ok: true, error: null, project: input.project, problemPath, logPath, pid: child.pid ?? null, preflight: false, agentId: null };
 }

@@ -771,6 +771,11 @@ section("orchestration — each role is told where its work is");
     });
     check(p.length <= PROMPT_BUDGET, `${role}: prompt fits its command-line budget (${p.length}/${PROMPT_BUDGET})`);
   }
+  const ponytailPrompt = rolePrompt({ ...longBase, role: "implementer", ponytail: true });
+  check(ponytailPrompt.includes("Use ponytail while implementing"), "Ponytail reaches the Implementer when enabled");
+  check(ponytailPrompt.includes("Ask no user questions"), "Ponytail never opens a late interview");
+  check(ponytailPrompt.length <= PROMPT_BUDGET + 40,
+    `opt-in Ponytail prompt stays bounded (${ponytailPrompt.length}/${PROMPT_BUDGET + 40})`);
 
   check(!/commit your change/i.test(rolePrompt({ ...base, role: "reviewer" })), "read-only roles are not");
 }
@@ -1590,7 +1595,7 @@ section("loop ??detached environment, inherited transport environment, and entry
   } else {
     const pluginPath = path.join(path.dirname(REPO_MARKER), "committee-plugin", "committee.server.ts");
     const pluginSource = readFileSync(pluginPath, "utf8");
-    const start = pluginSource.indexOf("export function startLoopImpl");
+    const start = pluginSource.indexOf("export async function startLoopImpl");
     const end = pluginSource.indexOf("\n  child.unref()", start);
     const startVector = pluginSource.slice(start, end);
     const flags = [...startVector.matchAll(/"(--[a-z-]+)"/g)].map((match) => match[1]);
@@ -1860,6 +1865,24 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
     "readyMarkerPath",
     `${lift(s, "arbiterPrompt")}; return arbiterPrompt;`,
   )(path, readyMarkerPath);
+  const stageSkills = new Function(`${lift(s, "stageSkills")}; return stageSkills;`)();
+  const needsOpeningInterview = new Function(`${lift(s, "needsOpeningInterview")}; return needsOpeningInterview;`)();
+  check(needsOpeningInterview({ workflowSkills: { orchestration: { grillMe: true } } }),
+    "an Orchestration Grill-me switch moves the interview to the Loop opening");
+  check(!needsOpeningInterview({ workflowSkills: { loop: { grillMe: false } } }),
+    "disabled Grill-me does not require an interview");
+  const selectedSkills = stageSkills({ workflowSkills: {
+    committee: { ponytail: false, grillMe: false },
+    orchestration: { ponytail: false, grillMe: false },
+    loop: { ponytail: true, grillMe: false },
+  } }, "committee");
+  check(selectedSkills.ponytail === true, "Loop Ponytail switch reaches the Committee stage");
+  check(stageSkills({ workflowSkills: { committee: { ponytail: true } } }, "orchestration").ponytail === false,
+    "Committee skill switch does not leak into Orchestration");
+  check(arbiterPrompt({ dir: "D", n: 1, problemFile: "P", repo: "R", optionalSkills: selectedSkills })
+    .includes("Use the installed ponytail skill"), "enabled Ponytail reaches the Arbiter prompt");
+  check(orchestratorPrompt({ dir: "D", runNo: 1, repo: "R", verdictFile: "V", optionalSkills: { ponytail: false } })
+    .includes("Do not use the ponytail skill"), "disabled Ponytail reaches the Orchestrator prompt");
 
   // Fixed, realistic, machine-independent paths in the layout the driver actually creates:
   // judgements under <Documents>\Committee\<project> and runs under <Documents>\Orchestration\<project>.
@@ -2905,6 +2928,8 @@ section("loop — the judgement deadline scales with the round cap, and an expli
   const explicit = parseArgs(["--problem", "p.md", "--repo", "r", "--judgement-timeout", "5m"]);
   eq(explicit.judgementTimeout, "5m", "the flag sets the deadline");
   eq(explicit.judgementTimeoutExplicit, true, "  and marks it explicit");
+  eq(parseArgs(["--problem", "p.md", "--repo", "r", "--preflight-complete"]).preflightComplete,
+    true, "an attended interview can explicitly hand off to the autonomous driver");
 
   const resolveSource = [
     "const JUDGEMENT_MINUTES_PER_ROUND = 20;",
@@ -2948,7 +2973,7 @@ section("loop — the judgement deadline scales with the round cap, and an expli
   // Where it lives: after the config gates, before detaching, and nowhere near runChain.
   const mainBody = lift(s, "main");
   check(
-    /if \(fastError\) fail\(fastError\.reason, fastError\.message\);\s*const deadline = resolveJudgementTimeout\(o\);\s*if \(!deadline\.ok\) fail\(deadline\.reason, deadline\.message\);\s*o\.judgementTimeout = deadline\.timeout;\s*if \(o\.detach\) return relaunchDetached\(argv\);/.test(mainBody),
+    /if \(fastError\) fail\(fastError\.reason, fastError\.message\);\s*const skillsError = workflowSkillsError\(cfg\);\s*if \(skillsError\) fail\(skillsError\.reason, skillsError\.message\);\s*if \(needsOpeningInterview\(cfg\).*?const deadline = resolveJudgementTimeout\(o\);\s*if \(!deadline\.ok\) fail\(deadline\.reason, deadline\.message\);\s*o\.judgementTimeout = deadline\.timeout;\s*if \(o\.detach\) return relaunchDetached\(argv\);/s.test(mainBody),
     "main resolves the deadline after the config gates and before detaching — validate first, detach second",
   );
   check(!lift(s, "runChain").includes("resolveJudgementTimeout"), "runChain never rescales: the reopen suite drives it with its own explicit deadline");

@@ -114,6 +114,10 @@ const SlotSchema = z.object({
   fast: z.boolean(),
 });
 
+export const WORKFLOW_KEYS = ["committee", "orchestration", "loop"] as const;
+export type WorkflowKey = (typeof WORKFLOW_KEYS)[number];
+const WorkflowSkillsSchema = z.object({ grillMe: z.boolean(), ponytail: z.boolean() });
+
 /**
  * The committee's round cap: a top-level `maxRounds` in seats.json beside the seats, an integer from
  * 3 to 10, absent meaning 3. The seat runner refuses a round above it by name and freezes it per
@@ -133,8 +137,23 @@ export const readSettings = defineRpc({
     home: z.string(),
     slots: z.array(SlotSchema),
     maxRounds: z.number().int(),
+    workflowSkills: z.object({
+      committee: WorkflowSkillsSchema,
+      orchestration: WorkflowSkillsSchema,
+      loop: WorkflowSkillsSchema,
+    }),
     error: z.string().nullable(),
   }),
+});
+
+export const writeWorkflowSkills = defineRpc({
+  name: "committee.settings.write-workflow-skills",
+  input: z.object({
+    workflow: z.enum(WORKFLOW_KEYS),
+    grillMe: z.boolean(),
+    ponytail: z.boolean(),
+  }),
+  output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
 });
 
 export const writeMaxRounds = defineRpc({
@@ -254,6 +273,8 @@ export const startLoop = defineRpc({
     // and nowhere else.
     logPath: z.string(),
     pid: z.number().nullable(),
+    preflight: z.boolean(),
+    agentId: z.string().nullable(),
   }),
 });
 

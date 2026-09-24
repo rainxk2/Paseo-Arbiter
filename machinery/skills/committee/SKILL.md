@@ -21,6 +21,21 @@ member from writing into the worktree; the repository cleanliness gate detects s
 afterwards. If a member nevertheless reaches `permission`, the runner gives it a short grace period
 and records `blocked_on_permission` rather than waiting for an approver.
 
+## Optional lead-agent skills
+
+For a direct `/committee` or `$committee` invocation, read only `workflowSkills.committee` in
+`~/.committee/loop.json` (or `COMMITTEE_HOME/loop.json`); absent switches mean off. When
+`grillMe` is true, use the installed `grill-me` skill and its `grilling` dependency before D1.
+Finish every question round and wait for the user's confirmation of shared understanding.
+Incorporate those answers into D1, then ask no more user questions for this judgement; record
+an explicit assumption if a later ambiguity appears. When `grillMe` is off, do not invoke it.
+When
+`ponytail` is true, use the installed ponytail skill before framing D1; otherwise do not use
+it for this judgement. This applies to the
+Arbiter, not C1 or C2: the two members must still receive byte-identical instructions. A
+loop-driver prompt names the effective skills for a driver-run judgement; follow that prompt
+instead of reading the config. Never open `seats.json` or any pin to learn a switch.
+
 ## Roles and lifetimes
 
 The Arbiter is the CLI session where you invoke `/committee` (or `$committee`); that session is the

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,7 +15,7 @@ if (!IS_REPOSITORY_LAYOUT) {
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const installer = path.join(repo, "machinery", "install.mjs");
-const { selectedModules, buildSettings, apiProfile, ensureApiHomeConfig, runCodex } = await import(pathToFileURL(path.join(repo, "machinery", "setup.mjs")).href);
+const { selectedModules, buildSettings, apiProfile, ensureApiHomeConfig, legacyPluginSupported, runCodex } = await import(pathToFileURL(path.join(repo, "machinery", "setup.mjs")).href);
 const home = mkdtempSync(path.join(tmpdir(), "arbiter-install-"));
 const skill = (name) => path.join(home, ".codex", "skills", name, "SKILL.md");
 const run = (...args) => spawnSync(process.execPath, [installer, "--home", home, ...args], {
@@ -24,10 +25,29 @@ const run = (...args) => spawnSync(process.execPath, [installer, "--home", home,
 });
 
 try {
+  const locked = JSON.parse(readFileSync(path.join(repo, "skills-lock.json"), "utf8")).skills;
+  for (const name of ["grill-me", "grilling", "ponytail"]) {
+    const file = path.join(repo, "machinery", "skills", name, "SKILL.md");
+    // Git may check out CRLF on Windows; the lock records the upstream LF content.
+    assert.equal(createHash("sha256").update(readFileSync(file, "utf8").replace(/\r\n/g, "\n")).digest("hex"),
+      locked[name].computedHash);
+    assert.ok(existsSync(path.join(repo, "machinery", "skills", name, "LICENSE")));
+  }
   const primary = { provider: "codex", model: "gpt-6-sol", thinking: "high", mode: "full-access" };
   const independent = { provider: "claude", model: "opus", thinking: "high", mode: "bypassPermissions" };
   const modules = selectedModules("loop");
   assert.deepEqual([...modules].sort(), ["committee", "loop", "orchestration"]);
+  assert.equal(legacyPluginSupported("0.6.1"), true);
+  assert.equal(legacyPluginSupported("0.7.9"), true);
+  assert.equal(legacyPluginSupported("0.8.0"), false);
+  assert.equal(legacyPluginSupported("bad-version"), false);
+  const remoteTarget = spawnSync(process.execPath, [path.join(repo, "machinery", "setup.mjs"), "--check", "--lang", "en"], {
+    cwd: repo,
+    encoding: "utf8",
+    env: { ...process.env, PASEO_HOST: "ssh://another-machine" },
+  });
+  assert.equal(remoteTarget.status, 1);
+  assert.match(remoteTarget.stderr, /Unset PASEO_HOST/);
   const docs = buildSettings(primary, independent, modules, {
     seats: { maxRounds: 5, c1: { fast: true } },
     roles: { reap: false, reviewer: { fast: true, independentFast: true } },
@@ -103,6 +123,9 @@ try {
   assert.equal(committee.status, 0, committee.stdout + committee.stderr);
   assert.ok(existsSync(skill("committee")));
   assert.ok(existsSync(skill("committee-member")));
+  assert.ok(existsSync(skill("grill-me")));
+  assert.ok(existsSync(skill("grilling")));
+  assert.ok(existsSync(skill("ponytail")));
   assert.equal(existsSync(skill("orchestration")), false);
   assert.equal(existsSync(path.join(home, ".committee", "seats.json")), false);
 
@@ -117,6 +140,9 @@ try {
   assert.ok(existsSync(skill("arbiter-loop")));
   assert.ok(existsSync(path.join(home, ".committee", "tests", "run-all.mjs")));
   assert.equal(existsSync(path.join(home, ".committee", "loop.json")), false);
+  // A fresh machine gets only local runner files. Pairing keys and remote-host state belong to
+  // Paseo's own home and must never appear as a side effect of this installer.
+  assert.equal(existsSync(path.join(home, ".paseo")), false);
 
   const check = run("--modules", "loop", "--no-configs", "--check");
   assert.equal(check.status, 0, check.stdout + check.stderr);

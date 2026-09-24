@@ -59,6 +59,7 @@ if (MODULES.has("loop")) {
   MODULES.add("orchestration");
 }
 const SKILLS = new Set([
+  "grill-me", "grilling", "ponytail",
   ...(MODULES.has("committee") ? ["committee", "committee-member"] : []),
   ...(MODULES.has("orchestration") ? ["orchestration", "orchestration-role"] : []),
   ...(MODULES.has("loop") ? ["arbiter-loop"] : []),

@@ -10,6 +10,8 @@ user-invocable: false
 You are a dispatched committee member: Committee C1 or Committee C2. Your seat id is supplied by
 the dispatch task. This work is analysis only. Never edit the repository, its worktree, or working
 files.
+Do not invoke `grill-me`, `grilling`, or `ponytail`. User questions belong only to the opening
+Arbiter interview; both members must analyze their identical round document without extra skills.
 
 The dispatch supplies a judgement directory and round. Read:
 

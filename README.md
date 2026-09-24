@@ -12,7 +12,11 @@ status pages in Paseo.
 
 ## Requirements
 
-- [Paseo Desktop](https://paseo.sh/download), opened once so its daemon is running.
+- [Paseo Desktop 0.6.1](https://github.com/getpaseo/paseo/releases/tag/v0.6.1), opened once so its daemon is running.
+- The included settings plugin is verified on Paseo 0.6.1 and uses the pre-0.8 plugin entry point.
+  Paseo 0.8+ requires a [new plugin layout](https://paseo.sh/docs/plugins/migration); this
+  repository's guided setup refuses its UI install there. The runners can still be installed with
+  `--skip-plugin` while the UI is migrated.
 - Node.js 24+. The Windows launcher tries to install or upgrade it through `winget`; the macOS
   launcher tries Homebrew when present. On other systems, install it before running setup.
 - Logged-in provider CLIs for the providers you select. Committee can use two seats from one
@@ -115,6 +119,26 @@ The shared transport library is installed with every module. Tests are copied in
 `~/.committee/tests` for the complete `loop` installation; the repository test suite works for
 every installation. The plugin is optional and is installed separately so Paseo's plugin switch
 and trust decision stay with each user.
+
+Every module also installs the optional `grill-me` and `grilling` skills from
+[Matt Pocock's skills](https://github.com/mattpocock/skills) and
+[`ponytail`](https://github.com/DietrichGebert/ponytail), pinned in `skills-lock.json` with
+their MIT licenses. The Committee, Orchestration, and Start tabs each have separate switches,
+off by default, saved locally in `~/.committee/loop.json`. Grill-me asks the user its questions
+only before work begins. When enabled for a loop started from the Start tab, it opens an attended
+Arbiter agent for the first Committee judgement; after the user confirms the interview, that agent
+continues the chain unattended. Later Committee and Orchestration stages do not ask questions.
+Ponytail guides the selected lead agents and Implementers; the Committee's blinded members keep
+identical inputs.
+Direct CLI launches with Grill-me enabled must finish an attended interview first and pass
+`--preflight-complete`; otherwise the driver refuses to start.
+
+Paseo Remote Control belongs to each machine's own daemon. This repository does not contain
+pairing keys or connected-host settings, and its installer does not copy `~/.paseo` from another
+machine. Pair another device only through that machine's Paseo UI; do not share a pairing link or
+copy a Paseo home directory as part of Arbiter setup.
+An explicitly configured `PASEO_HOST` can still target another host; clear it when setting up a
+separate local machine.
 
 `--export-configs` and `--sync-configs` are for private migration between machines. Their JSON
 files in `machinery/committee/config/operator/` are gitignored. Do not publish Codex auth files,

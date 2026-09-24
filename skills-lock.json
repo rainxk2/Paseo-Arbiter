@@ -6,6 +6,24 @@
       "sourceType": "github",
       "skillPath": "archify/SKILL.md",
       "computedHash": "b7836a57558d376cbe3fa024ee5d951f53ae9c89298a7c15d7b8d689863448e6"
+    },
+    "grill-me": {
+      "source": "mattpocock/skills@c55ee46073ed923f86ce59a5eb3b6d895095d1b7",
+      "sourceType": "github",
+      "skillPath": "skills/productivity/grill-me/SKILL.md",
+      "computedHash": "caaf8b8de1684f96e26b28f3c29189db5c89cce4b73e1c93d86164f66ef88637"
+    },
+    "grilling": {
+      "source": "mattpocock/skills@c55ee46073ed923f86ce59a5eb3b6d895095d1b7",
+      "sourceType": "github",
+      "skillPath": "skills/productivity/grilling/SKILL.md",
+      "computedHash": "10ff989e7498b23b5acb49d5048f11dcd906757d2f79c5cdf8a00001381296f2"
+    },
+    "ponytail": {
+      "source": "DietrichGebert/ponytail@e3ba2aa6f1e6f0bc4d69eb09c9f0d0a93af56156",
+      "sourceType": "github",
+      "skillPath": "skills/ponytail/SKILL.md",
+      "computedHash": "1316a2f3f95741d2300b116fe0c2d81ce4a9568656ed0a62643f54aaf09957f2"
     }
   }
 }

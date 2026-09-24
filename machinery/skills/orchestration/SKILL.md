@@ -26,6 +26,19 @@ Run `/orchestration <verdict-file or task>`. The committee decides *what* is rig
 makes it real. Where the committee is analysis-only, orchestration writes code — so every rule here
 is about keeping that writing bounded, reviewed, and reversible.
 
+## Optional lead-agent skills
+
+For a direct `/orchestration` invocation, read `workflowSkills.orchestration` in
+`~/.committee/loop.json` (or `COMMITTEE_HOME/loop.json`); absent switches mean off. When
+`grillMe` is true, use the installed `grill-me` and `grilling` skills before dividing the work.
+Wait for the user's confirmation that the interview is complete, then record its decisions in
+the run plan. Do not ask further user questions during implementation or review; decide and
+record assumptions if something new is unclear. When `grillMe` is off, do not invoke it. When
+`ponytail` is true, use the installed ponytail skill before dividing work into tasks;
+also have each Implementer use it, without asking the user questions. Otherwise do not use it
+for this run. Finder and Reviewers keep their role protocols. When the loop driver launched this
+run, follow the effective skills named in its prompt instead of reading this preference.
+
 ## Roles
 
 | Role             | Lifetime      | Writes                        | Reads                         |

@@ -46,7 +46,7 @@ const paseoHome = path.join(home, "paseo");
 mkdirSync(paseoHome);
 process.env.PASEO_HOME = paseoHome;
 
-const { fastCapabilityFromResponse, readProviderCapabilitiesImpl, readProviderOptionsImpl, readSettingsImpl, writeMaxRoundsImpl, writeSettingsImpl } = await import(
+const { fastCapabilityFromResponse, grillPreflightPrompt, readProviderCapabilitiesImpl, readProviderOptionsImpl, readSettingsImpl, startLoopImpl, writeMaxRoundsImpl, writeSettingsImpl, writeWorkflowSkillsImpl } = await import(
   pathToFileURL(SERVER).href,
 );
 
@@ -115,6 +115,28 @@ try {
     arbiter: { provider: "claude", model: "opus", thinking: "high", mode: "acceptEdits" },
     orchestrator: { provider: "codex", model: "luna", thinking: "medium", mode: "auto" },
   });
+
+  eq(readSettingsImpl().workflowSkills.committee.grillMe, false, "absent Committee skill preference defaults off");
+  eq(writeWorkflowSkillsImpl({ workflow: "committee", grillMe: true, ponytail: false }).ok, true,
+    "Committee skill preferences save");
+  eq(writeWorkflowSkillsImpl({ workflow: "orchestration", grillMe: false, ponytail: true }).ok, true,
+    "Orchestration skill preferences save independently");
+  eq(writeWorkflowSkillsImpl({ workflow: "loop", grillMe: true, ponytail: true }).ok, true,
+    "Loop skill preferences save independently");
+  const skillDoc = readJson("loop");
+  eq(skillDoc.arbiter.model, "opus", "skill preference save preserves the Arbiter model");
+  eq(skillDoc.orchestrator.model, "luna", "skill preference save preserves the Orchestrator model");
+  eq(readSettingsImpl().workflowSkills.orchestration.ponytail, true, "saved Orchestration preference reads back");
+  eq(readSettingsImpl().workflowSkills.loop.grillMe, true, "saved Loop preference reads back");
+  eq(writeWorkflowSkillsImpl({ workflow: "loop", grillMe: "yes", ponytail: false }).ok, false,
+    "non-boolean skill preference is refused");
+  eq(readJson("loop").workflowSkills.loop.grillMe, true, "refused preference does not change the file");
+  skillDoc.workflowSkills.committee.grillMe = "true";
+  writeJson("loop", skillDoc);
+  eq(readSettingsImpl().workflowSkills.committee.grillMe, false, "malformed stored preference reads as off");
+  has(readSettingsImpl().error, "workflowSkills.committee.grillMe", "malformed stored preference is named");
+  skillDoc.workflowSkills.committee.grillMe = true;
+  writeJson("loop", skillDoc);
 
   const malformed = readSettingsImpl();
   const c1 = malformed.slots.find((slot) => slot.key === "c1");
@@ -221,6 +243,37 @@ try {
   }
   eq(readJson("seats").maxRounds, 10, "  and lands beside the seats");
   eq(readJson("seats").c1 && readJson("seats").c1.provider, "claude", "  which are still there");
+
+  // The Start tab's Grill-me path creates one attended agent. It must not detach the loop driver
+  // before the user answers and confirms the interview.
+  const preflightCalls = [];
+  const preflight = await startLoopImpl({
+    problem: "A feature needs a decision before it can be implemented safely.",
+    repo: home,
+    project: "PreflightTest",
+    maxJudgements: 2,
+  }, { agents: { create: async (request) => {
+    preflightCalls.push(request);
+    return { id: "preflight-agent-1" };
+  } } }, path.join(home, "fake-loop-run.mjs"));
+  eq(preflight.ok, true, "Grill-me preflight starts");
+  eq(preflight.preflight, true, "Grill-me path does not report a detached chain");
+  eq(preflight.agentId, "preflight-agent-1", "Grill-me agent id reaches the UI");
+  eq(preflightCalls.length, 1, "only one attended agent is created");
+  eq(preflightCalls[0].config.provider, "claude/opus", "preflight uses the configured Arbiter");
+  has(preflightCalls[0].prompt, "wait for the user to confirm shared understanding", "preflight waits for the user");
+  has(preflightCalls[0].prompt, "grilling SKILL.md directly", "preflight can run when the grill-me alias is user-only");
+  has(preflightCalls[0].prompt, "do not ask the user any further question", "no questions carry into the chain");
+  const failedPreflight = await startLoopImpl({
+    problem: "A feature needs a decision before it can be implemented safely.",
+    repo: home,
+    project: "PreflightFailure",
+    maxJudgements: 2,
+  }, { agents: { create: async () => { throw new Error("host offline"); } } }, path.join(home, "fake-loop-run.mjs"));
+  eq(failedPreflight.ok, false, "failed agent creation does not report a started chain");
+  has(failedPreflight.error, "host offline", "failed agent creation reports why");
+  has(grillPreflightPrompt({ problemPath: "P", repo: "R", project: "X", maxJudgements: 1, ponytail: true }),
+    "Use the installed ponytail skill", "preflight preserves the Ponytail choice");
 
   const calls = [];
   const fakePaseo = {

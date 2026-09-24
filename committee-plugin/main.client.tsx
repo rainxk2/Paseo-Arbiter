@@ -17,6 +17,7 @@ import {
   startLoop,
   writeMaxRounds,
   writeSettings,
+  writeWorkflowSkills,
 } from "./rpc";
 
 type Tab = "chains" | "committee" | "orchestration" | "start";
@@ -814,6 +815,70 @@ function RoundCapCard({ value, styles, onSaved }: { value: number; styles: Style
   );
 }
 
+type WorkflowSkills = { grillMe: boolean; ponytail: boolean };
+type Workflow = "committee" | "orchestration" | "loop";
+
+function WorkflowSkillsCard({ workflow, value, styles, theme, onSaved, onDirtyChange }: {
+  workflow: Workflow;
+  value: WorkflowSkills;
+  styles: Styles;
+  theme: PluginTheme;
+  onSaved: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
+  const write = useRpc(writeWorkflowSkills);
+  const [draft, setDraft] = useState<WorkflowSkills | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const cur = draft ?? value;
+  const dirty = draft !== null && (cur.grillMe !== value.grillMe || cur.ponytail !== value.ponytail);
+  const save = useMutation({
+    mutationFn: () => write({ workflow, ...cur }),
+    onSuccess: (res) => {
+      setNote(res.ok ? null : (res.error ?? "failed"));
+      if (res.ok) { setDraft(null); onDirtyChange?.(false); onSaved(); }
+    },
+    onError: (e) => setNote(String(e)),
+  });
+  const description = workflow === "committee"
+    ? "Grill-me asks questions before D1 only. Ponytail applies to the Arbiter; C1 and C2 keep identical blind inputs."
+    : workflow === "orchestration"
+      ? "Grill-me asks questions before the run plan only. Ponytail applies to the Orchestrator and Implementers; reviews stay independent."
+      : "Grill-me opens an attended first Arbiter agent; after you confirm its interview, the chain continues without questions. Ponytail applies to lead stages.";
+  return (
+    <View style={styles.card}>
+      <View style={styles.row}>
+        <Text style={styles.h2}>{workflow === "loop" ? "Arbiter Loop skills" : "Optional skills"}</Text>
+        <StatusPill label={dirty ? "Not Applied" : "Applied"} tone={dirty ? "bad" : "good"} />
+        {note ? <Text style={styles.danger}>{note}</Text> : null}
+      </View>
+      <Text style={styles.muted}>{description}</Text>
+      {(["grillMe", "ponytail"] as const).map((key) => (
+        <View key={key} style={styles.row}>
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityLabel={`${key === "grillMe" ? "Grill-me" : "Ponytail"}: ${cur[key] ? "on" : "off"}`}
+            accessibilityState={{ checked: cur[key] }}
+            onPress={() => {
+              const next = { ...cur, [key]: !cur[key] };
+              setDraft(next);
+              onDirtyChange?.(next.grillMe !== value.grillMe || next.ponytail !== value.ponytail);
+            }}
+            style={[styles.ghost, { borderColor: cur[key] ? theme.colors.accent : theme.colors.foregroundMuted }]}
+          >
+            <Text style={styles.body1}>{key === "grillMe" ? "Grill-me" : "Ponytail"}: {cur[key] ? "on" : "off"}</Text>
+          </Pressable>
+        </View>
+      ))}
+      <Text style={styles.muted}>Requires the corresponding skill to be installed on this host.</Text>
+      <View style={styles.row}>
+        <Button label="Save" busy={save.isPending} onPress={() => save.mutate()} styles={styles} />
+        {dirty ? <Button label="Revert" ghost onPress={() => { setDraft(null); onDirtyChange?.(false); }} styles={styles} /> : null}
+        <Text style={styles.muted}>loop.json</Text>
+      </View>
+    </View>
+  );
+}
+
 function Settings({
   group,
   title,
@@ -848,6 +913,16 @@ function Settings({
       {settings.error ? <Text style={styles.danger}>{String(settings.error)}</Text> : null}
       {cat.error ? <Text style={styles.danger}>{String(cat.error)}</Text> : null}
       {settings.data?.error ? <Text style={styles.danger}>{settings.data.error}</Text> : null}
+
+      {settings.data ? (
+        <WorkflowSkillsCard
+          workflow={group}
+          value={settings.data.workflowSkills[group]}
+          styles={styles}
+          theme={theme}
+          onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
+        />
+      ) : null}
 
       {slots.map((s) => (
         <SlotCard
@@ -956,10 +1031,14 @@ function DirectoryPicker({
 
 function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginTheme; onStarted: () => void }) {
   const start = useRpc(startLoop);
+  const read = useRpc(readSettings);
+  const qc = useQueryClient();
+  const settings = useQuery({ queryKey: ["settings"], queryFn: () => read({}) });
   const [problem, setProblem] = useState("");
   const [repo, setRepo] = useState("");
   const [project, setProject] = useState("");
   const [maxJudgements, setMaxJudgements] = useState(2);
+  const [skillsDirty, setSkillsDirty] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [logPath, setLogPath] = useState<string | null>(null);
@@ -967,17 +1046,25 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
   const run = useMutation({
     mutationFn: () => start({ problem, repo, project, maxJudgements }),
     onSuccess: (res) => {
-      setResult(res.ok ? `started — watch it in Chains under "${res.project}"` : (res.error ?? "failed"));
-      setLogPath(res.ok ? res.logPath : null);
+      setResult(res.ok
+        ? res.preflight
+          ? `Grill-me started in a new Paseo agent (${res.agentId}). Open it and answer the opening questions; the chain starts after you confirm the interview is complete.`
+          : `started — watch it in Chains under "${res.project}"`
+        : (res.error ?? "failed"));
+      setLogPath(res.ok && !res.preflight ? res.logPath : null);
       if (res.ok) {
         setProblem("");
-        onStarted();
+        if (!res.preflight) onStarted();
       }
     },
     onError: (e) => setResult(String(e)),
   });
 
-  const ready = problem.trim().length >= 20 && repo.trim() && project.trim();
+  const ready = Boolean(problem.trim().length >= 20 && repo.trim() && project.trim() &&
+    settings.data && !settings.data.error && !settings.isFetching && !skillsDirty);
+  const opening = Boolean(settings.data?.workflowSkills.loop.grillMe || settings.data?.workflowSkills.committee.grillMe ||
+    settings.data?.workflowSkills.orchestration.grillMe);
+  const inheritedGrill = opening && !settings.data?.workflowSkills.loop.grillMe;
 
   return (
     <View style={{ gap: 12 }}>
@@ -987,6 +1074,23 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
         sends the work back to the committee when a question turns out to be a decision. Nothing
         waits for you.
       </Text>
+
+      {settings.isPending ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
+      {settings.error ? <Text style={styles.danger}>{String(settings.error)}</Text> : null}
+      {settings.data?.error ? <Text style={styles.danger}>{settings.data.error}</Text> : null}
+      {settings.data ? (
+        <WorkflowSkillsCard
+          workflow="loop"
+          value={settings.data.workflowSkills.loop}
+          styles={styles}
+          theme={theme}
+          onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
+          onDirtyChange={setSkillsDirty}
+        />
+      ) : null}
+      {inheritedGrill ? (
+        <Text style={styles.muted}>Grill-me is on in Committee or Orchestration settings, so this chain interviews you once at the opening.</Text>
+      ) : null}
 
       <View style={styles.card}>
         <Text style={styles.h2}>Problem</Text>
@@ -1071,17 +1175,21 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
 
       <View style={styles.row}>
         <Button
-          label="Start chain"
+          label={opening ? "Start with Grill-me" : "Start chain"}
           busy={run.isPending}
-          onPress={() => (ready ? run.mutate() : setResult("Fill in the problem, repository, and project first."))}
+          onPress={() => (ready ? run.mutate() : setResult(skillsDirty
+            ? "Save the skill switches before starting."
+            : "Fill in the problem, repository, and project, then wait for settings to load."))}
           styles={styles}
         />
         {result ? (
-          <Text style={result.startsWith("started") ? styles.muted : styles.danger}>{result}</Text>
+          <Text style={result.startsWith("started") || result.startsWith("Grill-me started") ? styles.muted : styles.danger}>{result}</Text>
         ) : null}
       </View>
       <Text style={styles.muted}>
-        A chain takes tens of minutes and keeps running even if you close this panel.
+        Grill-me, when enabled, asks all questions in its opening agent before the first Committee
+        judgement. After you confirm, the chain runs unattended. Otherwise a chain starts now and
+        keeps running even if you close this panel.
         {logPath ? ` If nothing appears in Chains, the runner's output is in ${logPath}.` : ""}
       </Text>
     </View>

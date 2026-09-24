@@ -15,7 +15,7 @@ if (!IS_REPOSITORY_LAYOUT) {
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const installer = path.join(repo, "machinery", "install.mjs");
-const { selectedModules, buildSettings, apiProfile, ensureApiHomeConfig, legacyPluginSupported, runCodex } = await import(pathToFileURL(path.join(repo, "machinery", "setup.mjs")).href);
+const { selectedModules, buildSettings, apiProfile, ensureApiHomeConfig, legacyPluginSupported, probeApiModel, verifyApiModels, runCodex } = await import(pathToFileURL(path.join(repo, "machinery", "setup.mjs")).href);
 const home = mkdtempSync(path.join(tmpdir(), "arbiter-install-"));
 const skill = (name) => path.join(home, ".codex", "skills", name, "SKILL.md");
 const run = (...args) => spawnSync(process.execPath, [installer, "--home", home, ...args], {
@@ -71,6 +71,25 @@ try {
   assert.deepEqual(api.models.map((m) => m.id), ["gpt-5.6-luna"]);
   assert.equal(api.models[0].thinkingOptions[0].isDefault, true);
   assert.equal(api.env.CODEX_HOME, "C:/Users/Ada/.codex-api");
+  let request;
+  assert.equal(await probeApiModel("dummy-key", "gpt-6-luna", async (url, options) => {
+    request = { url, options };
+    return { ok: true, status: 200, json: async () => ({ object: "response", status: "completed" }) };
+  }), true);
+  assert.equal(request.url, "https://api.openai.com/v1/responses");
+  assert.equal(request.options.headers.Authorization, "Bearer dummy-key");
+  assert.deepEqual(JSON.parse(request.options.body).reasoning, { effort: "none" });
+  assert.equal(JSON.parse(request.options.body).store, false);
+  assert.equal(await probeApiModel("dummy-key", "gpt-5.6-luna", async () => ({ ok: false, status: 403 })), false);
+  await assert.rejects(probeApiModel("dummy-key", "gpt-6-luna", async () => ({ ok: false, status: 429 })),
+    /HTTP 429; no model list was changed/);
+  const offered = [{ id: "gpt-5.6-luna" }, { id: "gpt-6-luna" }];
+  const both = await verifyApiModels("dummy-key", offered, [], [], async () => true);
+  assert.deepEqual(both, [{ id: "gpt-5.6-luna", works: true }, { id: "gpt-6-luna", works: true }]);
+  const onlyOld = await verifyApiModels("dummy-key", offered, [], [], async (_key, id) => id === "gpt-5.6-luna");
+  assert.deepEqual(onlyOld.filter((item) => item.works).map((item) => item.id), ["gpt-5.6-luna"]);
+  const keepsDefault = await verifyApiModels("dummy-key", offered, [{ id: "gpt-6-luna", isDefault: true }], [], async () => true);
+  assert.equal(keepsDefault[0].id, "gpt-6-luna");
   const apiConfigHome = path.join(home, "api-config-home");
   mkdirSync(apiConfigHome);
   writeFileSync(path.join(apiConfigHome, "config.toml"), '\uFEFFmodel = "gpt-5.6-luna"\n');

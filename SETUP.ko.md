@@ -69,8 +69,13 @@ cd Paseo-Arbiter
 
 Codex 계정이 두 개인지 묻는 질문에 `y`를 입력하면 기본 Codex 홈의 ChatGPT 로그인을
 확인하고, 별도의 API 키 홈과 `Codex (API)` 제공자를 만듭니다. **API 키는 입력 중 표시되지
-않으며 Git 저장소에 기록되지 않습니다.** 그 키로 실제 사용할 수 있는 모델 ID를 묻습니다.
-기본 예시는 `gpt-5.6-luna`이지만 계정마다 다르므로 본인에게 허용된 모델만 입력하세요.
+않으며 Git 저장소에 기록되지 않습니다.** 설치기는 해당 키로 GPT-5.6 Luna와 GPT-6
+Luna에 짧은 API 요청을 보내고, **실제로 성공한 모델만** `Codex (API)` 목록에 넣습니다.
+테스트 요청에는 소액의 API 비용이 발생하며 응답을 저장하지 않습니다. 다른 모델도
+사용한다면 추가 모델 ID를 입력해 같은 방식으로 확인할 수 있습니다. 친구의 키에서
+한 모델만 성공하면 그 모델만 표시됩니다.
+나중에 계정 권한이 바뀌면 `node machinery/setup.mjs --configure-only --reconfigure`로
+다시 확인하세요.
 기본 `~/.codex`가 이미 API 키로 로그인돼 있다면 스크립트는 그 자격 증명을 덮어쓰지 않고
 중단합니다. [OpenAI 인증 문서](https://learn.chatgpt.com/docs/auth)에 따라 기본 홈을
 ChatGPT 로그인으로 정리한 뒤 다시 실행하세요.

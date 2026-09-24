@@ -56,8 +56,12 @@ It keeps existing settings; use `--reconfigure` to choose new profiles
 and `--skip-plugin` if you do not want the UI. `--frozen-deps` keeps the tested lockfile versions.
 If Paseo's global plugin switch is off, the script asks before enabling it. When you choose the
 two-Codex-account path and Codex CLI is missing, the script installs that CLI through npm.
-Each API-key owner still enters their own key and chooses which models it can run. Paseo Desktop
-installation and non-Codex provider sign-in remain user steps; see [SETUP.ko.md](SETUP.ko.md).
+Each API-key owner still enters their own key. Setup then sends short, non-stored, billable API
+probes for GPT-5.6 Luna and GPT-6 Luna and publishes only models that actually accept that key;
+additional model IDs can be entered and verified too. Access may differ by account, so the list is
+local to each machine. Paseo Desktop installation and non-Codex provider sign-in remain user steps;
+see [SETUP.ko.md](SETUP.ko.md). Rerun with `--configure-only --reconfigure` if the API key's model
+access changes later.
 
 ## Manual install
 

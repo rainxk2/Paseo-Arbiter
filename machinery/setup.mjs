@@ -374,6 +374,47 @@ export function apiProfile(home, models, previous = {}) {
   };
 }
 
+/** A short, non-stored API request proves access; a model picker cannot prove account rights. */
+export async function probeApiModel(key, model, fetcher = fetch) {
+  let response;
+  try {
+    response = await fetcher("https://api.openai.com/v1/responses", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        input: "Reply with OK.",
+        ...(model === "gpt-5.6-luna" || model === "gpt-6-luna" ? { reasoning: { effort: "none" } } : {}),
+        max_output_tokens: 32,
+        store: false,
+      }),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    throw new Error(`Could not reach the OpenAI API to verify ${model}; no model list was changed.`);
+  }
+  if (response.ok) {
+    let body;
+    try { body = await response.json(); } catch { /* an unreadable success is not verification */ }
+    if (body?.object === "response" && ["completed", "incomplete"].includes(body.status)) return true;
+    throw new Error(`OpenAI API returned an unreadable response for ${model}; no model list was changed.`);
+  }
+  if ([400, 403, 404].includes(response.status)) return false;
+  throw new Error(`OpenAI API verification for ${model} returned HTTP ${response.status}; no model list was changed.`);
+}
+
+export async function verifyApiModels(key, available, previous = [], extraIds = [], probe = probeApiModel) {
+  const offered = new Set(available.map((model) => model.id));
+  const oldDefault = previous.find((model) => model.isDefault)?.id;
+  const candidates = [...new Set([oldDefault, ...previous.map((model) => model.id),
+    "gpt-5.6-luna", "gpt-6-luna", ...extraIds].filter(Boolean))];
+  const results = [];
+  for (const id of candidates) {
+    if (offered.has(id)) results.push({ id, works: await probe(key, id) });
+  }
+  return results;
+}
+
 function backupPaseoConfig() {
   const file = path.join(PASEO_HOME, "config.json");
   const backup = path.join(PASEO_HOME, "config-backup", new Date().toISOString().replace(/[:.]/g, "-"));
@@ -456,14 +497,26 @@ async function configureCodexAccounts(rl) {
   } finally {
     await client.close();
   }
-  const priorIds = providers[id]?.models?.map((model) => model.id).join(",") || "gpt-5.6-luna";
-  const entered = (await rl.question(say(`API 키로 사용 가능한 모델 ID (쉼표 구분) [${priorIds}]: `,
-    `Model IDs this API key can actually use (comma-separated) [${priorIds}]: `))).trim();
-  const ids = [...new Set((entered || priorIds).split(",").map((part) => part.trim()).filter(Boolean))];
-  const models = ids.map((modelId) => available.find((model) => model.id === modelId));
-  if (!models.length || models.some((model) => !model)) {
-    throw new Error(`Unknown model ID. Codex currently lists: ${available.map((model) => model.id).join(", ")}`);
+  const extra = (await rl.question(say("추가로 확인할 API 모델 ID (선택, 쉼표 구분) [없음]: ",
+    "Additional API model IDs to verify (optional, comma-separated) [none]: "))).trim();
+  const extraIds = extra.split(",").map((part) => part.trim()).filter(Boolean);
+  for (const modelId of extraIds) {
+    if (!available.some((model) => model.id === modelId)) {
+      throw new Error(`Unknown model ID: ${modelId}. Codex currently lists: ${available.map((model) => model.id).join(", ")}`);
+    }
   }
+  const prior = providers[id]?.models || [];
+  const apiAuth = JSON.parse(readFileSync(path.join(home, "auth.json"), "utf8"));
+  if (!["apikey", "api"].includes(apiAuth.auth_mode) || typeof apiAuth.OPENAI_API_KEY !== "string" || !apiAuth.OPENAI_API_KEY) {
+    throw new Error("The separate Codex home has no readable API-key login; no model list was changed.");
+  }
+  const results = await verifyApiModels(apiAuth.OPENAI_API_KEY, available, prior, extraIds);
+  const ids = results.filter((result) => result.works).map((result) => result.id);
+  for (const { id: modelId, works } of results) console.log(say(`${modelId}: API ${works ? "사용 가능" : "접근 불가"}`,
+    `${modelId}: API ${works ? "available" : "not accessible"}`));
+  if (!ids.length) throw new Error(say("API 키로 확인된 모델이 없습니다. 키·프로젝트 권한·결제를 확인하세요.",
+    "No model was verified for this API key. Check its project access and billing."));
+  const models = ids.map((modelId) => available.find((model) => model.id === modelId));
   const next = apiProfile(home, models, providers[id]);
   const subscriptionProfile = { ...(providers.codex || {}), label: "Codex (Subscription)" };
   if (JSON.stringify(providers[id]) !== JSON.stringify(next) ||

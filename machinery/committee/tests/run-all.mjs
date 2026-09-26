@@ -15,6 +15,7 @@ const SUITES = [
   ["modular installer", "test-install.mjs", []],
   ["transport", "test-transport.mjs", []],
   ["runners", "test-runners.mjs", []],
+  ["verification", "test-verification.mjs", []],
   ["plugin settings", "test-plugin-settings.mjs", []],
   ["escalation brake", "test-escalation-brake.mjs", [path.join(HERE, "fixtures-escalation")]],
   ["loop reopen", "test-reopen.mjs", []],

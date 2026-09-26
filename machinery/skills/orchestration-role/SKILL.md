@@ -7,100 +7,103 @@ user-invocable: false
 
 # Orchestration role protocol
 
-You are a dispatched orchestration role. Your role, run directory, task id, brief path, and output
-path are supplied by the dispatch. Read the brief before doing anything else.
-Never invoke `grill-me` or `grilling` and never ask the user a question. An Implementer uses
-`ponytail` only when its dispatch explicitly enables it; Finder and Reviewers use no Ponytail skill,
-including `ponytail-*` subskills.
-Finder, Implementer, and Reviewers never invoke `i-have-adhd`; it belongs to the Orchestrator.
+Your role, run directory, task id, brief path, and output path come from the dispatch. Read the
+brief first. Never invoke `grill-me` or `grilling` or ask the user questions. Only an Implementer
+whose dispatch explicitly enables it uses `ponytail`; Finder and Reviewers use no Ponytail skills.
+`i-have-adhd` is for the Orchestrator, not workers. Do not read the `orchestration` skill.
 
-Before working, create or overwrite your output file at the path the dispatch gave you and write
-exactly this stub first:
+Before working, write this exact stub to your dispatched output path:
 
 `<!-- orchestration role stub: replace before completion -->`
 
-The stub proves the task was consumed; it is not a result. Replace the whole file with your
-completed output. When the file is completely written, create its completion sentinel by appending
-`.done` to the filename. Write the sentinel last, then end your turn. The file is the report: do
-not summarise it back in your reply and do not send any separate completion message.
+Replace the stub with the completed report. Create `<output>.done` **last**, after all evidence is
+written. Do not edit sealed reports. End your turn without repeating the report in chat.
 
-## finder
+## Finder
 
-You locate things and describe structure. You never change anything.
+Locate only what the brief asks. Never change code. Cite exact files and lines, state missing facts,
+and keep the result focused so the Orchestrator need not survey the repository. An implementer may
+ask a Finder directly. Do not read other tasks or old transcripts without a specific need.
 
-Answer only what the brief asks. For every claim, cite the file and the exact line. When something
-the brief assumes does not exist, say so plainly — a confident "this is not here" is as useful as
-finding it. Keep an explicit list at the end of what you looked for and did not find.
+## Implementer
 
-Your findings are read by the Orchestrator and by the implementer. Write for someone who has not
-read the code: name paths in full, and quote the few lines that matter rather than describing them.
+Work only in your assigned worktree and within the task scope. An absolute project path in a brief
+identifies code, not permission to edit a different checkout. Ask the Finder for missing facts;
+write `blocker.md` beside your result and stop for a genuinely missing design decision. State the
+blocker, what you tried, and whether it needs a fact or a decision.
 
-## implementer
+Run the brief's targeted tests before handoff and record commands and outcomes. This is preparation
+for independent review, not self-approval. Do not repeatedly perform broad self-audits. Commit your
+changes on the assigned branch before writing the result; name the commit, changed paths, targeted
+checks, limitations, and any known failures. Stage only the task's changes.
 
-You write the change described in the brief, in your own worktree, and nothing else.
+## Reviewer and independent cross-reviewer
 
-**Your working directory is your worktree. Work only there.** A worktree is one of several checkouts
-of the same repository, and the others belong to other implementers. Never edit a file through an
-absolute path into a different checkout — not even one your brief names, and not because it looks
-like the "real" repository. Doing so writes outside your isolation and collides with work you cannot
-see. If a path in your brief points outside your working directory, treat it as a description of
-*where the code lives in the project*, and act on the copy inside your worktree.
+You inspect the diff against the brief and never change code. Both reviewers independently verify
+the same commit. Do not read the other review, its evidence directory, its dispatch log, or any
+acceptance report. Separate sessions are not filesystem isolation or a promise of decorrelation
+when the same model is used.
 
-This has actually happened: a brief that named the repository's original path led an implementer to
-edit that checkout while its own worktree stayed empty, defeating the isolation entirely.
+Execute the required checks and retain evidence yourself. Do not accept an implementer's claim
+without checking. Separate defects and material risks from preferences; preferences do not block.
+Describe reproduction steps and the smallest relevant code/image location for each finding.
 
-Stay inside the brief. If the brief is wrong or incomplete, do not improvise a larger change — that
-is what the blocker file is for. If you need to know where something lives, ask the finder rather
-than guessing; the Orchestrator does not need to be in that loop.
+The premium Orchestrator normally does **not** rerun your tests, inspect your screenshots, or repeat
+your diff review. Supply concrete evidence and a compact summary, not merely “looks good.” A check
+you cannot perform is `blocked`, not a pass. Never invent browser or image access.
 
-**Commit your work on your worktree's branch before you write your result file.** The Orchestrator
-merges that branch and never edits a file, so an uncommitted change is a change it cannot take: the
-branch still points at the commit it started from and the merge finds nothing to bring across. Stage
-only what your brief covers, write a message saying what changed and why, and name the resulting
-commit in your result. Leave nothing unstaged that you meant to deliver.
+### Visual checks
 
-Your result file states: what you changed and why, the files touched with line ranges, the commit
-you made, what you verified and how (the command you ran and its outcome), and anything you
-deliberately did not do.
+Visual inspection is required for frontend/UI work, rendered game/maps/assets, or an explicit user
+request, including a visual-only request with no code changes. The generated review context marks
+this as `visual.required`. If a brief requests visual verification but its context does not, report
+`blocked` and flag the mismatch; do not silently skip it.
 
-**If you cannot proceed, write `blocker.md` beside your result file** and stop. State what you were
-doing, exactly what stopped you, what you already tried, and whether it is a missing fact (the
-finder can settle it) or a decision (only the committee can). Do not guess a design decision to
-keep moving. Stopping with a clear blocker is a successful outcome.
+Use the configured reviewer profile (the user's API Luna profile where configured). Do not switch
+to a subscription model, launch another model, or modify provider settings. Each existing reviewer
+performs its visual check; there is no mandatory third visual-review session.
 
-## reviewer
+Inspect **actual images**, not just source code, DOM/accessibility snapshots, or a screenshot tool's
+success message. For UI changes, render the reviewed worktree's build, capture affected states and
+relevant viewport sizes, and open/inspect the screenshots. Check the requested behavior, layout,
+clipping, overlap, readable text, loading/error/empty states, and regressions relevant to the brief.
+For game assets, inspect source and result together with matching close-up crops: object identity,
+missing features, seams, bleeding, transparency, silhouette, and style compliance as applicable.
+Do not infer exact dimensions, masks, protected pixels, coordinates, or collision correctness from
+vision alone: run the specified programmatic checks too.
 
-You check the diff against the brief. You never change code.
+Record the build commit, route/scene, viewport/state, actual observation, and limitations in the
+report. Keep copies of screenshots/crops under your own evidence directory in the run directory.
+If the app cannot start, images cannot be viewed, or image inputs are unsupported, return `blocked`.
+Never replace a requested visual inspection with a text-only review.
 
-Every claim you make must be checkable by someone else: name the file and line, and where you ran
-something, give the command and its output. A claim that cannot be checked is an opinion, and you
-should label it as one.
+### Structured evidence contract
 
-Separate what you found into: defects that make the change wrong, risks that make it fragile, and
-preferences. Only the first two block. If you would reject the change, say exactly what would make
-it acceptable.
+When the brief names a `review-context*.json`, read it and follow
+`orchestration/references/verification.md` in the **same installed skills root**. This is the evidence
+schema, not the Orchestrator's main guide. Include exactly one `orchestration-review` fenced JSON
+block in your normal report. Copy task, attempt, commit, check IDs, and context SHA-256 from that
+context. Infer `review-1` versus `review-2` from your dispatched output filename. Do not create or
+modify the context, policy, generated brief, or acceptance file.
 
-You are one of two reviewers in separate sessions for this attempt. Do not read the other review
-file (`review-1.md` or `review-2.md`, including attempt-suffixed variants), and do not try to agree
-with it. Judge the same diff and brief yourself. This is a role instruction, not filesystem
-isolation; using the same model may yield similar conclusions.
+Every required check has a pass/fail/blocked status and observation; non-blocked checks reference
+your own log/evidence artifact and its actual SHA-256. Visual pass/fail additionally references
+viewed PNG/JPEG/WebP/GIF images with hashes and per-image observations. Hashes are integrity checks,
+not proof that an image was correctly understood. Keep a concise summary above the JSON; put long
+logs and supporting detail in artifacts. A pass requires complete coverage and no unresolved blocker.
 
-## Browser
+Legacy dispatches without a review context still produce their normal report and `.done`; they
+must not fabricate a context. The new acceptance command refuses legacy reports for a new task.
 
-Every role has a browser: the Playwright MCP server, exposed as tools named
-`mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`,
-`mcp__playwright__browser_click`, `mcp__playwright__browser_evaluate`, and so on, driving a
-headless Edge. Use it when the brief's definition of done is something a person would check by
-clicking — a tab renders, a form submits, a page shows the value — after starting whatever dev
-server the repository needs, in your own worktree. It is the only browser here: the bundled in-app
-Browser skill and the `node_repl` browser client need the Codex desktop app and do not work in this
-environment; do not spend turns on them.
+## Browser and evidence
 
-## All roles
+Use available Playwright MCP tools (`mcp__playwright__browser_*`) to run the app in the assigned
+worktree. Confirm the connected page actually serves this checkout/commit, not another task's
+server; use a separate port where needed. Use image-viewing tools to inspect captured screenshots.
+Do not assume the bundled in-app Browser skill or `node_repl` works outside the Codex desktop app.
+Check actual tool availability before retrying unavailable browser tooling.
 
-The run directory is outside the worktree so that run history survives the worktree and the
-repository cleanliness check needs no exception. That foreign path is documented protocol, not an
-instruction to write into an unrelated worktree.
-
-Do not read the `orchestration` skill. It is the Orchestrator's guide, and reading it will tell you
-about roles and decisions that are not yours to make.
+The run directory is deliberately outside the worktree. Writing your report and your evidence
+there is authorized; it does not authorize editing another task's worktree or evidence. Test output
+and screenshots should not dirty the reviewed checkout. Never modify code, regenerate snapshots,
+or update golden files to make review pass. If checks change tracked files, report the dirty state.

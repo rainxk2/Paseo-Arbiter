@@ -209,10 +209,10 @@ export async function reviewTask(options, { runRole = dispatch } = {}) {
   const contextFile = path.join(taskDir, `review-context${tag}.json`);
   const generatedBrief = path.join(taskDir, `review-brief${tag}.md`);
   const acceptanceFile = path.join(taskDir, `acceptance${tag}.json`);
+  const sealsFile = path.join(taskDir, `review-seals${tag}.json`);
   const reportFiles = [1, 2].map((n) => path.join(taskDir, `review-${n}${tag}.md`));
   const problems = [];
   const records = [];
-  const reportHashes = [];
 
   // Existing context is immutable for an attempt. Never recycle sealed reports after a change.
   if (existsSync(contextFile)) {
@@ -223,8 +223,30 @@ export async function reviewTask(options, { runRole = dispatch } = {}) {
   } else {
     assert(!o.checkOnly, 'review_context_missing');
     assert(!reportFiles.some((p) => existsSync(p)), 'legacy_reviews_require_new_attempt');
+    assert(!existsSync(sealsFile), 'review_seals_without_context');
     atomicJson(contextFile, context);
+    // Create the ledger only with a new attempt. Never reconstruct missing original hashes
+    // from today's reports, including on a normal resume rather than --check-only.
+    writeFileSync(sealsFile, JSON.stringify({
+      schemaVersion: 1, task: o.task, attempt: o.attempt, commit: context.commit,
+      contextSha256: context.contextSha256, reportHashes: [null, null],
+    }, null, 2) + '\n', { flag: 'wx' });
   }
+  let seals;
+  try {
+    assert(existsSync(sealsFile), 'review_seals_missing_use_new_attempt');
+    seals = json(sealsFile);
+    assert(seals && seals.schemaVersion === 1 && seals.task === o.task &&
+      seals.attempt === o.attempt && seals.commit === context.commit &&
+      seals.contextSha256 === context.contextSha256, 'review_seals_context_mismatch');
+    assert(Array.isArray(seals.reportHashes) && seals.reportHashes.length === 2 &&
+      seals.reportHashes.every((h) => h === null || (typeof h === 'string' && HASH.test(h))),
+    'review_seals_hashes_invalid');
+  } catch (error) {
+    atomicJson(acceptanceFile, { status: 'blocked', task: o.task, attempt: o.attempt, reason: error.message });
+    throw error;
+  }
+  const reportHashes = seals.reportHashes;
   const briefText = readFileSync(briefFile, 'utf8') +
     `\n\n## Verification dispatch\nRead ${contextFile} before reviewing.\n` +
     `Context SHA-256: ${context.contextSha256}\n` +
@@ -254,8 +276,16 @@ export async function reviewTask(options, { runRole = dispatch } = {}) {
     try {
       assert(statSync(file).size <= MAX_REPORT_BYTES, 'review_report_too_large');
       const bytes = readFileSync(file);
+      const digest = hash(bytes);
+      if (reportHashes[i] === null) {
+        assert(!o.checkOnly, 'review_original_hash_missing');
+        // Pin even rejected/invalid sealed reports before validation or the next dispatch.
+        // Later blocked results and process restarts must not reset the original bytes.
+        reportHashes[i] = digest;
+        atomicJson(sealsFile, seals);
+      }
+      assert(reportHashes[i] === digest, 'sealed_review_changed');
       records.push(validateReport(parseReport(bytes.toString('utf8')), context, `review-${i + 1}`, root));
-      reportHashes[i] = hash(bytes);
     } catch (error) {
       problems.push(`review-${i + 1}: ${error.message}`);
     }
@@ -266,7 +296,8 @@ export async function reviewTask(options, { runRole = dispatch } = {}) {
     assert(readFileSync(generatedBrief, 'utf8') === briefText, 'generated_brief_changed');
     const after = contextFor(o).context;
     assert(after.contextSha256 === context.contextSha256, 'work_changed_during_review');
-    // Recheck both artifacts after both sessions: a later worker cannot silently replace evidence.
+    assert(JSON.stringify(json(sealsFile)) === JSON.stringify(seals), 'review_seals_changed');
+    // Recheck both artifacts against their persisted first-observed hashes.
     for (let i = 0; i < reportFiles.length; i++) {
       const file = reportFiles[i];
       assert(sealed(file), `review-${i + 1}_not_sealed`);
@@ -279,13 +310,17 @@ export async function reviewTask(options, { runRole = dispatch } = {}) {
     problems.push(error.message);
   }
   const status = problems.length || records.length !== 2 ? 'blocked' :
-    records.some((r) => r.verdict === 'blocked') ? 'blocked' :
+    // Unavailable verification is not an implementation defect, even if the reviewer
+    // incorrectly labels the overall verdict reject. Evidence takes precedence.
+    records.some((r) => r.verdict === 'blocked' || r.checks.some((c) => c.status === 'blocked') ||
+      r.visual.status === 'blocked') ? 'blocked' :
     records.some((r) => r.verdict === 'reject') ? 'rework' : 'accepted';
   const result = {
     schemaVersion: 1, status, task: o.task, attempt: o.attempt, commit: context.commit,
     contextSha256: context.contextSha256, visualRequired: context.visual.required,
     reviews: records.map((r) => ({ reviewer: r.reviewer, verdict: r.verdict, summary: r.summary })),
     problems, reports: reportFiles.map((p) => path.relative(root, p)),
+    reviewSeals: path.relative(root, sealsFile),
     acceptance: path.relative(root, acceptanceFile),
   };
   atomicJson(acceptanceFile, result);

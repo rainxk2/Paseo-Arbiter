@@ -64,6 +64,9 @@ An image inspection that discovers a real defect produces a reject verdict and v
 
 Accept only if every check passed and required visual inspection passed. Reject for demonstrated
 defects/material risks. Block for missing access, incomplete evidence, or an unresolved requirement.
+A blocked required check or visual inspection takes precedence over a `reject` verdict in the
+final result: return `blocked`, not implementation `rework`, even when another review found a defect.
+Do not spend an implementation attempt fixing unavailable browser, image, or test access.
 Keep the summary under 2,000 characters; the lead sees a bounded excerpt and artifact paths.
 
 ## Visual evidence quality
@@ -85,6 +88,16 @@ enforce filesystem isolation or eliminate correlated errors when both use Luna.
 Write artifacts first, then the completed Markdown report, then `<report>.done` last. Do not edit
 any sealed report or another review's artifacts. The context and generated review brief are immutable
 within an attempt. Changed code, requirements, or policy require a new attempt and fresh reviews.
+
+The helper owns `review-seals[-aN].json`, bound to the attempt and review context. It records each
+sealed report's SHA-256 when first observed, before validation or the next reviewer dispatch, and
+never replaces that hash on later evaluations. This includes rejected or invalid sealed reports.
+Do not create, edit, or delete this ledger. Both normal resume and `--check-only` compare current
+reports with these original hashes, independently of the replaceable acceptance summary.
+`--check-only` cannot establish a missing hash. Missing, malformed, or mismatched ledgers block
+verification; legacy attempts without a ledger require a new attempt rather than rebaselining old
+reports. The ledger is a protocol integrity record, not protection against an actor able to rewrite
+both reports and the ledger on the filesystem.
 
 The code writes `acceptance[-aN].json` and prints a compact result. Exit zero means `accepted`;
 nonzero means `blocked` or `rework`. Full reports and evidence remain available on disk. The

@@ -1,0 +1,7 @@
+extends: ./electron-builder.yml
+win:
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64

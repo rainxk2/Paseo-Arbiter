@@ -188,7 +188,7 @@ and it decides that from files on disk -- never from what an agent says about it
 
 ```text
 node LOOP --problem <file> --repo <path> [--project <name>]
-          [--max-judgements 3] [--judgement-timeout 60m] [--run-timeout 90m]
+          [--max-judgements 3] [--judgement-timeout <duration>] [--run-timeout <duration>]
 node LOOP --detach --from-judgement <absolute-dir> --problem <file> --repo <path> [--project <name>]
 node LOOP --detach --from-plan <absolute-file> --repo <path> [--project <name>]
 ```
@@ -354,21 +354,19 @@ from treating an ephemeral task worktree as its repository. The `weak-bedbug` in
 reason this is explicit: a chain run against a worktree created `Committee/weak-bedbug/`,
 `Orchestration/weak-bedbug/`, and `pins/weak-bedbug/` namespace trees.
 
-`--judgement-timeout` and `--run-timeout` are deadlines for driver-run Arbiter and orchestrator
-stages. Route A's first judgement is run by a person in the invoking session, not by a driver stage
-timer; after finalization, its adopted continuation and any reopened judgements are driver-run.
+`--judgement-timeout` is the deadline for driver-run Arbiter stages. Orchestrator stages have no
+default time limit; `--run-timeout` adds one when explicitly passed. Route A's first judgement is
+run by a person in the invoking session, not by a driver stage timer; after finalization, its
+adopted continuation and any reopened judgements are driver-run.
 
 The judgement deadline is hard. The driver's nested-agent liveness probe only keeps an idle
 arbiter from being failed early while its members are still working; it never extends the
 deadline. When the deadline fires the chain ends `failed` with the arbiter and any members left
 running — nothing archives them — so a live judgement keeps spending tokens until someone runs the
-committee script's `--stop-round`. The default scales with the seat file's `maxRounds`: twenty
-minutes a round, so `60m` at the default cap of 3 (unchanged from before the cap was
-configurable), `100m` at 5, `200m` at 10. That budget is what real rounds have taken; it is not the
-worst case. The arithmetic behind the operator's duty to raise it: a judgement can take
-cap × (the per-round member ceiling, `45m` by default, plus roughly `10m` of Arbiter reading and
-writing between rounds) plus D1 and the close — about `165m` at cap 3 and `550m` at cap 10 — so a
-judgement whose rounds are expected to run near the member ceiling must be started with an explicit
+committee script's `--stop-round`. The default scales with the seat file's `maxRounds`: 55 minutes
+per round, so `165m` at the default cap of 3, `275m` at 5, and `550m` at 10. That allows the
+per-round member ceiling (`45m`) plus roughly ten minutes of Arbiter work; D1 and the close may
+need more time. A judgement expected to exceed that budget needs an explicit
 `--judgement-timeout` (`9h` is accepted; durations take `s`, `m`, or `h`). An explicit value is
 never overridden. The plugin's Start tab passes no `--judgement-timeout`, so a plugin-started chain
 always runs on the scaled default. A seat file whose `maxRounds` is invalid fails the driver at

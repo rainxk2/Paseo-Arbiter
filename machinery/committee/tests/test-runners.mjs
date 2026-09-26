@@ -2575,6 +2575,7 @@ section("every launch rides the bridge: config boundaries, payload threading, an
       "sleep",
       "IDLE_GRACE_MS",
       "PERMISSION_GRACE_MS",
+      "Date",
       `${lift(loop, "runDriver")}; return runDriver;`,
     )(
       overrides.assertPromptSane ?? (() => ({ ok: true })),
@@ -2601,6 +2602,7 @@ section("every launch rides the bridge: config boundaries, payload threading, an
       async () => { throw new Error("completion should see isDone first"); },
       30000,
       15000,
+      overrides.Date ?? Date,
     );
   const runDriver = makeRunDriver();
   const stageArgs = (cfg, prompt = "driver prompt") => ({
@@ -2632,6 +2634,20 @@ section("every launch rides the bridge: config boundaries, payload threading, an
   eq(cliDriverCalls, 0, "a fast-off loop stage never touches paseo run");
   const offDriverLaunch = driverLaunches[driverLaunches.length - 1];
   check(offDriverLaunch && offDriverLaunch.options.fast === false, "the fast-off stage payload records fast as explicitly off");
+
+  let clockMs = 0;
+  const delayedDriver = makeRunDriver({
+    Date: { now: () => clockMs },
+    launchFastAgent: async () => {
+      clockMs = 91 * 60000;
+      return { agentId: "long-driver-agent" };
+    },
+  });
+  const longStage = { ...stageArgs(offCfg), kind: "orchestrator", timeout: null };
+  check((await delayedDriver(longStage)).ok, "the Orchestrator survives beyond the former 90-minute default");
+  clockMs = 0;
+  eq((await delayedDriver({ ...longStage, timeout: "90m" })).reason, "timeout",
+    "an explicitly requested 90-minute limit still stops the stage");
 
   // The same brake in front of the driver's own stages. An arbiter launched into 0.8 GB free is the
   // launch that took the machine down.
@@ -2991,6 +3007,7 @@ section("every launch rides the bridge: config boundaries, payload threading, an
 section("loop — the judgement deadline scales with the round cap, and an explicit one is never overridden");
 {
   const s = src("arbiter-loop/loop-run.mjs");
+  check(/const DEFAULT_RUN_TIMEOUT = null;/.test(s), "the loop Orchestrator has no default time limit");
   const perRound = /const JUDGEMENT_MINUTES_PER_ROUND = (\d+);/.exec(s);
   // 45m member ceiling + ~10m of Arbiter work between rounds: the guide's own arithmetic. A
   // reviewer showed twenty (the old flat 60m spread over cap 3) killed a live ten-round judgement
@@ -3006,15 +3023,27 @@ section("loop — the judgement deadline scales with the round cap, and an expli
   const parseArgs = new Function(
     "DEFAULT_MAX_JUDGEMENTS", "DEFAULT_JUDGEMENT_TIMEOUT", "DEFAULT_RUN_TIMEOUT", "fail",
     `${lift(s, "parseArgs")}; return parseArgs;`,
-  )(3, "60m", "90m", (reason) => { throw new Error(reason); });
+  )(3, "60m", null, (reason) => { throw new Error(reason); });
   const plain = parseArgs(["--problem", "p.md", "--repo", "r"]);
   eq(plain.judgementTimeout, "60m", "without the flag the parsed default is 60m");
+  eq(plain.runTimeout, null, "the Orchestrator has no default working-time limit");
+  eq(parseArgs(["--run-timeout", "2h"]).runTimeout, "2h", "an explicit Orchestrator limit remains available");
   check(!plain.judgementTimeoutExplicit, "  and it is not marked explicit");
   const explicit = parseArgs(["--problem", "p.md", "--repo", "r", "--judgement-timeout", "5m"]);
   eq(explicit.judgementTimeout, "5m", "the flag sets the deadline");
   eq(explicit.judgementTimeoutExplicit, true, "  and marks it explicit");
   eq(parseArgs(["--problem", "p.md", "--repo", "r", "--preflight-complete"]).preflightComplete,
     true, "an attended interview can explicitly hand off to the autonomous driver");
+
+  const role = src("orchestration/run-role.mjs");
+  check(/const DEFAULT_TIMEOUT = null;/.test(role), "standalone roles have no default time limit");
+  const parseRoleArgs = new Function("DEFAULT_TIMEOUT", "fail", `${lift(role, "parseArgs")}; return parseArgs;`)(
+    null, (reason) => { throw new Error(reason); },
+  );
+  eq(parseRoleArgs([]).timeout, null, "standalone Orchestration roles have no default working-time limit");
+  eq(parseRoleArgs(["--timeout", "2h"]).timeout, "2h", "an explicit role limit remains available");
+  check(/const deadlineMs = o\.timeout === null \? Infinity : Date\.now\(\) \+ parseDuration\(o\.timeout\);/.test(lift(role, "modeRun")),
+    "role completion receives an unbounded deadline when no timeout was requested");
 
   const resolveSource = [
     "const JUDGEMENT_MINUTES_PER_ROUND = 20;",
@@ -3432,7 +3461,7 @@ section("runners — the memory brake stands between the stagger and the deadlin
   ]) {
     const stagger = body.indexOf("staggerSameProvider(");
     const brake = body.indexOf("awaitMemoryHeadroom(");
-    const deadline = body.indexOf("const deadlineMs = Date.now()");
+    const deadline = body.indexOf("const deadlineMs =");
     check(stagger >= 0 && brake > stagger, `the ${name} checks memory after the provider stagger`, `${stagger} ${brake}`);
     check(brake >= 0 && deadline > brake, `  and before the deadline, so the wait is not billed to the worker`, `${brake} ${deadline}`);
   }

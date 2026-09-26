@@ -747,7 +747,7 @@ function SlotCard({
  *
  * A top-level key in seats.json rather than a seat, so it gets a card of its own beside the slot
  * cards instead of a slot: the seat runner refuses a round above it by name, and the loop driver's
- * default judgement deadline is twenty minutes per round of it. The same Applied / Not Applied
+ * default judgement deadline is 55 minutes per round of it. The same Applied / Not Applied
  * badge as a slot card, because the file is the truth and the badge says whether it matches.
  */
 function RoundCapCard({ value, styles, theme, onSaved }: { value: number; styles: Styles; theme: PluginTheme; onSaved: () => void }) {
@@ -781,7 +781,7 @@ function RoundCapCard({ value, styles, theme, onSaved }: { value: number; styles
       <Text style={styles.muted}>
         The most rounds one judgement may run. The runner refuses a round above it; the Arbiter may
         end earlier once the seats agree. Frozen per judgement at its first round, so a change
-        applies to the next judgement. The loop's default judgement deadline is twenty minutes per
+        applies to the next judgement. The loop's default judgement deadline is 55 minutes per
         round of this cap.
       </Text>
       <View style={styles.row}>

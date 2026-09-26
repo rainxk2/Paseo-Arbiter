@@ -480,6 +480,10 @@ The orchestrator never runs the agent CLI itself. It calls the runner, which rea
 `~/.committee/roles.json`, resolves each role's provider and model, and returns only role-level
 answers:
 
+Finder, implementer, and reviewer have no default working-time limit. Pass `--timeout <duration>`
+to a runner call only when that role needs an explicit deadline. Launch, permission, idle, and
+memory safeguards still apply.
+
 ```text
 node RUNNER --dir RUNDIR --run 1 --role finder      --task f001 --brief findings/f001-auth.brief.md
 node RUNNER --dir RUNDIR --run 1 --role implementer --task t001 --brief tasks/t001/brief.md --repo <repo> --worktree

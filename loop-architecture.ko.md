@@ -373,9 +373,9 @@ Driver는 분리 실행 전에 인계 대상을 검증한다. 전달된 경로�
 
 Committee 단계 완료 조건은 terminal 파일과 ready 마커가 함께 있는 것이다.
 단계가 terminal을 쓴 뒤 실패하면 Driver는 최대 30초 동안 마커를 다시 확인한다.
-끝내 준비되지 않으면 terminal을 버리고 체인 로그에 이름을 기록한다. 단계별 제한
-시간은 Driver가 실행한 단계에 적용한다. 경로 A의 대화 소유 판단에는 사람이
-관여하므로 Driver 타이머를 적용하지 않는다.
+끝내 준비되지 않으면 terminal을 버리고 체인 로그에 이름을 기록한다. Driver가 실행한
+Committee 단계에는 제한 시간이 있지만 Orchestration 단계에는 기본 제한 시간이 없다.
+경로 A의 대화 소유 판단에는 사람이 관여하므로 Driver 타이머를 적용하지 않는다.
 
 분리 실행 경계에서 Driver는 `PASEO_CLI`는 유지하고 `PASEO_AGENT_ID`,
 `PASEO_AGENT_CWD`, `PASEO_WORKSPACE_ID`를 제거한다. 호출 대화에 묶인 부모 관계,
@@ -392,15 +392,16 @@ Committee 단계 완료 조건은 terminal 파일과 ready 마커가 함께 있�
 
 ```text
 node loop-run.mjs --problem <file> --repo <path> [--project <name>]
-                  [--max-judgements 3] [--judgement-timeout 60m] [--run-timeout 90m]
+                  [--max-judgements 3] [--judgement-timeout <duration>] [--run-timeout <duration>]
 node loop-run.mjs --detach --from-judgement <absolute-dir> --problem <file> --repo <path> [--project <name>]
 node loop-run.mjs --detach --from-plan <absolute-file> --repo <path> [--project <name>]
 ```
 
-`--judgement-timeout`의 기본값은 좌석 파일 `maxRounds`의 라운드당 20분이다.
-기본 상한 3이면 `60m`이며 엄격한 제한 시간이다. arbiter-loop 스킬에는 최악의
+`--judgement-timeout`의 기본값은 좌석 파일 `maxRounds`의 라운드당 55분이다.
+기본 상한 3이면 `165m`이며 엄격한 제한 시간이다. arbiter-loop 스킬에는 최악의
 소요 시간 계산과 라운드가 길어질 것으로 예상할 때 운영자가 값을 늘려야 한다는
 책임이 적혀 있다.
+`--run-timeout`을 따로 지정하지 않으면 Orchestrator 단계에는 작업 시간 제한이 없다.
 
 Driver는 에이전트 두 종류를 시작하고 그 사이에 파일을 읽는다. Committee 스킬을
 따르는 **Arbiter**, Orchestration 스킬을 따르는 **Orchestrator**다. Driver는

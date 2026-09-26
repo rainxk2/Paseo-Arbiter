@@ -2,7 +2,7 @@
 // The loop driver: committee → orchestration → committee, until something ships or a brake fires.
 //
 //   node loop-run.mjs --problem <file> --repo <path> [--project <name>]
-//                     [--max-judgements 3] [--judgement-timeout 60m] [--run-timeout 90m]
+//                     [--max-judgements 3] [--judgement-timeout <duration>] [--run-timeout <duration>]
 //                     [--from-judgement <absolute-dir>]
 //   node loop-run.mjs --from-plan <absolute-file> --repo <path> [--project <name>] ...
 //
@@ -66,7 +66,7 @@ const DEFAULT_MAX_JUDGEMENTS = 3;
 // of ten while its members were alive. The deadline is hard and the liveness probe never extends it.
 const JUDGEMENT_MINUTES_PER_ROUND = 55;
 const DEFAULT_JUDGEMENT_TIMEOUT = "60m";
-const DEFAULT_RUN_TIMEOUT = "90m";
+const DEFAULT_RUN_TIMEOUT = null;
 
 function defaultJudgementTimeout(cap) {
   return `${JUDGEMENT_MINUTES_PER_ROUND * cap}m`;
@@ -435,7 +435,7 @@ async function runDriver({ kind, prompt, cwd, progressDir = cwd, workspace = nul
   if (!headroom.ok) {
     return { ok: false, reason: headroom.reason, detail: String(headroom.detail || "").slice(0, 400) };
   }
-  const deadlineMs = Date.now() + parseDuration(timeout);
+  const deadlineMs = timeout === null ? Infinity : Date.now() + parseDuration(timeout);
   // Every stage launches through the payload-file bridge: the prompt never crosses a shell or a
   // command line. A bridge failure is a named failure — there is deliberately NO fallback to the
   // CLI, because a silent fallback would reintroduce every command-line constraint unpredictably.

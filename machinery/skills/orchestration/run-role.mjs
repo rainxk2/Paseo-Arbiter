@@ -56,7 +56,7 @@ async function launchFastAgent(options, dependencies) {
 
 const ROLES = ["finder", "implementer", "reviewer"];
 const STUB_MARKER = "<!-- orchestration role stub";
-const DEFAULT_TIMEOUT = "45m";
+const DEFAULT_TIMEOUT = null;
 
 // Every role can finish its own output; provider permissions are observed through the agent state.
 // The worker writes its sealed output directly, and this runner waits on that file.
@@ -1440,7 +1440,7 @@ async function modeRun(o) {
       detail: `the launch reservation was taken over while waiting ${headroom.waitedMs || 0} ms for memory; no agent was created`,
     });
   }
-  const deadlineMs = Date.now() + parseDuration(o.timeout);
+  const deadlineMs = o.timeout === null ? Infinity : Date.now() + parseDuration(o.timeout);
 
   // Every role launches through the payload-file bridge: the prompt never crosses a shell or a
   // command line, and `fast` rides the payload as a feature flag rather than choosing a path. A

@@ -376,8 +376,9 @@ second time. The adopted judgement counts against `--max-judgements` as iteratio
 
 The committee-stage readiness gate requires the terminal and ready marker together. If a driver
 stage fails after its terminal appears, the driver re-polls for the marker for a bounded 30-second
-grace. If it still is not ready, the terminal is discarded and named in the chain log. Stage
-deadlines cover driver-run stages; a Route-A session judgement has a person, not a driver timer.
+grace. If it still is not ready, the terminal is discarded and named in the chain log. The
+judgement deadline covers driver-run committee stages; orchestrator stages have no default time
+limit. A Route-A session judgement has a person, not a driver timer.
 
 At the detached boundary, the driver removes `PASEO_AGENT_ID`, `PASEO_AGENT_CWD`, and
 `PASEO_WORKSPACE_ID`, while keeping `PASEO_CLI`. Those caller-binding values would carry the
@@ -394,14 +395,15 @@ Code already owns that name for its recurring-interval skill.
 
 ```text
 node loop-run.mjs --problem <file> --repo <path> [--project <name>]
-                  [--max-judgements 3] [--judgement-timeout 60m] [--run-timeout 90m]
+                  [--max-judgements 3] [--judgement-timeout <duration>] [--run-timeout <duration>]
 node loop-run.mjs --detach --from-judgement <absolute-dir> --problem <file> --repo <path> [--project <name>]
 node loop-run.mjs --detach --from-plan <absolute-file> --repo <path> [--project <name>]
 ```
 
-`--judgement-timeout` defaults to twenty minutes per round of the seat file's `maxRounds` — `60m`
+`--judgement-timeout` defaults to 55 minutes per round of the seat file's `maxRounds` — `165m`
 at the default cap of 3 — and is a hard deadline; the arbiter-loop skill carries the worst-case
 arithmetic and the operator's duty to raise it for a judgement expected to run its rounds long.
+`--run-timeout` is optional; without it, the Orchestrator stage has no working-time deadline.
 
 It spawns two kinds of agent and reads files between them: an **arbiter** following the committee
 skill, and an **orchestrator** following the orchestration skill. It makes no judgements of its

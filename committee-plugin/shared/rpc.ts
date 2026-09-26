@@ -121,7 +121,7 @@ const WorkflowSkillsSchema = z.object({ grillMe: z.boolean(), ponytail: z.boolea
 /**
  * The committee's round cap: a top-level `maxRounds` in seats.json beside the seats, an integer from
  * 3 to 10, absent meaning 3. The seat runner refuses a round above it by name and freezes it per
- * judgement at the first round; the loop driver's default judgement deadline is twenty minutes per
+ * judgement at the first round; the loop driver's default judgement deadline is 55 minutes per
  * round of it. The range is the transport's `assertMaxRounds` range, repeated here because a plugin
  * cannot import the machinery's library.
  */

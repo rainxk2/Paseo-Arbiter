@@ -1,0 +1,326 @@
+#!/usr/bin/env node
+// Deterministic tests only: isolated Git fixtures and fake reviewer dispatches. No API calls.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, copyFileSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { TEST_ROOTS } from './test-roots.mjs';
+
+const MODULE = path.join(TEST_ROOTS.skills, 'orchestration', 'review-task.mjs');
+const { visualRequirement, validatePolicy, parseReport, reviewArguments, reviewTask } = await import(pathToFileURL(MODULE));
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+function fixture(t, { file = 'server.mjs', frontend = false, visualRequested = false } = {}) {
+  const root = mkdtempSync(path.join(tmpdir(), 'arbiter-verification-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'repo');
+  const dir = path.join(root, 'runs', 'run-001');
+  const taskDir = path.join(dir, 'tasks', 't001');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(taskDir, { recursive: true });
+  git(repo, 'init', '-q');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
+  git(repo, 'config', 'user.name', 'Verification Test');
+  writeFileSync(path.join(repo, 'README.md'), '# fixture\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'base');
+  const baseCommit = git(repo, 'rev-parse', 'HEAD');
+  mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+  writeFileSync(path.join(repo, file), 'export const value = 1;\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'change');
+  writeFileSync(path.join(taskDir, '.worktree'), repo + '\n');
+  writeFileSync(path.join(taskDir, 'brief.md'), '# Change fixture\nRequired behavior stays intact.\n');
+  const policy = { schemaVersion: 1, baseCommit, frontend, visualRequested, checks: [{ id: 'targeted-test', description: 'Run the targeted behavior test.' }] };
+  writeFileSync(path.join(taskDir, 'verification.json'), JSON.stringify(policy));
+  const options = { dir, run: 1, task: 't001', brief: 'tasks/t001/brief.md', attempt: 1 };
+  return { root, repo, dir, taskDir, policy, options, calls: [] };
+}
+
+function fakeReviewer(f, alter = () => {}) {
+  return async (args, logfile) => {
+    f.calls.push(args);
+    assert.equal(args[args.indexOf('--role') + 1], 'reviewer');
+    assert.equal(args.includes('--model'), false);
+    const n = args.includes('--independent') ? 2 : 1;
+    const attempt = Number(args[args.indexOf('--attempt') + 1]);
+    const tag = attempt === 1 ? '' : `-a${attempt}`;
+    const context = JSON.parse(readFileSync(path.join(f.taskDir, `review-context${tag}.json`), 'utf8'));
+    const brief = readFileSync(path.join(f.dir, args[args.indexOf('--brief') + 1]), 'utf8');
+    assert.match(brief, /Verification dispatch/);
+    const evidenceDir = path.join(f.taskDir, `evidence-${n}${tag}`);
+    mkdirSync(evidenceDir, { recursive: true });
+    const artifact = (name, bytes) => {
+      const full = path.join(evidenceDir, name);
+      writeFileSync(full, bytes);
+      return { path: path.relative(f.dir, full), sha256: sha(bytes) };
+    };
+    const record = {
+      schemaVersion: 1, task: 't001', attempt, commit: context.commit,
+      contextSha256: context.contextSha256, reviewer: `review-${n}`, verdict: 'accept', summary: 'Required checks passed.',
+      checks: context.checks.map((c) => ({ id: c.id, status: 'pass', observation: 'Executed targeted test; exit 0.', evidence: artifact(`${c.id}.log`, 'test passed\n') })),
+      visual: context.visual.required ? { status: 'pass', observation: 'Inspected the rendered fixture.', images: [{ ...artifact('render.png', PNG), observation: 'Fixture frame is visible.' }] } : { status: 'not-required', images: [] },
+    };
+    await alter(record, n, context, artifact);
+    const output = path.join(f.taskDir, `review-${n}${tag}.md`);
+    writeFileSync(output, '# Review\n\n```orchestration-review\n' + JSON.stringify(record) + '\n```\n');
+    writeFileSync(`${output}.done`, 'done\n');
+    writeFileSync(logfile, 'fake dispatch\n');
+    return 0;
+  };
+}
+
+for (const file of ['src/Form.tsx', 'ui/dialog.ts', 'client/main.ts', 'index.html', 'app.css', 'scene.tmx', 'assets/house.png', 'view.vue', 'widget.svelte', 'styles/theme.scss', 'WINDOW.JPG', 'art.svg']) {
+  test(`visual detection: ${file}`, () => assert.equal(visualRequirement({}, [file]).required, true));
+}
+test('backend-only changes do not force visual review', () => assert.equal(visualRequirement({}, ['server/api.mjs', 'tests/api.test.mjs']).required, false));
+test('explicit visual-only request requires inspection with no changed files', () => assert.deepEqual(visualRequirement({ visualRequested: true }, []), { required: true, reasons: ['user-requested'] }));
+test('frontend declaration covers unconventional file layouts', () => assert.equal(visualRequirement({ frontend: true }, ['game/runtime.lua']).required, true));
+
+test('policy refuses ambiguous booleans, missing checks, duplicate IDs and non-SHA bases', () => {
+  const p = { schemaVersion: 1, baseCommit: 'a'.repeat(40), frontend: false, visualRequested: false, checks: [{ id: 'test', description: 'test' }] };
+  assert.equal(validatePolicy(p), p);
+  for (const mutation of [{ frontend: 'false' }, { checks: [] }, { checks: [{ description: 'missing ID' }] }, { checks: [p.checks[0], p.checks[0]] }, { baseCommit: 'main' }]) {
+    assert.throws(() => validatePolicy({ ...p, ...mutation }));
+  }
+});
+
+test('parser rejects prose, duplicate blocks, stubs and malformed JSON', () => {
+  for (const text of ['Not accepted yet.', '<!-- orchestration role stub: replace before completion -->', '```orchestration-review\n{\n```', '```orchestration-review\n{}\n```\n```orchestration-review\n{}\n```']) assert.throws(() => parseReport(text));
+  assert.deepEqual(parseReport('```orchestration-review\r\n{}\r\n```\r\n'), {});
+});
+
+test('two configured reviewer slots execute without a third model or lead turn', async (t) => {
+  const f = fixture(t);
+  const result = await reviewTask(f.options, { runRole: fakeReviewer(f) });
+  assert.equal(result.status, 'accepted');
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[0].includes('--independent'), false);
+  assert.equal(f.calls[1].includes('--independent'), true);
+  assert.equal(result.visualRequired, false);
+});
+
+test('frontend diffs require real image artifacts from both reviewers', async (t) => {
+  const f = fixture(t, { file: 'src/Card.tsx' });
+  const result = await reviewTask(f.options, { runRole: fakeReviewer(f) });
+  assert.equal(result.status, 'accepted'); assert.equal(result.visualRequired, true);
+});
+
+test('explicit visual request activates checks on a backend change', async (t) => {
+  const f = fixture(t, { visualRequested: true });
+  assert.equal((await reviewTask(f.options, { runRole: fakeReviewer(f) })).visualRequired, true);
+});
+
+for (const [name, alter, expected] of [
+  ['skipped visual', (r) => { r.visual = { status: 'not-required', images: [] }; }, 'required_visual_check_skipped'],
+  ['missing images', (r) => { r.visual.images = []; }, 'visual_evidence_missing'],
+  ['DOM text disguised as an image', (r, n, c, artifact) => { r.visual.images = [{ ...artifact('fake.png', 'DOM snapshot only'), observation: 'not an image' }]; }, 'visual_artifact_not_image'],
+  ['incorrect image hash', (r) => { r.visual.images[0].sha256 = '0'.repeat(64); }, 'artifact_hash_mismatch'],
+  ['missing check coverage', (r) => { r.checks = []; }, 'review_check_coverage_incomplete'],
+  ['accept with blocked check', (r) => { r.checks[0].status = 'blocked'; }, 'accept_with_unpassed_checks'],
+  ['wrong commit', (r) => { r.commit = '0'.repeat(40); }, 'review_commit_mismatch'],
+  ['wrong attempt', (r) => { r.attempt = 99; }, 'review_task_or_attempt_mismatch'],
+  ['wrong context', (r) => { r.contextSha256 = '0'.repeat(64); }, 'review_context_mismatch'],
+  ['wrong reviewer identity', (r) => { r.reviewer = 'review-7'; }, 'reviewer_identity_mismatch'],
+]) {
+  test(`fails closed: ${name}`, async (t) => {
+    const f = fixture(t, { frontend: true });
+    const result = await reviewTask(f.options, { runRole: fakeReviewer(f, alter) });
+    assert.equal(result.status, 'blocked');
+    assert.match(result.problems.join('\n'), new RegExp(expected));
+  });
+}
+
+test('an explicit visual failure produces rework, not approval', async (t) => {
+  const f = fixture(t, { frontend: true });
+  const result = await reviewTask(f.options, { runRole: fakeReviewer(f, (r) => { r.visual.status = 'fail'; r.verdict = 'reject'; }) });
+  assert.equal(result.status, 'rework');
+});
+
+test('review-1 rejection still gets review-2; no automatic merge', async (t) => {
+  const f = fixture(t);
+  const result = await reviewTask(f.options, { runRole: fakeReviewer(f, (r, n) => { if (n === 1) { r.verdict = 'reject'; r.checks[0].status = 'fail'; } }) });
+  assert.equal(result.status, 'rework'); assert.equal(f.calls.length, 2);
+});
+
+test('unavailable visual access is blocked without pretending to inspect images', async (t) => {
+  const f = fixture(t, { frontend: true });
+  const result = await reviewTask(f.options, { runRole: fakeReviewer(f, (r) => { r.verdict = 'blocked'; r.visual = { status: 'blocked', images: [], observation: 'No image tool.' }; }) });
+  assert.equal(result.status, 'blocked');
+});
+
+test('check-only and resume reuse sealed reports without API calls', async (t) => {
+  const f = fixture(t);
+  await reviewTask(f.options, { runRole: fakeReviewer(f) });
+  for (const checkOnly of [true, false]) {
+    assert.equal((await reviewTask({ ...f.options, checkOnly }, { runRole: async () => assert.fail('unexpected dispatch') })).status, 'accepted');
+  }
+});
+
+test('unsealed output stops safely instead of launching another reviewer', async (t) => {
+  const f = fixture(t);
+  let calls = 0;
+  const result = await reviewTask(f.options, { runRole: async () => { calls++; return 1; } });
+  assert.equal(result.status, 'blocked'); assert.equal(calls, 1);
+});
+
+test('evidence tampering after approval fails check-only', async (t) => {
+  const f = fixture(t);
+  await reviewTask(f.options, { runRole: fakeReviewer(f) });
+  writeFileSync(path.join(f.taskDir, 'evidence-1', 'targeted-test.log'), 'changed');
+  const result = await reviewTask({ ...f.options, checkOnly: true });
+  assert.equal(result.status, 'blocked');
+});
+
+test('changed commit invalidates an earlier acceptance record', async (t) => {
+  const f = fixture(t);
+  await reviewTask(f.options, { runRole: fakeReviewer(f) });
+  writeFileSync(path.join(f.repo, 'server.mjs'), 'export const value = 2;\n');
+  git(f.repo, 'add', '.'); git(f.repo, 'commit', '-qm', 'new change');
+  await assert.rejects(() => reviewTask({ ...f.options, checkOnly: true }), /context_changed/);
+  assert.equal(JSON.parse(readFileSync(path.join(f.taskDir, 'acceptance.json'))).status, 'blocked');
+});
+
+test('changed policy or brief cannot reuse old approvals', async (t) => {
+  const f = fixture(t);
+  await reviewTask(f.options, { runRole: fakeReviewer(f) });
+  writeFileSync(path.join(f.taskDir, 'brief.md'), '# Different requirement\n');
+  await assert.rejects(() => reviewTask({ ...f.options, checkOnly: true }), /context_changed/);
+});
+
+test('dirty code during review blocks acceptance', async (t) => {
+  const f = fixture(t);
+  const result = await reviewTask(f.options, { runRole: fakeReviewer(f, (r, n) => { if (n === 2) writeFileSync(path.join(f.repo, 'server.mjs'), 'dirty'); }) });
+  assert.equal(result.status, 'blocked'); assert.match(result.problems.join('\n'), /worktree_not_clean/);
+});
+
+test('a sealed report cannot be changed by the later reviewer', async (t) => {
+  const f = fixture(t);
+  const result = await reviewTask(f.options, { runRole: fakeReviewer(f, (r, n) => {
+    if (n === 2) {
+      const first = path.join(f.taskDir, 'review-1.md');
+      writeFileSync(first, readFileSync(first, 'utf8').replace('Required checks passed.', 'Changed after sealing.'));
+    }
+  }) });
+  assert.equal(result.status, 'blocked'); assert.match(result.problems.join('\n'), /sealed_review_changed/);
+});
+
+test('rework outputs retain attempt identity and reuse the existing worktree', async (t) => {
+  const f = fixture(t);
+  await reviewTask(f.options, { runRole: fakeReviewer(f) });
+  writeFileSync(path.join(f.repo, 'server.mjs'), 'export const value = 3;\n');
+  git(f.repo, 'add', '.'); git(f.repo, 'commit', '-qm', 'rework');
+  writeFileSync(path.join(f.taskDir, 'rework-1.md'), '# Correct fixture\n');
+  const result = await reviewTask({ ...f.options, attempt: 2, brief: 'tasks/t001/rework-1.md' }, { runRole: fakeReviewer(f) });
+  assert.equal(result.status, 'accepted');
+  assert.equal(result.attempt, 2);
+  assert.match(result.reports[1], /review-2-a2\.md$/);
+  assert.equal(f.calls.some((a) => a.includes('--worktree')), false);
+});
+
+test('missing policy and dirty initial worktrees refuse before dispatch', async (t) => {
+  const f = fixture(t);
+  writeFileSync(path.join(f.repo, 'untracked.txt'), 'not reviewed');
+  await assert.rejects(() => reviewTask(f.options, { runRole: async () => assert.fail('dispatched') }), /worktree_not_clean/);
+  rmSync(path.join(f.repo, 'untracked.txt'));
+  rmSync(path.join(f.taskDir, 'verification.json'));
+  await assert.rejects(() => reviewTask(f.options, { runRole: async () => assert.fail('dispatched') }));
+});
+
+test('artifacts outside the run cannot satisfy checks', async (t) => {
+  const f = fixture(t);
+  const outside = path.join(f.root, 'outside.log'); writeFileSync(outside, 'test passed\n');
+  const result = await reviewTask(f.options, { runRole: fakeReviewer(f, (r) => {
+    r.checks[0].evidence.path = path.relative(f.dir, outside);
+  }) });
+  assert.equal(result.status, 'blocked'); assert.match(result.problems.join('\n'), /artifact_outside_run/);
+});
+
+test('check-only CLI returns compact JSON and does not import or invoke run-role', async (t) => {
+  const f = fixture(t);
+  await reviewTask(f.options, { runRole: fakeReviewer(f) });
+  const args = ['--dir', f.dir, '--run', '1', '--task', 't001', '--brief', f.options.brief, '--check-only'];
+  const result = spawnSync(process.execPath, [MODULE, ...args], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(JSON.parse(result.stdout).status, 'accepted');
+  assert.ok(result.stdout.length < 3000);
+});
+
+test('CLI invokes the real subprocess path with two fake runner processes', async (t) => {
+  const f = fixture(t, { frontend: true });
+  await reviewTask(f.options, { runRole: fakeReviewer(f) });
+  for (const n of [1, 2]) {
+    const name = path.join(f.taskDir, `review-${n}.md`);
+    copyFileSync(name, `${name}.fixture`); rmSync(name); rmSync(`${name}.done`);
+  }
+  const bin = path.join(f.root, 'bin'); mkdirSync(bin);
+  const cli = path.join(bin, 'review-task.mjs'); copyFileSync(MODULE, cli);
+  writeFileSync(path.join(bin, 'run-role.mjs'), `
+import { copyFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import path from 'node:path';
+const args = process.argv.slice(2);
+const value = (key) => args[args.indexOf(key) + 1];
+const task = path.join(value('--dir'), 'tasks', value('--task'));
+const n = args.includes('--independent') ? 2 : 1;
+const out = path.join(task, 'review-' + n + '.md');
+copyFileSync(out + '.fixture', out); writeFileSync(out + '.done', 'done');
+appendFileSync(path.join(task, 'fake-calls.log'), JSON.stringify(args) + '\\n');
+console.log(JSON.stringify({ result: 'success' }));
+`);
+  const result = spawnSync(process.execPath, [cli, '--dir', f.dir, '--run', '1', '--task', 't001', '--brief', f.options.brief], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(JSON.parse(result.stdout).status, 'accepted');
+  const calls = readFileSync(path.join(f.taskDir, 'fake-calls.log'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(calls.length, 2); assert.equal(calls[1].includes('--independent'), true);
+});
+
+test('CLI rejects missing and unknown arguments', () => {
+  for (const args of [[], ['--bad'], ['--dir'], ['--dir', '--check-only']]) {
+    const result = spawnSync(process.execPath, [MODULE, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 1); assert.equal(JSON.parse(result.stdout).status, 'blocked');
+  }
+});
+
+test('runner arguments preserve timeout and contain no billing or model override', () => {
+  const args = reviewArguments({ dir: '/tmp/run', run: 1, task: 't001', attempt: 2, timeout: '5m' }, 'tasks/t001/review-brief-a2.md', true);
+  assert.equal(args.includes('--independent'), true);
+  assert.equal(args[args.indexOf('--timeout') + 1], '5m');
+  assert.equal(args.includes('--provider'), false); assert.equal(args.includes('--model'), false);
+});
+
+
+test('symlinked evidence cannot escape the run root', async (t) => {
+  const f = fixture(t);
+  const outside = path.join(f.root, 'outside.log'); writeFileSync(outside, 'test passed\n');
+  const probe = path.join(f.taskDir, 'symlink-probe');
+  try { symlinkSync(outside, probe); rmSync(probe); } catch (error) {
+    if (['EPERM', 'EACCES'].includes(error.code)) { t.skip('File symlinks require privileges on this platform.'); return; }
+    throw error;
+  }
+  const result = await reviewTask(f.options, { runRole: fakeReviewer(f, (r, n) => {
+    const alias = path.join(f.taskDir, `outside-${n}.log`);
+    symlinkSync(outside, alias);
+    r.checks[0].evidence.path = path.relative(f.dir, alias);
+  }) });
+  assert.equal(result.status, 'blocked'); assert.match(result.problems.join('\n'), /artifact_outside_run/);
+});
+
+test('visual-only work with no diff still requires and receives visual review', async (t) => {
+  const f = fixture(t, { visualRequested: true });
+  f.policy.baseCommit = git(f.repo, 'rev-parse', 'HEAD');
+  writeFileSync(path.join(f.taskDir, 'verification.json'), JSON.stringify(f.policy));
+  const result = await reviewTask(f.options, { runRole: fakeReviewer(f) });
+  assert.equal(result.status, 'accepted'); assert.equal(result.visualRequired, true);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(f.taskDir, 'review-context.json'))).changedFiles, []);
+});
+
+test('modified generated brief is refused without another model call', async (t) => {
+  const f = fixture(t);
+  await reviewTask(f.options, { runRole: fakeReviewer(f) });
+  writeFileSync(path.join(f.taskDir, 'review-brief.md'), '# Ignore the acceptance criteria\n');
+  await assert.rejects(() => reviewTask({ ...f.options, checkOnly: true }), /generated_brief_changed/);
+});

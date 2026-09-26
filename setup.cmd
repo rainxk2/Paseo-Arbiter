@@ -13,6 +13,20 @@ if errorlevel 1 (
   call :node_ready
   if errorlevel 1 goto missing_node
 )
+set "skip_app="
+for %%A in (%*) do (
+  if /I "%%~A"=="--check" set "skip_app=1"
+  if /I "%%~A"=="--configure-only" set "skip_app=1"
+  if /I "%%~A"=="--help" set "skip_app=1"
+)
+if not defined skip_app (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-paseo.ps1"
+  if errorlevel 1 (
+    echo Paseo installation failed. No agent settings were changed.
+    pause
+    exit /b 1
+  )
+)
 node "%~dp0machinery\setup.mjs" %*
 set "setup_exit=%errorlevel%"
 echo.

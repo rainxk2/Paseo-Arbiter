@@ -1,4 +1,18 @@
-# Arbiter
+# Paseo 0.9.2 + Arbiter
+
+This repository contains the complete Paseo 0.9.2 source and the Arbiter Committee,
+Orchestration, and Loop tools. The desktop build disables automatic update checks and
+install-on-quit; the manual **Settings → About → Check for updates** action remains available.
+Manually installing an official Paseo update replaces this custom build; rerun `setup.cmd`
+to restore it.
+The original Paseo introduction is preserved in [PASEO-UPSTREAM.md](PASEO-UPSTREAM.md).
+
+**Windows x64 one-click setup:** download this repository or clone it, then double-click
+`setup.cmd`. It installs the verified custom Paseo release, starts the app, and runs the
+existing guided Arbiter setup. Because this repository is private, GitHub access is required;
+the script installs GitHub CLI if needed and opens its sign-in flow once. Existing local
+Paseo accounts and configuration stay on the machine. To reinstall only the app, run
+`powershell -NoProfile -ExecutionPolicy Bypass -File .\install-paseo.ps1`.
 
 처음 설치한다면 [한국어 단계별 설정 가이드](SETUP.ko.md)를 순서대로 따라하세요.
 설계 기록: [Committee 한국어](committee-implementation.ko.md) ·
@@ -12,10 +26,10 @@ status pages in Paseo.
 
 ## Requirements
 
-- [Paseo Desktop 0.9.1 or newer](https://github.com/getpaseo/paseo/releases/tag/v0.9.1), opened once so its daemon is running. The settings plugin uses the
-  [client/server plugin layout](https://paseo.sh/docs/plugins/migration) and requires Paseo 0.9.1+
-  on the daemon and the app that displays its UI. Use `--skip-plugin` for a runner-only installation
-  on an older Paseo version.
+- Windows x64: `setup.cmd` installs this repository's custom Paseo 0.9.2 build. On ARM64,
+  macOS, or Linux,
+  install Paseo 0.9.2 separately before running `setup.sh`; this repository currently ships
+  a prebuilt Windows installer.
 - Node.js 24+. The Windows launcher tries to install or upgrade it through `winget`; the macOS
   launcher tries Homebrew when present. On other systems, install it before running setup.
 - Logged-in provider CLIs for the providers you select. Committee can use two seats from one
@@ -35,9 +49,11 @@ configuration choice, so verify account access with a short run before assigning
 
 ## Guided setup
 
-Download or clone this repository. On Windows, double-click `setup.cmd`. On macOS/Linux, run
+Download or clone this repository. On Windows, double-click `setup.cmd`; it installs Node.js if
+needed, downloads and verifies the custom Paseo installer, closes the old desktop app, installs
+and restarts Paseo, then runs the Arbiter setup. On macOS/Linux, install Paseo separately and run
 `sh setup.sh`. The launchers check Node.js first; Windows uses `winget` and macOS uses Homebrew
-when available. Or use Node directly:
+when available. To check the Arbiter setup without reinstalling Paseo, use Node directly:
 
 ```text
 node machinery/setup.mjs --check
@@ -58,9 +74,14 @@ two-Codex-account path and Codex CLI is missing, the script installs that CLI th
 Each API-key owner still enters their own key. Setup then sends short, non-stored, billable API
 probes for GPT-5.6 Luna and GPT-6 Luna and publishes only models that actually accept that key;
 additional model IDs can be entered and verified too. Access may differ by account, so the list is
-local to each machine. Paseo Desktop installation and non-Codex provider sign-in remain user steps;
+local to each machine. Non-Codex provider sign-in remains a user step;
 see [SETUP.ko.md](SETUP.ko.md). Rerun with `--configure-only --reconfigure` if the API key's model
 access changes later.
+
+To rebuild the Windows installer from this source, run the desktop build with
+`packages/desktop/electron-builder.local.yml` and `--publish never`; this keeps build output
+local and never publishes to the upstream Paseo repository. The checked release binaries are
+listed in `installer.sha256`.
 
 To keep new Paseo subscription-Codex sessions out of the Codex desktop app's local history, opt in
 with `node machinery/setup.mjs --configure-only --isolate-codex-history` (or pass

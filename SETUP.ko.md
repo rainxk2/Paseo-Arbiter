@@ -1,21 +1,22 @@
 # 처음 설치하기: Committee · Orchestration · Arbiter Loop
 
-처음에는 저장소를 받은 뒤 Windows에서 `setup.cmd`를 더블클릭하세요. macOS/Linux는
-`sh setup.sh`를 실행합니다. 스크립트가 **의존성 갱신 → 검사 → Runner 설치 → 계정·역할
-선택 → 플러그인 설치**를 이어서 진행합니다. Windows에서는 Node.js가 없거나 24보다
+처음에는 저장소를 받은 뒤 Windows x64에서 `setup.cmd`를 더블클릭하세요. 저장소의 Paseo
+0.9.2 설치 파일을 내려받아 SHA-256을 검사한 뒤, 기존 앱을 종료하고 새 앱을 설치·실행합니다.
+이 빌드는 **자동 업데이트 확인과 종료 시 자동 설치만 끕니다.** 설정의 수동 업데이트 버튼은
+그대로 사용할 수 있습니다. 그 버튼으로 공식 업데이트를 설치하면 커스텀 빌드가 교체되므로
+`setup.cmd`를 다시 실행하세요. 이어서 **의존성 갱신 → 검사 → Runner 설치 → 계정·역할
+선택 → 플러그인 설치**가 진행됩니다. 저장소가 비공개이므로 GitHub 접근 권한이 필요하고,
+처음에는 GitHub 로그인 화면이 열릴 수 있습니다. Windows ARM64와 macOS/Linux는 Paseo를 별도로 설치하고
+`sh setup.sh`를 실행합니다. Windows에서는 Node.js가 없거나 24보다
 오래됐을 때 `winget`으로 설치·갱신도 시도합니다. macOS는 Homebrew가 있으면 같은
 작업을 시도합니다. 기존 설치를 업데이트하는 방법은 맨 아래에 있습니다.
 명령은 별도 표시가 없으면 이 저장소의 루트에서 실행합니다.
 
 ## 1. 처음 실행 전 사람이 할 일
 
-1. [Paseo Desktop 0.9.1 릴리스](https://github.com/getpaseo/paseo/releases/tag/v0.9.1) 또는
-   그 이후 버전을
-   설치하고 한 번 열어 두세요. Desktop은
-   자체 데몬을 실행합니다. 이 설치기는 이미 실행 중인 Paseo에 플러그인을 넣으므로
-   Paseo 앱 자체의 다운로드·운영체제 설치 화면은 대신 처리하지 않습니다.
-   설정 UI는 [Paseo 0.8부터 도입된 client/server 플러그인 구조](https://paseo.sh/docs/plugins/migration)로
-   이식됐으며, **데몬과 UI를 여는 Paseo 앱 모두 0.9.1 이상**이어야 합니다. 오래된 버전에서
+1. Windows x64에서는 Paseo를 미리 설치할 필요가 없습니다. `setup.cmd`가 저장소의
+   커스텀 0.9.2 설치 파일을 받고 설치·실행합니다. macOS/Linux에서는 Paseo 0.9.2를
+   먼저 설치하고 열어 두세요. Desktop이 자체 데몬을 실행합니다. 오래된 버전에서
    Runner만 설치하려면 `node machinery/setup.mjs --skip-plugin`을 사용하세요.
 2. 사용할 제공자 계정에 로그인하세요. 두 Codex 계정을 쓸 경우 스크립트가 Codex CLI가
    없으면 npm으로 설치하고, 기본 ChatGPT 브라우저 로그인과 별도 API 키 로그인을
@@ -25,7 +26,8 @@
    설치 경로가 있습니다.
 3. Windows에서 `winget`을 사용할 수 없거나 macOS에 Homebrew가 없거나 Linux에서
    Node.js 24 이상이 없다면 [Node.js](https://nodejs.org/en/download)를 설치하세요.
-   이 경우에만 Node.js를 수동으로 설치한 뒤 스크립트를 다시 실행하면 됩니다.
+   Windows의 GitHub CLI도 `winget`이 없으면 [직접 설치](https://cli.github.com/)해야 합니다.
+   이 경우에만 도구를 수동으로 설치한 뒤 스크립트를 다시 실행하면 됩니다.
 
 준비 상태를 직접 보고 싶을 때만 다음 명령을 실행하세요.
 

@@ -62,6 +62,27 @@ describe("resolveFilePreviewReadTarget", () => {
     });
   });
 
+  it("normalizes slash-prefixed Windows paths inside and outside the workspace", () => {
+    expect(
+      resolveFilePreviewReadTarget({
+        path: "/C:/Users/test/project/output/map.png",
+        workspaceRoot: "C:/Users/test/project",
+      }),
+    ).toEqual({
+      cwd: "C:/Users/test/project",
+      path: "C:/Users/test/project/output/map.png",
+    });
+    expect(
+      resolveFilePreviewReadTarget({
+        path: "/C:/Users/test/Desktop/map.png",
+        workspaceRoot: "D:/repo",
+      }),
+    ).toEqual({
+      cwd: "C:/",
+      path: "C:/Users/test/Desktop/map.png",
+    });
+  });
+
   it("rejects relative paths without an absolute workspace root", () => {
     expect(resolveFilePreviewReadTarget({ path: "src/app.ts" })).toBeNull();
     expect(

@@ -61,7 +61,7 @@ export function resolveFilePreviewReadTarget(input: {
   path: string;
   workspaceRoot?: string;
 }): FilePreviewReadTarget | null {
-  const previewPath = input.path.trim();
+  const previewPath = input.path.trim().replace(/^\/(?=[A-Za-z]:[\\/])/, "");
   if (!previewPath) {
     return null;
   }

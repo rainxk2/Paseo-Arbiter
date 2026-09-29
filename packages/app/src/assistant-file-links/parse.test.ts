@@ -310,6 +310,19 @@ describe("parseAssistantFileLink", () => {
     });
   });
 
+  it("normalizes slash-prefixed Windows hrefs", () => {
+    expect(
+      parseAssistantFileLink("/C:/repo/output/map.png", {
+        workspaceRoot: "C:/repo",
+      }),
+    ).toEqual({
+      raw: "/C:/repo/output/map.png",
+      path: "C:/repo/output/map.png",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+  });
+
   it("parses absolute Windows hrefs with VS Code-style line suffixes inside the active workspace", () => {
     expect(
       parseAssistantFileLink("C:/repo/src/app.tsx:12-20", {

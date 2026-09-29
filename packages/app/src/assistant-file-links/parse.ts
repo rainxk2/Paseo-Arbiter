@@ -111,7 +111,7 @@ function normalizePathToken(value: string): string | null {
     return null;
   }
 
-  return trimmed.replace(/\\/g, "/");
+  return trimmed.replace(/\\/g, "/").replace(/^\/(?=[A-Za-z]:\/)/, "");
 }
 
 function parseLineFragment(value: string): Pick<InlinePathTarget, "lineStart" | "lineEnd"> | null {

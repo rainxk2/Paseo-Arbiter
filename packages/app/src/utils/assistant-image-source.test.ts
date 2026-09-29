@@ -104,4 +104,17 @@ describe("resolveAssistantImageSource", () => {
       path: "C:/Users/test/Desktop/screenshot.png",
     });
   });
+
+  it("loads slash-prefixed Windows image paths outside the workspace", () => {
+    expect(
+      resolveAssistantImageSource({
+        source: "/C:/Users/test/Desktop/map.png",
+        workspaceRoot: "D:/repo",
+      }),
+    ).toEqual({
+      kind: "file_rpc",
+      cwd: "C:/",
+      path: "C:/Users/test/Desktop/map.png",
+    });
+  });
 });

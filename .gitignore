@@ -14,6 +14,10 @@ node_modules/
 machinery/committee/config/operator/*.json
 .committee/
 .paseo/
+# Generated identities can also appear when the CLI is run from a checkout directory.
+server-id
+daemon-keypair.json
+cli-client-id
 .codex/
 .env
 .env.*

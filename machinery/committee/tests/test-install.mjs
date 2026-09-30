@@ -38,6 +38,29 @@ const runAt = (targetHome, ...args) => spawnSync(process.execPath, [installer, "
 const run = (...args) => runAt(home, ...args);
 
 try {
+  // Downloaded source ZIPs have no Git index; audit tracked files in a checkout.
+  if (existsSync(path.join(repo, ".git"))) {
+    const identityFiles = ["server-id", "daemon-keypair.json", "cli-client-id"];
+    const tracked = spawnSync("git", ["ls-files", "-z"], { cwd: repo, encoding: "utf8" });
+    assert.equal(tracked.status, 0, tracked.stderr);
+    const sharedIdentities = tracked.stdout
+      .split("\0")
+      .filter((file) => identityFiles.includes(path.basename(file)));
+    assert.deepEqual(sharedIdentities, [], "shared source must not contain machine identities");
+    const identityPaths = identityFiles.flatMap((name) => [name, `packages/cli/${name}`]);
+    const ignored = spawnSync("git", ["check-ignore", "--no-index", "--stdin"], {
+      cwd: repo,
+      input: identityPaths.join("\n") + "\n",
+      encoding: "utf8",
+    });
+    assert.equal(ignored.status, 0, ignored.stderr);
+    assert.deepEqual(
+      ignored.stdout.trim().split(/\r?\n/),
+      identityPaths,
+      "machine identities must stay ignored outside .paseo too",
+    );
+  }
+
   const locked = JSON.parse(readFileSync(path.join(repo, "skills-lock.json"), "utf8")).skills;
   const ponytailLicense = readFileSync(path.join(repo, "machinery", "skills", "ponytail", "LICENSE"));
   for (const name of ["grill-me", "grilling", "i-have-adhd", ...ponytailSkills]) {
@@ -466,6 +489,46 @@ try {
   // Paseo's own home and must never appear as a side effect of this installer.
   assert.equal(existsSync(path.join(home, ".paseo")), false);
 
+  const existingHome = path.join(home, "existing-machine");
+  const existingPaseo = path.join(existingHome, ".paseo");
+  mkdirSync(existingPaseo, { recursive: true });
+  const existingState = {
+    "server-id": "srv_existing_machine\n",
+    "daemon-keypair.json": JSON.stringify({
+      v: 2,
+      publicKeyB64: "test-public",
+      secretKeyB64: "test-secret",
+    }),
+    "cli-client-id": "cid_existing_machine\n",
+    "config.json": JSON.stringify({ relay: { enabled: true }, agents: { providers: {} } }),
+    "agents/existing-agent.json": JSON.stringify({
+      id: "existing-agent",
+      title: "Keep my conversation",
+    }),
+  };
+  for (const [name, content] of Object.entries(existingState)) {
+    const file = path.join(existingPaseo, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+  for (const flags of [[], [], ["--check"]]) {
+    const installed = runAt(existingHome, "--modules", "loop", "--no-configs", ...flags);
+    assert.equal(installed.status, 0, installed.stdout + installed.stderr);
+    for (const [name, content] of Object.entries(existingState)) {
+      assert.equal(
+        readFileSync(path.join(existingPaseo, name), "utf8"),
+        content,
+        `install, update, and check preserve this machine's ${name}`,
+      );
+    }
+    assertSkillMirrors(
+      existingHome,
+      ["committee", "arbiter-loop", "orchestration"],
+      [".claude", ".codex", ".agents"],
+      true,
+    );
+  }
+
   const check = run("--modules", "loop", "--no-configs", "--check");
   assert.equal(check.status, 0, check.stdout + check.stderr);
   assert.match(check.stdout, /check: 0 file\(s\) would change/);
@@ -484,6 +547,7 @@ try {
   console.log("OK modular installer keeps modules and machine settings separate");
 } finally {
   if (!path.resolve(home).startsWith(path.resolve(tmpdir()) + path.sep)) {
+    // eslint-disable-next-line no-unsafe-finally -- Unsafe cleanup must never run, even after a test fails.
     throw new Error(`refusing to remove unexpected test directory: ${home}`);
   }
   rmSync(home, { recursive: true, force: true });

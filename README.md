@@ -184,12 +184,9 @@ refactoring is a use case for base Ponytail. Setup installs skill files only, wi
 plugin hooks or auto-update. The included `ponytail-help` card is adapted to this setup;
 `skills-lock.json` records both its upstream and local hashes.
 
-Paseo Remote Control belongs to each machine's own daemon. This repository does not contain
-pairing keys or connected-host settings, and its installer does not copy `~/.paseo` from another
-machine. Pair another device only through that machine's Paseo UI; do not share a pairing link or
-copy a Paseo home directory as part of Arbiter setup.
-An explicitly configured `PASEO_HOST` can still target another host; clear it when setting up a
-separate local machine.
+Paseo Remote Control belongs to each machine's own daemon. Share this repository and run setup
+on each computer; pair a phone using that computer's Paseo UI. See [MIGRATE.md](MIGRATE.md#what-not-to-move)
+for the machine state to keep separate and what to check if two computers show the same QR code.
 
 `--export-configs` and `--sync-configs` are for private migration between machines. Their JSON
 files in `machinery/committee/config/operator/` are gitignored. Do not publish Codex auth files,

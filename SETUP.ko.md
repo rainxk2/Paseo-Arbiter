@@ -287,14 +287,14 @@ Grill-me가 켜져 있으면 버튼이 `Start with Grill-me`로 바뀌며, 새�
 
 ## 다른 컴퓨터의 Remote Control
 
-이 저장소에는 Paseo 페어링 키나 연결된 호스트 목록이 포함되지 않습니다. 설치 스크립트도
-다른 컴퓨터의 `~/.paseo`를 복사하지 않습니다. 따라서 새 컴퓨터에 저장소만 받아 설치하면
-그 컴퓨터의 Paseo 데몬을 사용합니다. Remote Control에서 휴대폰 등을 연결하려면 **그
-컴퓨터**의 Paseo에서 직접 페어링해야 합니다. 다른 사람에게 내 페어링 링크를 보내거나
-`~/.paseo` 디렉터리를 복사하지 마세요. 어느 호스트를 보고 있는지 확신이 없으면
-Paseo **Settings → 해당 호스트 → Overview → Full status**에서 호스트 이름과 서버 ID를
-확인하세요. `PASEO_HOST`를 다른 컴퓨터 주소로 직접 설정한 경우에는 그 설정도
-제거해야 로컬 호스트를 대상으로 합니다. [Paseo 연결 안내](https://paseo.sh/docs/connectivity)
+친구에게는 이 저장소를 공유하고 각자의 컴퓨터에서 설치하게 하세요. `committee`,
+`arbiter-loop`, `orchestration` 스킬은 함께 설치되지만, 새 컴퓨터의 Paseo 연결 ID와 키는
+그 컴퓨터에서 생성됩니다. 휴대폰은 **접속할 컴퓨터**의 Paseo에서 만든 QR로 연결합니다.
+
+설치와 업데이트는 이미 있는 Paseo 연결 정보를 유지합니다. 다른 컴퓨터의 Paseo 데이터를
+전에 복사했다면 재설치만으로 중복된 QR이 바뀌지는 않습니다. 복사하면 안 되는 파일과
+같은 QR이 보일 때 확인할 항목은 [MIGRATE.md의 What not to move](MIGRATE.md#what-not-to-move)를
+참고하세요. 실행 중인 작업을 끝내기 전에는 연결 정보를 초기화하거나 Paseo를 재시작하지 마세요.
 
 ## 업데이트할 때
 

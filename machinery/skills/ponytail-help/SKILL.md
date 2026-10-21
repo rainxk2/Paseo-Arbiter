@@ -16,9 +16,9 @@ upstream Ponytail plugin or its automatic startup/subagent hooks.
 
 | Level | Base skill argument | What changes |
 |-------|---------|-------------|
-| **Lite** | `ponytail lite` | Build what's asked, name the lazier alternative in one line. |
-| **Full** | `ponytail` | The ladder enforced: YAGNI → stdlib → native → one line → minimum. Default when invoked. |
-| **Ultra** | `ponytail ultra` | YAGNI extremist. Deletion before addition. Challenges requirements before building. |
+| **Lite** | `ponytail lite` | Build what was asked, name the smaller option in one line. |
+| **Full** | `ponytail` | The smallest complete change, a check where the logic needs one, and a reply that names what was skipped and any risk. Default when invoked. |
+| **Ultra** | `ponytail ultra` | Also questions the request and pushes back before building. |
 
 The base skill's level persists in that conversation until changed or stopped.
 
@@ -26,17 +26,18 @@ The base skill's level persists in that conversation until changed or stopped.
 
 | Skill | What it does |
 |-------|--------------|
-| **ponytail** | Lazy coding mode: simplest solution that works. |
-| **ponytail-review** | Review a diff for over-engineering. |
-| **ponytail-audit** | Audit a whole repository for over-engineering. |
-| **ponytail-debt** | Collect `ponytail:` shortcut comments into a ledger. |
-| **ponytail-gain** | Show the published benchmark scoreboard, not a per-repo measurement. |
+| **ponytail** | Lazy mode itself: least new code, clear replies that name skipped work and risks. |
+| **ponytail-review** | Quality review of a diff: bugs, security, load, missing tests, speed, what to cut. Each finding says what goes wrong and how to fix it. |
+| **ponytail-audit** | The same quality review for the whole repo, ranked. |
+| **ponytail-debt** | Harvest `shortcut:` comments into a tracked ledger. |
+| **ponytail-gain** | Measured-impact scoreboard: less code, less cost, more speed. |
 | **ponytail-help** | This card. |
 
-Select a skill by name in the Codex desktop picker. Codex CLI and IDE can use
-`$ponytail-review` (or `/skills`); ask a Paseo agent for the named skill in chat.
-The Arbiter/Orchestrator may use a named skill when the user explicitly asks.
-The Paseo Ponytail toggle only auto-applies the base coding skill to Implementers.
+In a Paseo chat, type `/` and pick the skill by name; this works for Codex
+agents too, because the skills are installed in each Codex home. Codex CLI and
+IDE can use `$ponytail-review` (or `/skills`). The Arbiter/Orchestrator may use a
+named skill when the user explicitly asks. The Paseo Ponytail toggle only
+auto-applies the base coding skill to Implementers.
 
 ## Deactivate
 
@@ -46,15 +47,11 @@ The five other skills are one-shot reports or help; they do not set a mode.
 ## Configure Default Mode
 
 The default intensity is `full` **when the base skill is invoked**. The
-`PONYTAIL_DEFAULT_MODE` setting and plugin mode commands from upstream require
-its lifecycle hooks; this skills-only installation does not install those
-hooks. Use the Paseo workflow toggle or ask for a skill explicitly.
+`PONYTAIL_DEFAULT_MODE` setting, the config file, and plugin mode commands from
+upstream require its lifecycle hooks; this skills-only installation does not
+install those hooks. Use the Paseo workflow toggle or ask for a skill explicitly.
 
 ## Update
 
 Update the Arbiter checkout and rerun its one-click setup to refresh these
 pinned skill files. Upstream plugin marketplace auto-update is not installed.
-
-## More
-
-Full docs + examples: https://github.com/DietrichGebert/ponytail

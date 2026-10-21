@@ -8,60 +8,60 @@
       "computedHash": "b7836a57558d376cbe3fa024ee5d951f53ae9c89298a7c15d7b8d689863448e6"
     },
     "grill-me": {
-      "source": "mattpocock/skills@c55ee46073ed923f86ce59a5eb3b6d895095d1b7",
+      "source": "mattpocock/skills@5beb35b040e3de97e54fa9e386d7e42d15c295c2",
       "sourceType": "github",
       "skillPath": "skills/productivity/grill-me/SKILL.md",
       "computedHash": "caaf8b8de1684f96e26b28f3c29189db5c89cce4b73e1c93d86164f66ef88637"
     },
     "grilling": {
-      "source": "mattpocock/skills@c55ee46073ed923f86ce59a5eb3b6d895095d1b7",
+      "source": "mattpocock/skills@5beb35b040e3de97e54fa9e386d7e42d15c295c2",
       "sourceType": "github",
       "skillPath": "skills/productivity/grilling/SKILL.md",
-      "computedHash": "10ff989e7498b23b5acb49d5048f11dcd906757d2f79c5cdf8a00001381296f2"
+      "computedHash": "befdff1e27a1dfe2a294d5871169ac1afe16d983911daa4f32627514a48c1e15"
     },
     "i-have-adhd": {
-      "source": "ayghri/i-have-adhd@839872f9d1cd634fed642b4589ce7226199cc15f",
+      "source": "ayghri/i-have-adhd@1ecea1993b7fce257ffbd686c070948b5e07eda6",
       "sourceType": "github",
       "skillPath": "skills/i-have-adhd/SKILL.md",
-      "computedHash": "3170b16ace00aecb0dd7feb54c0b5aa642e7502acda06ecd24fd89a11c7127e9"
+      "computedHash": "88955c019bbb1419ff4b49dbb1f80a867467de6233d7865af2e06a7d7b76c7d3"
     },
     "ponytail": {
-      "source": "DietrichGebert/ponytail@e3ba2aa6f1e6f0bc4d69eb09c9f0d0a93af56156",
+      "source": "DietrichGebert/ponytail@09c434ab73ca43761c5d8b0c5d341926c2fba710",
       "sourceType": "github",
       "skillPath": "skills/ponytail/SKILL.md",
-      "computedHash": "1316a2f3f95741d2300b116fe0c2d81ce4a9568656ed0a62643f54aaf09957f2"
+      "computedHash": "9badd22a32e19cb884e46dfa8d3aae82bb81dfa5484105b8b4f0262df823a509"
     },
     "ponytail-review": {
-      "source": "DietrichGebert/ponytail@e3ba2aa6f1e6f0bc4d69eb09c9f0d0a93af56156",
+      "source": "DietrichGebert/ponytail@09c434ab73ca43761c5d8b0c5d341926c2fba710",
       "sourceType": "github",
       "skillPath": "skills/ponytail-review/SKILL.md",
-      "computedHash": "40df33b58fc6ef889b93585733feb9566b76e9586efa7f376785c1e995197ac0"
+      "computedHash": "33fe4ebe22a460924e5d4a261e223df22e409cc94ab76182bee9fb91a3ef022e"
     },
     "ponytail-audit": {
-      "source": "DietrichGebert/ponytail@e3ba2aa6f1e6f0bc4d69eb09c9f0d0a93af56156",
+      "source": "DietrichGebert/ponytail@09c434ab73ca43761c5d8b0c5d341926c2fba710",
       "sourceType": "github",
       "skillPath": "skills/ponytail-audit/SKILL.md",
-      "computedHash": "5560b8e383dbe2ddfddc873a1e2bf2e586e23e0cd7d995537482b2315331f6d1"
+      "computedHash": "2b3223a02c386d1263e1b08343cb8eb3a53e444cdafb1d79e26c8ec2a8fcad28"
     },
     "ponytail-debt": {
-      "source": "DietrichGebert/ponytail@e3ba2aa6f1e6f0bc4d69eb09c9f0d0a93af56156",
+      "source": "DietrichGebert/ponytail@09c434ab73ca43761c5d8b0c5d341926c2fba710",
       "sourceType": "github",
       "skillPath": "skills/ponytail-debt/SKILL.md",
-      "computedHash": "c84fba75f0ca12bfe83f9a78ea02fd125c5dd3f1fbb18124105a489937f284e6"
+      "computedHash": "b5ec2762f6ba8c4af9ea7173aa6c9f91b88655a25e43f9de0264f6ce8722b25f"
     },
     "ponytail-gain": {
-      "source": "DietrichGebert/ponytail@e3ba2aa6f1e6f0bc4d69eb09c9f0d0a93af56156",
+      "source": "DietrichGebert/ponytail@09c434ab73ca43761c5d8b0c5d341926c2fba710",
       "sourceType": "github",
       "skillPath": "skills/ponytail-gain/SKILL.md",
-      "computedHash": "24e01d1c9715cb136ba1c4f1e52a95940c0193558b876828e537736480d6408b"
+      "computedHash": "231034a896d6762e4b5c8468287083422c56b499119976ec9f76821f7d083090"
     },
     "ponytail-help": {
-      "source": "DietrichGebert/ponytail@e3ba2aa6f1e6f0bc4d69eb09c9f0d0a93af56156",
+      "source": "DietrichGebert/ponytail@09c434ab73ca43761c5d8b0c5d341926c2fba710",
       "sourceType": "github",
       "skillPath": "skills/ponytail-help/SKILL.md",
-      "upstreamHash": "2264d1615117b02b0fd5a69ec84cd2757006471a78e4d6c22eed6d581c1d37a4",
+      "upstreamHash": "86ab0ce0af70cbeeeef499d5c884873b393f87f86401dcc45553662ce2c1eff9",
       "localAdaptation": "Skills-only Arbiter install: omit upstream plugin hooks, slash commands, and auto-update guidance",
-      "computedHash": "aa10ca65fff2f4618fe9a4aa5c3b448e45b53e58ec22108f323df2614c8ba2dd"
+      "computedHash": "558886a522768757c2956c485b521c224e3026a3641672d331e78f04fb158d7d"
     }
   }
 }

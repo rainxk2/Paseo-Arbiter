@@ -118,6 +118,12 @@ second review merely because the first rejected the change. It reuses sealed cur
 reports on resume; it never treats an unsealed report as complete. No premium lead turn is needed
 between the two review launches.
 
+The operator can switch the cross-review off (`reviewer.independentEnabled: false` in `roles.json`,
+the Cross-review card in the Committee plugin). The checker then launches review-1 only and
+accepts on it alone; its result says `"crossReview": false`. That is the operator's choice, not a
+gap: wherever this skill says "both reviews", read "the configured reviews". Never switch it
+yourself, and never skip review-2 while it is on.
+
 Both reviewers perform applicable visual checks inside their existing API sessions. They must
 inspect actual screenshots/images of the reviewed output, record observations and limitations,
 and retain evidence. DOM text alone is not visual inspection. Unavailable image tools, an app that

@@ -413,10 +413,14 @@ export function readSettingsImpl() {
       ? DEFAULT_MAX_ROUNDS
       : (seatsDoc.maxRounds as number);
   const workflowSkills = workflowSkillsFrom(load("loop"), errors);
+  const independentEnabled = load("roles").reviewer?.independentEnabled;
+  if (independentEnabled !== undefined && typeof independentEnabled !== "boolean")
+    errors.push("roles.json key reviewer.independentEnabled must be a boolean");
   return {
     home: committeeHome(),
     slots,
     maxRounds,
+    crossReview: independentEnabled !== false,
     workflowSkills,
     error: errors.length ? errors.join(" | ") : null,
   };
@@ -493,6 +497,30 @@ export function writeMaxRoundsImpl(input: { maxRounds: number }) {
     }
   }
   doc.maxRounds = input.maxRounds;
+  mkdirSync(path.dirname(p), { recursive: true });
+  writeFileSync(p, JSON.stringify(doc, null, 2) + "\n");
+  return { ok: true, error: null };
+}
+
+/** Turns the Orchestration cross-review on or off; review-task.mjs reads it per attempt. */
+export function writeCrossReviewImpl(input: { enabled: boolean }) {
+  if (typeof input.enabled !== "boolean") return { ok: false, error: "enabled must be a boolean" };
+  const p = configPath("roles");
+  let doc: Record<string, any> = {};
+  if (existsSync(p)) {
+    try {
+      doc = JSON.parse(readFileSync(p, "utf8"));
+    } catch (e: any) {
+      return {
+        ok: false,
+        error: `refusing to overwrite roles.json, which is not valid JSON: ${e.message}`,
+      };
+    }
+  }
+  const reviewer = (doc.reviewer ??= {});
+  // On is the default, so the key is written only to say off.
+  if (input.enabled) delete reviewer.independentEnabled;
+  else reviewer.independentEnabled = false;
   mkdirSync(path.dirname(p), { recursive: true });
   writeFileSync(p, JSON.stringify(doc, null, 2) + "\n");
   return { ok: true, error: null };

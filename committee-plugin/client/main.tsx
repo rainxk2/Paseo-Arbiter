@@ -13,6 +13,7 @@ import {
   readProviderCapabilities,
   readProviderOptions,
   readSettings,
+  writeCrossReview,
   writeMaxRounds,
   writeSettings,
   writeWorkflowSkills,
@@ -899,6 +900,59 @@ function RoundCapCard({
   );
 }
 
+function CrossReviewCard({
+  value,
+  styles,
+  theme,
+  onSaved,
+}: {
+  value: boolean;
+  styles: Styles;
+  theme: PluginTheme;
+  onSaved: () => void;
+}) {
+  const write = useRpc(writeCrossReview);
+  const [note, setNote] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: (enabled: boolean) => write({ enabled }),
+    onSuccess: (res) => {
+      setNote(res.ok ? null : (res.error ?? "failed"));
+      if (res.ok) onSaved();
+    },
+    onError: (e) => setNote(String(e)),
+  });
+  return (
+    <View style={styles.card}>
+      <View style={styles.row}>
+        <Text style={styles.h2}>Cross-review</Text>
+        <StatusPill label={value ? "On" : "Off"} tone={value ? "good" : "bad"} theme={theme} />
+        {note ? <Text style={styles.danger}>{note}</Text> : null}
+      </View>
+      <Text style={styles.muted}>
+        On: every attempt needs the Reviewer and a fresh Cross-review to accept before it merges.
+        Off: the Reviewer alone decides, and the Cross-review slot is never launched. Applies from
+        the next review; an attempt already under review must be redone after a change.
+      </Text>
+      <View style={styles.row}>
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel={`Cross-review: ${value ? "on" : "off"}`}
+          accessibilityState={{ checked: value, busy: save.isPending }}
+          disabled={save.isPending}
+          onPress={() => save.mutate(!value)}
+          style={[
+            styles.ghost,
+            { borderColor: value ? theme.colors.accent : theme.colors.foregroundMuted },
+          ]}
+        >
+          <Text style={styles.body1}>Cross-review: {value ? "on" : "off"}</Text>
+        </Pressable>
+        <Text style={styles.muted}>roles.json</Text>
+      </View>
+    </View>
+  );
+}
+
 type WorkflowSkills = { grillMe: boolean; ponytail: boolean; iHaveAdhd: boolean };
 type Workflow = "committee" | "orchestration" | "loop";
 
@@ -1080,6 +1134,15 @@ function Settings({
           onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
         />
       ))}
+
+      {group === "orchestration" && settings.data ? (
+        <CrossReviewCard
+          value={settings.data.crossReview}
+          styles={styles}
+          theme={theme}
+          onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
+        />
+      ) : null}
 
       {group === "committee" && settings.data ? (
         <RoundCapCard

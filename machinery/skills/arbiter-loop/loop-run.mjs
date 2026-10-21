@@ -114,7 +114,16 @@ export function tasksMissingIndependentReview(rdir) {
     if (attempts.length === 0) continue;
     const last = Math.max(...attempts);
     const suffix = last > 1 ? `-a${last}` : "";
-    if (!files.includes(`review-2${suffix}.md.done`)) missing.push(task);
+    if (files.includes(`review-2${suffix}.md.done`)) continue;
+    // An attempt reviewed with the operator's cross-review switch off records that in its frozen
+    // context; its single review is the protocol, not a gap.
+    let crossReviewOff = false;
+    try {
+      crossReviewOff = JSON.parse(readFileSync(path.join(dir, `review-context${suffix}.json`), "utf8")).crossReview === false;
+    } catch {
+      crossReviewOff = false;
+    }
+    if (!crossReviewOff) missing.push(task);
   }
   return missing;
 }

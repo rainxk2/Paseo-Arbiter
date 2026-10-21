@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { TEST_ROOTS } from './test-roots.mjs';
 
 const MODULE = path.join(TEST_ROOTS.skills, 'orchestration', 'review-task.mjs');
-const { visualRequirement, validatePolicy, parseReport, reviewArguments, reviewTask } = await import(pathToFileURL(MODULE));
+const { visualRequirement, validatePolicy, parseReport, reviewArguments, reviewTask, crossReviewEnabled } = await import(pathToFileURL(MODULE));
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -37,7 +37,8 @@ function fixture(t, { file = 'server.mjs', frontend = false, visualRequested = f
   writeFileSync(path.join(taskDir, 'brief.md'), '# Change fixture\nRequired behavior stays intact.\n');
   const policy = { schemaVersion: 1, baseCommit, frontend, visualRequested, checks: [{ id: 'targeted-test', description: 'Run the targeted behavior test.' }] };
   writeFileSync(path.join(taskDir, 'verification.json'), JSON.stringify(policy));
-  const options = { dir, run: 1, task: 't001', brief: 'tasks/t001/brief.md', attempt: 1 };
+  // Pinned so the operator's own roles.json switch never changes these tests.
+  const options = { dir, run: 1, task: 't001', brief: 'tasks/t001/brief.md', attempt: 1, crossReview: true };
   return { root, repo, dir, taskDir, policy, options, calls: [] };
 }
 
@@ -102,6 +103,29 @@ test('two configured reviewer slots execute without a third model or lead turn',
   assert.equal(f.calls[0].includes('--independent'), false);
   assert.equal(f.calls[1].includes('--independent'), true);
   assert.equal(result.visualRequired, false);
+});
+
+test('cross-review switched off accepts on the first reviewer alone', async (t) => {
+  const f = fixture(t);
+  const options = { ...f.options, crossReview: false };
+  const result = await reviewTask(options, { runRole: fakeReviewer(f) });
+  assert.equal(result.status, 'accepted');
+  assert.equal(result.crossReview, false);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].includes('--independent'), false);
+  assert.equal((await reviewTask({ ...options, checkOnly: true }, { runRole: async () => assert.fail('unexpected dispatch') })).status, 'accepted');
+  // Turning it back on mid-attempt changes the frozen context, so the attempt must be redone.
+  await assert.rejects(reviewTask({ ...f.options, checkOnly: true }, { runRole: async () => 0 }), /attempt_context_changed/);
+});
+
+test('a missing or unreadable roles.json keeps cross-review on', (t) => {
+  const home = mkdtempSync(path.join(tmpdir(), 'arbiter-roles-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  assert.equal(crossReviewEnabled(home), true);
+  writeFileSync(path.join(home, 'roles.json'), '{');
+  assert.equal(crossReviewEnabled(home), true);
+  writeFileSync(path.join(home, 'roles.json'), JSON.stringify({ reviewer: { independentEnabled: false } }));
+  assert.equal(crossReviewEnabled(home), false);
 });
 
 test('frontend diffs require real image artifacts from both reviewers', async (t) => {

@@ -146,6 +146,7 @@ export const readSettings = defineRpc({
     home: z.string(),
     slots: z.array(SlotSchema),
     maxRounds: z.number().int(),
+    crossReview: z.boolean(),
     workflowSkills: z.object({
       committee: WorkflowSkillsSchema,
       orchestration: WorkflowSkillsSchema,
@@ -171,6 +172,13 @@ export const writeMaxRounds = defineRpc({
   // the whole plugin fail to load and took the Committee sidebar down until it was renamed.
   name: "committee.settings.write-max-rounds",
   input: z.object({ maxRounds: z.number().int().min(MIN_ROUNDS).max(MAX_ROUNDS) }),
+  output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+});
+
+/** `reviewer.independentEnabled` in roles.json; only an explicit false skips the cross-review. */
+export const writeCrossReview = defineRpc({
+  name: "committee.settings.write-cross-review",
+  input: z.object({ enabled: z.boolean() }),
   output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
 });
 

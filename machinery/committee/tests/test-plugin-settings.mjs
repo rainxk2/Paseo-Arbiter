@@ -46,7 +46,7 @@ const paseoHome = path.join(home, "paseo");
 mkdirSync(paseoHome);
 process.env.PASEO_HOME = paseoHome;
 
-const { fastCapabilityFromResponse, grillPreflightPrompt, readProviderCapabilitiesImpl, readProviderOptionsImpl, readSettingsImpl, startLoopImpl, writeMaxRoundsImpl, writeSettingsImpl, writeWorkflowSkillsImpl } = await import(
+const { fastCapabilityFromResponse, grillPreflightPrompt, readProviderCapabilitiesImpl, readProviderOptionsImpl, readSettingsImpl, startLoopImpl, writeCrossReviewImpl, writeMaxRoundsImpl, writeSettingsImpl, writeWorkflowSkillsImpl } = await import(
   pathToFileURL(SERVER).href,
 );
 
@@ -208,6 +208,13 @@ try {
   const off = writeSettingsImpl(slotInput("c1", false));
   eq(off.ok, true, "write Fast off succeeds");
   check(!Object.prototype.hasOwnProperty.call(readJson("seats").c1, "fast"), "write Fast off deletes the key");
+
+  eq(readSettingsImpl().crossReview, true, "cross-review reads on by default");
+  eq(writeCrossReviewImpl({ enabled: false }).ok, true, "cross-review can be switched off");
+  eq(readJson("roles").reviewer.independentEnabled, false, "off is stored as an explicit false");
+  eq(readSettingsImpl().crossReview, false, "the settings read reports it off");
+  eq(writeCrossReviewImpl({ enabled: true }).ok, true, "cross-review can be switched back on");
+  check(!Object.prototype.hasOwnProperty.call(readJson("roles").reviewer, "independentEnabled"), "on removes the key, the default");
 
   const loopSlot = (mode) => ({ key: "orchestrator", provider: "codex", model: "luna", thinking: "high", mode, fast: false });
   const prompting = writeSettingsImpl(loopSlot("auto"));

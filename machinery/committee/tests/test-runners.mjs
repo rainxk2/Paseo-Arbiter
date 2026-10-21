@@ -3418,6 +3418,12 @@ section("arbiter-loop — a shipped run is audited for its independent reviews")
     "merged tasks whose latest attempt has no sealed review-2 are named; attempt 1's review-2 does not cover a rework; unmerged and stray entries are ignored",
   );
   eq(JSON.stringify(DRIVER.tasksMissingIndependentReview(nodePath.join(rdir, "nowhere"))), "[]", "a run with no tasks directory has nothing to audit");
+  fs.writeFileSync(nodePath.join(rdir, "tasks", "t001", "review-context.json"), JSON.stringify({ crossReview: false }));
+  eq(
+    JSON.stringify(DRIVER.tasksMissingIndependentReview(rdir)),
+    JSON.stringify(["t003"]),
+    "an attempt reviewed with cross-review switched off is not missing its review-2",
+  );
 
   // Route A's in-chat brakes read the same files.
   eq(DRIVER.inSessionHelper(["--audit-run", rdir]).status, "no_outcome", "an in-chat run without outcome.md is not shipped");

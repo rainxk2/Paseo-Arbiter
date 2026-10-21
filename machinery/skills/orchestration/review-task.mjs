@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-// Run the existing two API reviewer slots, then validate their sealed evidence in code.
+// Run the existing two API reviewer slots (one when the operator turned cross-review off), then
+// validate their sealed evidence in code.
 // No model IDs, credentials, provider settings, implementation, or merge operations live here.
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   existsSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -19,6 +21,16 @@ const suffix = (attempt) => attempt === 1 ? '' : `-a${attempt}`;
 const json = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const nonempty = (s) => typeof s === 'string' && s.trim().length > 0;
 const assert = (ok, reason) => { if (!ok) throw new Error(reason); };
+
+// The operator's switch: `reviewer.independentEnabled: false` in roles.json drops the cross-review.
+// Only an explicit false turns it off; a missing or unreadable file keeps both reviews.
+export function crossReviewEnabled(home = process.env.COMMITTEE_HOME || path.join(homedir(), '.committee')) {
+  try {
+    return json(path.join(home, 'roles.json'))?.reviewer?.independentEnabled !== false;
+  } catch {
+    return true;
+  }
+}
 
 function atomicJson(file, value) {
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
@@ -170,6 +182,8 @@ function contextFor(o) {
     brief: path.relative(root, briefFile), briefSha256: hash(readFileSync(briefFile)),
     policySha256: hash(readFileSync(policyFile)), checks: policy.checks,
     changedFiles: state.files, visual: visualRequirement(policy, state.files),
+    // Present only when off, so attempts reviewed before the switch existed keep their hashes.
+    ...(o.crossReview === false ? { crossReview: false } : {}),
   };
   const context = { ...data, contextSha256: hash(JSON.stringify(data)) };
   return { root, taskDir, repo, briefFile, context };
@@ -204,13 +218,15 @@ function dispatch(args, logfile) {
 
 export async function reviewTask(options, { runRole = dispatch } = {}) {
   const o = { attempt: 1, checkOnly: false, ...options };
+  o.crossReview ??= crossReviewEnabled();
   const { root, taskDir, repo, briefFile, context } = contextFor(o);
   const tag = suffix(o.attempt);
   const contextFile = path.join(taskDir, `review-context${tag}.json`);
   const generatedBrief = path.join(taskDir, `review-brief${tag}.md`);
   const acceptanceFile = path.join(taskDir, `acceptance${tag}.json`);
   const sealsFile = path.join(taskDir, `review-seals${tag}.json`);
-  const reportFiles = [1, 2].map((n) => path.join(taskDir, `review-${n}${tag}.md`));
+  const reviewCount = context.crossReview === false ? 1 : 2;
+  const reportFiles = [1, 2].slice(0, reviewCount).map((n) => path.join(taskDir, `review-${n}${tag}.md`));
   const problems = [];
   const records = [];
 
@@ -229,7 +245,7 @@ export async function reviewTask(options, { runRole = dispatch } = {}) {
     // from today's reports, including on a normal resume rather than --check-only.
     writeFileSync(sealsFile, JSON.stringify({
       schemaVersion: 1, task: o.task, attempt: o.attempt, commit: context.commit,
-      contextSha256: context.contextSha256, reportHashes: [null, null],
+      contextSha256: context.contextSha256, reportHashes: reportFiles.map(() => null),
     }, null, 2) + '\n', { flag: 'wx' });
   }
   let seals;
@@ -239,7 +255,7 @@ export async function reviewTask(options, { runRole = dispatch } = {}) {
     assert(seals && seals.schemaVersion === 1 && seals.task === o.task &&
       seals.attempt === o.attempt && seals.commit === context.commit &&
       seals.contextSha256 === context.contextSha256, 'review_seals_context_mismatch');
-    assert(Array.isArray(seals.reportHashes) && seals.reportHashes.length === 2 &&
+    assert(Array.isArray(seals.reportHashes) && seals.reportHashes.length === reviewCount &&
       seals.reportHashes.every((h) => h === null || (typeof h === 'string' && HASH.test(h))),
     'review_seals_hashes_invalid');
   } catch (error) {
@@ -309,7 +325,7 @@ export async function reviewTask(options, { runRole = dispatch } = {}) {
   } catch (error) {
     problems.push(error.message);
   }
-  const status = problems.length || records.length !== 2 ? 'blocked' :
+  const status = problems.length || records.length !== reviewCount ? 'blocked' :
     // Unavailable verification is not an implementation defect, even if the reviewer
     // incorrectly labels the overall verdict reject. Evidence takes precedence.
     records.some((r) => r.verdict === 'blocked' || r.checks.some((c) => c.status === 'blocked') ||
@@ -318,6 +334,7 @@ export async function reviewTask(options, { runRole = dispatch } = {}) {
   const result = {
     schemaVersion: 1, status, task: o.task, attempt: o.attempt, commit: context.commit,
     contextSha256: context.contextSha256, visualRequired: context.visual.required,
+    crossReview: reviewCount === 2,
     reviews: records.map((r) => ({ reviewer: r.reviewer, verdict: r.verdict, summary: r.summary })),
     problems, reports: reportFiles.map((p) => path.relative(root, p)),
     reviewSeals: path.relative(root, sealsFile),

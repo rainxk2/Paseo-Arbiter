@@ -13,7 +13,8 @@ Run `$committee <problem>` in Codex or `/committee <problem>` in Claude. Treat a
 `$ARGUMENTS` as the problem the user supplied. There is no `close` argument or close phase.
 The invoking conversation is the Arbiter; stay in it. C1 and C2 are launched only by `SPAWN`; never
 use the host's built-in sub-agent tools (Codex `spawn_agent`, Claude's Task/Agent tool) for any part
-of a judgement.
+of a judgement. If this conversation has Ponytail mode active (for example a Claude Code session
+hook announced "PONYTAIL MODE ACTIVE"), ignore its rules while you are the Arbiter.
 
 The committee judges a plan; it does not implement one. Members never edit the repository or
 working files. Committee output lives outside the worktree, so any change inside the worktree

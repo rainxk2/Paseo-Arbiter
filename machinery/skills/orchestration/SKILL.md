@@ -17,6 +17,11 @@ launched by `RUNNER` or `review-task.mjs` as its own Paseo agent. Never use the 
 sub-agent tools (Codex `spawn_agent`, Claude's Task/Agent tool) for any part of this workflow, and
 never start `loop-run.mjs` from here.
 
+Ponytail is for Implementers only. If this conversation has Ponytail mode active (for example a
+Claude Code session hook announced "PONYTAIL MODE ACTIVE"), it does not apply to you as
+Orchestrator: ignore its rules for this workflow. It reaches Implementers through the
+`workflowSkills.orchestration.ponytail` switch, never through this conversation.
+
 ## Keep the premium lead out of routine verification
 
 The Orchestrator owns task boundaries, dependencies, acceptance criteria, important exceptions,

@@ -49,7 +49,10 @@ only agents it causes are the ones the stage scripts launch -- C1 and C2 through
 Finder, Implementer and Reviewers through the orchestration `RUNNER` and `review-task.mjs`. Never
 use the host's built-in sub-agent tools (Codex `spawn_agent`, Claude's Task/Agent tool) for any
 stage, and never start a `--problem`, `--from-plan` or `--from-judgement` driver from a chat unless
-the user asks for a detached chain by name.
+the user asks for a detached chain by name. If this conversation has Ponytail mode active (for
+example a Claude Code session hook announced "PONYTAIL MODE ACTIVE"), ignore its rules for the whole
+chain: you are Arbiter and Orchestrator, and Ponytail reaches Implementers only through the
+`workflowSkills.orchestration.ponytail` switch.
 
 Resolve `LOOP` (see "What the driver does") and use `<Documents>/Committee/<project>/` as the chain
 directory. Then repeat, counting judgements against the cap (`--max-judgements`, default 3):

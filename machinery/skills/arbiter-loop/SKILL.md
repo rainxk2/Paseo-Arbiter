@@ -237,7 +237,7 @@ skill and the verdict path, and waits for exactly one `outcome.md`. Then:
 
 | Status | What the driver does |
 | ------ | -------------------- |
-| `shipped` | stop -- the work is merged |
+| `shipped` | stop -- the work is merged; `shipped-unverified` if a merged task lacks review-2 |
 | `escalated` | read the question and go back to the committee, **if the question is new** |
 | `failed-procedural`, `stopped` | stop |
 
@@ -477,8 +477,8 @@ fallback shape supplies `fast: false`; a present non-boolean is rejected after t
 ## Rules the driver enforces itself
 
 - **Two reviews per attempt are audited from the files.** On `shipped`, the driver names in the
-  chain log every task whose latest attempt has no sealed `review-2[-aN].md`; it warns and still
-  finishes as shipped, because the merge has already happened by then.
+  chain log every task whose latest attempt has no sealed `review-2[-aN].md`. The merge has already
+  happened by then, so the chain finishes as `shipped-unverified` (exit 1), never as `shipped`.
 - **Committee completion is two files.** A driver-run committee stage is finished only when its
   exactly-one terminal file and its `jNNN-ready.json` marker pass validation. An orchestration stage
   is finished when its `outcome.md` exists.

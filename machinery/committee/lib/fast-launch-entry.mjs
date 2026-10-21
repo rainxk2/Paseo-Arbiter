@@ -675,6 +675,13 @@ export async function runFastLaunchEntry(payloadFile, dependencies) {
  * Main entrypoint used by node-entrypoint-runner.js. It writes no diagnostics to stdout.
  */
 export async function main(argv = process.argv.slice(2), dependencies) {
+  // `--check-internals <app.asar>` loads the pinned internals and creates nothing, so setup can tell
+  // an operator that a Paseo update moved them before the first chain launch fails on it.
+  if (Array.isArray(argv) && argv[0] === "--check-internals" && argv.length === 2) {
+    await loadFastLaunchInternals({ asar: argv[1] });
+    process.stdout.write(`${JSON.stringify({ ok: true })}\n`);
+    return { ok: true };
+  }
   if (!Array.isArray(argv) || argv.length !== 1) {
     throw new FastLaunchEntryError(
       "fast_payload_argv_invalid",

@@ -419,12 +419,17 @@ try {
 
   const orchestrationOnlyHome = path.join(home, "orchestration-only");
   const secondCodexHome = path.join(orchestrationOnlyHome, ".codex-sub");
+  const secondClaudeHome = path.join(orchestrationOnlyHome, ".claude-school");
   mkdirSync(secondCodexHome, { recursive: true });
+  mkdirSync(secondClaudeHome, { recursive: true });
   mkdirSync(path.join(orchestrationOnlyHome, ".paseo"));
   writeFileSync(path.join(orchestrationOnlyHome, ".paseo", "config.json"), JSON.stringify({
-    agents: { providers: { "codex-sub": { env: { CODEX_HOME: secondCodexHome } } } },
+    agents: { providers: {
+      "codex-sub": { env: { CODEX_HOME: secondCodexHome } },
+      "claude-school": { extends: "claude", env: { CLAUDE_CONFIG_DIR: secondClaudeHome } },
+    } },
   }));
-  const orchestrationMirrors = [".claude", ".codex", ".agents", ".codex-sub"];
+  const orchestrationMirrors = [".claude", ".codex", ".agents", ".codex-sub", ".claude-school"];
   const orchestrationOnly = runAt(orchestrationOnlyHome, "--modules", "orchestration", "--no-configs");
   assert.equal(orchestrationOnly.status, 0, orchestrationOnly.stdout + orchestrationOnly.stderr);
   assert.equal(existsSync(path.join(orchestrationOnlyHome, ".codex", "skills", "grill-me", "SKILL.md")), false);

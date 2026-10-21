@@ -129,6 +129,7 @@ function ago(iso: string, now: number): string {
  */
 const STATUS_LABELS: Record<string, string> = {
   shipped: "Shipped",
+  "shipped-unverified": "Shipped (unverified)",
   escalated: "Escalated",
   converged: "Converged",
   "failed-procedural": "Failed (procedural)",

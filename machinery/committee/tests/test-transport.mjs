@@ -1155,6 +1155,38 @@ section("errorMessage serializes a structured non-Error rejection instead of [ob
   check(!!(structured && !structured.message.includes("[object Object]")), "with no [object Object] in it");
 }
 
+section("bridge self-check — loads the pinned internals and creates nothing");
+{
+  const fakeChild = (code, out, err) => () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    queueMicrotask(() => {
+      if (out) child.stdout.emit("data", out);
+      if (err) child.stderr.emit("data", err);
+      child.emit("close", code);
+    });
+    return child;
+  };
+  let argv = null;
+  const runtime = () => ({ exe: "C:\\Paseo\\Paseo.exe", runner: "C:\\Paseo\\runner.js", asar: "C:\\Paseo\\app.asar" });
+  const ok = await FAST_LAUNCH.checkFastBridge({
+    resolveRuntime: runtime,
+    entryPath: "C:\\committee\\fast-launch-entry.mjs",
+    spawn: (_exe, args) => { argv = args; return fakeChild(0, '{"ok":true}\n')(); },
+  });
+  eq(ok.ok, true, "a bridge that loads its internals checks ok");
+  eq(argv && argv.slice(3).join(" "), "--check-internals C:\\Paseo\\app.asar", "the check passes only the asar, no payload");
+  const moved = await FAST_LAUNCH.checkFastBridge({
+    resolveRuntime: runtime,
+    entryPath: "C:\\committee\\fast-launch-entry.mjs",
+    spawn: fakeChild(1, "", `${FAST_LAUNCH.FAST_LAUNCH_ERROR}\tfast_bridge_client_missing\t"gone"\n`),
+  });
+  eq(moved.reason, "fast_bridge_client_missing", "a moved internal is named by its reason");
+  const absent = await FAST_LAUNCH.checkFastBridge({ resolveRuntime: () => { throw new Error("no Paseo"); } });
+  eq(absent.ok, false, "a missing Paseo reports instead of throwing");
+}
+
 section("fast-off launches through the bridge — the fast_mode_not_requested gate is gone");
 {
   // The bridge is now the only launch path. A fast:false launch must ride it rather than be

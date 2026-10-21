@@ -1872,6 +1872,16 @@ section("loop — the escalated question and the repeat brake");
     false,
     "an unrelated question is not",
   );
+  eq(
+    alreadyAsked("재시도 횟수에 상한을 두는 게 맞나요?", ["재시도 횟수를 제한해야 하나요?"]),
+    true,
+    "a Korean question reworded with different particles is a repeat",
+  );
+  eq(
+    alreadyAsked("로그 레벨 기본값을 debug로 바꿀까요?", ["재시도 횟수를 제한해야 하나요?"]),
+    false,
+    "an unrelated Korean question is not",
+  );
   rmSync(dir, { recursive: true, force: true });
 }
 

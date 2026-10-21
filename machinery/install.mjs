@@ -206,14 +206,17 @@ function extraProviderMirrors() {
   if (!providers || typeof providers !== "object") return [];
   const out = [];
   for (const entry of Object.values(providers)) {
-    const home = entry && typeof entry === "object" && entry.env && entry.env.CODEX_HOME;
-    if (typeof home !== "string" || !home.trim()) continue;
-    const rel = path.relative(HOME, path.resolve(home.trim()));
-    // Only a directory that sits directly under HOME can be expressed as a mirror name, and only
-    // an existing one is synced: a declared-but-absent home is a profile that was never installed.
-    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
-    if (!existsSync(path.join(HOME, rel))) continue;
-    if (!out.includes(rel)) out.push(rel);
+    const env = entry && typeof entry === "object" && entry.env;
+    // Claude profiles (e.g. claude-school) read skills from <CLAUDE_CONFIG_DIR>/skills the same way.
+    for (const home of [env && env.CODEX_HOME, env && env.CLAUDE_CONFIG_DIR]) {
+      if (typeof home !== "string" || !home.trim()) continue;
+      const rel = path.relative(HOME, path.resolve(home.trim()));
+      // Only a directory that sits directly under HOME can be expressed as a mirror name, and only
+      // an existing one is synced: a declared-but-absent home is a profile that was never installed.
+      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+      if (!existsSync(path.join(HOME, rel))) continue;
+      if (!out.includes(rel)) out.push(rel);
+    }
   }
   return out;
 }

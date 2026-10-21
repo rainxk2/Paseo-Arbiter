@@ -1247,6 +1247,9 @@ const QUESTION_STOPWORDS = new Set([
   "where", "does", "about", "rather", "since", "then", "they", "have", "been", "there", "these",
   "those", "other", "which", "while", "because", "therefore", "instead", "whether", "either",
   "ones", "thing", "things", "make", "made", "does", "doing", "still", "just", "also", "into",
+  // Korean syllable pairs from endings and particles, which every question shares.
+  "니다", "습니", "합니", "하는", "해야", "있는", "없는", "것이", "것을", "에서", "으로", "까요",
+  "할까", "인가", "어떻", "떻게", "무엇", "하나", "해서", "하지", "되는", "되나", "는지", "을지",
 ]);
 
 // Crude suffix stripping, not real stemming. It exists because one phrasing says "throw" and
@@ -1261,15 +1264,21 @@ function stem(w) {
   return w;
 }
 
+// Korean words carry their particles ("설정을", "설정은") and are often only two syllables, so a
+// Hangul word contributes its syllable pairs instead of itself; other words keep the rule above.
 function questionWords(text) {
-  return new Set(
-    String(text)
-      .toLowerCase()
-      .replace(/[^a-z0-9 ]/g, " ")
-      .split(/\s+/)
-      .filter((w) => w.length > 3 && !QUESTION_STOPWORDS.has(w))
-      .map(stem),
-  );
+  const words = new Set();
+  for (const w of String(text).toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+    if (/\p{Script=Hangul}/u.test(w)) {
+      for (let i = 0; i + 1 < w.length; i += 1) {
+        const pair = w.slice(i, i + 2);
+        if (!QUESTION_STOPWORDS.has(pair)) words.add(pair);
+      }
+    } else if (w.length > 3 && !QUESTION_STOPWORDS.has(w)) {
+      words.add(stem(w));
+    }
+  }
+  return words;
 }
 
 function alreadyAsked(question, asked) {
@@ -1808,10 +1817,18 @@ export async function runChain(
 
     if (outcome.status === "shipped") {
       const unreviewed = tasksMissingIndependentReview(rdir);
+      // The merge already happened in git, so the driver cannot undo it; it refuses to call it shipped.
       if (unreviewed.length > 0) {
         log(
           chainLog,
-          `warning: run ${rn} shipped ${unreviewed.join(", ")} without a sealed independent review (review-2): the protocol merges only on two accepting reviews`,
+          `run ${rn} merged ${unreviewed.join(", ")} without a sealed independent review (review-2): the protocol merges only on two accepting reviews`,
+        );
+        return await finish(
+          chainLog,
+          "shipped-unverified",
+          `run ${rn} merged ${unreviewed.join(", ")} without review-2; verify or revert before relying on it`,
+          links,
+          "missing_independent_review",
         );
       }
       const leftovers = parseLeftovers(outcome);
@@ -1882,7 +1899,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   main()
     .then((out) => {
       process.stdout.write(JSON.stringify(out, null, 2) + "\n");
-      process.exit(out.status === "shipped" ? 0 : out.status === "failed" ? 1 : 0);
+      process.exit(out.status === "failed" || out.status === "shipped-unverified" ? 1 : 0);
     })
     .catch((e) => fail("internal_error", String(e && e.stack ? e.stack : e)));
 }

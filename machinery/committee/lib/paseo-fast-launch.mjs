@@ -214,6 +214,32 @@ export async function launchFastAgent(options = {}, dependencies = {}) {
   }
 }
 
+/**
+ * Ask the installed Paseo whether the bridge can still load its pinned internals. Creates nothing.
+ * Resolves `{ ok: true }` or `{ ok: false, reason, message }`; never throws.
+ */
+export async function checkFastBridge(dependencies = {}) {
+  try {
+    const runtime = await (dependencies.resolveRuntime ?? resolvePaseoRuntime)(dependencies.runtimeOptions);
+    const entry = dependencies.entryPath ?? fileURLToPath(new URL(`./${FAST_ENTRY_FILENAME}`, import.meta.url));
+    const child = (dependencies.spawn ?? spawn)(
+      runtime.exe,
+      [runtime.runner, "node-script", entry, "--check-internals", runtime.asar ?? runtime.cliRoot],
+      { shell: false, windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const result = await waitForBridge(child, dependencies.timeoutMs ?? 60_000);
+    if (result.code === 0 && parseJsonObject(result.out)?.ok === true) return { ok: true };
+    const failure = parseBridgeFailure(result.err);
+    return {
+      ok: false,
+      reason: failure?.reason || (result.timedOut ? "fast_bridge_timeout" : "fast_bridge_unavailable"),
+      message: failure?.message || result.err.trim() || `exit ${result.code}`,
+    };
+  } catch (error) {
+    return { ok: false, reason: error?.reason || "fast_runtime_unavailable", message: errorMessage(error) };
+  }
+}
+
 // Neutral name for the bridge now that it carries every launch; the fast-named exports remain for
 // callers installed before the conversion.
 export const launchAgent = launchFastAgent;

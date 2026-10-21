@@ -13,6 +13,7 @@ import {
   assertShellSafe, parseJsonArray, parseJsonObject, providerFamily, resolvePaseo, runPaseo,
   sleep, winQuote,
 } from "./committee/lib/paseo-transport.mjs";
+import { checkFastBridge } from "./committee/lib/paseo-fast-launch.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGIN = path.join(REPO, "committee-plugin");
@@ -921,6 +922,15 @@ async function main(argv = process.argv.slice(2)) {
     // Account setup may have created another CODEX_HOME; install after it so that home receives the
     // same skills as the built-in Codex home.
     await runCommand(process.execPath, installArgs);
+    // Every launch imports Paseo internals from app.asar; a Paseo update that moved them would
+    // otherwise surface only when the first chain stage fails.
+    const bridge = await checkFastBridge();
+    if (bridge.ok) console.log(say("Paseo 실행 브리지: 정상", "Paseo launch bridge: ok"));
+    else {
+      console.error(say(`경고: Paseo 실행 브리지 검사 실패 (${bridge.reason}): ${bridge.message}`,
+        `Warning: Paseo launch bridge check failed (${bridge.reason}): ${bridge.message}`));
+      pending.push("Paseo launch bridge");
+    }
     if (!options.skipPlugin && !options.configureOnly && !(await installPlugin(rl))) pending.push("Paseo plugin");
   } finally {
     rl?.close();

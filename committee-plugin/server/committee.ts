@@ -69,6 +69,23 @@ function paseoCustomProviders(): Array<{ id: string; extends: string }> {
   return out;
 }
 
+const LOOP_NONINTERACTIVE_MODES: Record<string, string> = {
+  claude: "bypassPermissions",
+  codex: "full-access",
+};
+
+/** The root of a provider's `extends` chain, the way the machinery's providerFamily resolves it. */
+function providerFamilyOf(id: string): string {
+  const config = paseoProviderConfig();
+  const seen = new Set<string>();
+  let current = id;
+  while (!seen.has(current) && typeof config[current]?.extends === "string") {
+    seen.add(current);
+    current = config[current].extends;
+  }
+  return current;
+}
+
 const judgementRoot = () => path.join(documentsRoot(), "Committee");
 const runRoot = () => path.join(documentsRoot(), "Orchestration");
 
@@ -499,6 +516,16 @@ export function writeSettingsImpl(input: {
 }) {
   const slot = SLOTS.find((s) => s.key === input.key);
   if (!slot) return { ok: false, error: `unknown slot: ${input.key}` };
+  // Mirrors loop-run.mjs: a chain stage has no one to answer a permission prompt.
+  if (slot.file === "loop" && input.provider) {
+    const expected = LOOP_NONINTERACTIVE_MODES[providerFamilyOf(input.provider)];
+    if (!expected || input.mode !== expected) {
+      return {
+        ok: false,
+        error: `${slot.label} needs a noninteractive mode: ${expected ?? "this provider has none the loop accepts"}`,
+      };
+    }
+  }
 
   const p = configPath(slot.file as ConfigName);
   let doc: Record<string, any> = {};

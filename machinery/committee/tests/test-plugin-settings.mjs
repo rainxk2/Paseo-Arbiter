@@ -209,6 +209,12 @@ try {
   eq(off.ok, true, "write Fast off succeeds");
   check(!Object.prototype.hasOwnProperty.call(readJson("seats").c1, "fast"), "write Fast off deletes the key");
 
+  const loopSlot = (mode) => ({ key: "orchestrator", provider: "codex", model: "luna", thinking: "high", mode, fast: false });
+  const prompting = writeSettingsImpl(loopSlot("auto"));
+  eq(prompting.ok, false, "a loop stage refuses a mode that can prompt");
+  has(prompting.error, "full-access", "the refusal names the accepted mode");
+  eq(writeSettingsImpl(loopSlot("full-access")).ok, true, "a loop stage accepts its noninteractive mode");
+
   const independentOn = writeSettingsImpl({
     key: "reviewer.independent",
     provider: "codex",

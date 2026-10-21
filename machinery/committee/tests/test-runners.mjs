@@ -3418,6 +3418,17 @@ section("arbiter-loop — a shipped run is audited for its independent reviews")
     "merged tasks whose latest attempt has no sealed review-2 are named; attempt 1's review-2 does not cover a rework; unmerged and stray entries are ignored",
   );
   eq(JSON.stringify(DRIVER.tasksMissingIndependentReview(nodePath.join(rdir, "nowhere"))), "[]", "a run with no tasks directory has nothing to audit");
+
+  // Route A's in-chat brakes read the same files.
+  eq(DRIVER.inSessionHelper(["--audit-run", rdir]).status, "no_outcome", "an in-chat run without outcome.md is not shipped");
+  fs.writeFileSync(nodePath.join(rdir, "outcome.md"), "# Outcome\n\nstatus: shipped\n");
+  eq(DRIVER.inSessionHelper(["--audit-run", rdir]).status, "shipped-unverified", "an in-chat merge without review-2 is unverified");
+  fs.writeFileSync(nodePath.join(rdir, "outcome.md"), "# Outcome\n\nstatus: escalated\n");
+  fs.writeFileSync(nodePath.join(rdir, "escalation-001.md"), "# Escalation\n\n## Question\n\n재시도 횟수를 제한해야 하나요?\n");
+  const asked = nodePath.join(rdir, "asked.txt");
+  eq(DRIVER.inSessionHelper(["--check-escalation", rdir, asked]).repeat, false, "a first escalated question is new");
+  eq(DRIVER.inSessionHelper(["--check-escalation", rdir, asked]).repeat, true, "the same question asked again is a repeat");
+  eq(DRIVER.inSessionHelper(["--detach"]), null, "ordinary driver arguments are not helpers");
   fs.rmSync(rdir, { recursive: true, force: true });
 }
 

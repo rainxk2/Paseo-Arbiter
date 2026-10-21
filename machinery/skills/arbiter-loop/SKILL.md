@@ -31,90 +31,79 @@ still enables it. Honor an explicit user request for a named `ponytail-*` skill 
 analysis-only Arbiter role, without passing it to C1 or C2. A true `ponytail` in the Loop or Orchestration preference applies only to
 later Implementers, not to the Orchestrator. Ignore any older
 `workflowSkills.orchestration.grillMe` preference; Orchestrators never use Grill-me.
-Never read `seats.json` or pins to discover preferences. After adoption, the driver passes
-the effective skill settings to the next Arbiter and Orchestrator stages.
+Never read `seats.json` or pins to discover preferences. In Route A this conversation applies the
+`workflowSkills.orchestration` switches itself whenever it acts as Orchestrator; in a detached
+chain the driver passes the effective skill settings to each stage.
 
 ## Three entry routes
 
-A chain has three supported starting routes. They meet at the same driver after iteration 1.
+A chain has three supported starting routes. Route A runs entirely in the invoking conversation;
+Routes B and C are operator-started detached drivers.
 
-### Route A: the invoking conversation owns the first judgement
+### Route A: the invoking conversation runs the whole chain
 
-When a conversation types `/arbiter-loop <problem>`, the invoking session **is the Arbiter of the
-first judgement**. It does not start the driver for that judgement. A conversation that types
-`/arbiter-loop` **always** uses Route A: never start a `--problem` or `--from-plan` driver from a
-chat unless the user asks for it by name, and never use the host's built-in sub-agent tools (Codex
-`spawn_agent`, Claude's Task/Agent tool) for any stage.
+When a conversation types `/arbiter-loop <problem>`, that conversation **is the Arbiter of every
+judgement and the Orchestrator of every run in the chain**. It never hands a stage to a new
+Arbiter or Orchestrator session: not the first judgement, not a run, not a reopened judgement. The
+only agents it causes are the ones the stage scripts launch -- C1 and C2 through `SPAWN`, and the
+Finder, Implementer and Reviewers through the orchestration `RUNNER` and `review-task.mjs`. Never
+use the host's built-in sub-agent tools (Codex `spawn_agent`, Claude's Task/Agent tool) for any
+stage, and never start a `--problem`, `--from-plan` or `--from-judgement` driver from a chat unless
+the user asks for a detached chain by name.
 
-Only the first judgement runs here. After it, the driver runs every Orchestrator and every reopened
-judgement as a **new** Paseo agent configured from `loop.json` ("Loop Orchestrator RNNN", "Loop
-Arbiter JNNN"), whether or not this conversation's model matches those slots. Tell the user that in
-one line before you detach. Follow the normal invoking-session mode in the committee skill:
+Resolve `LOOP` (see "What the driver does") and use `<Documents>/Committee/<project>/` as the chain
+directory. Then repeat, counting judgements against the cap (`--max-judgements`, default 3):
 
-1. Resolve `SPAWN` as that skill directs. Allocate
-   `<Documents>/Committee/<project>/judgement-NNN/` with the same max-plus-one mkdir-lock rule the
-   driver uses: choose the next number, attempt `mkdir`, and retry the next number on a collision.
-   Creating the directory is the lock; never reuse a number. Take `N` from this directory.
-2. Before writing `round-1/document-1.md` or starting round 1, write `DIR/adoption-intent.md` with
-   these canonical field lines, one per line:
+1. **Judgement.** Resolve `SPAWN` as the committee skill directs. Allocate
+   `<Documents>/Committee/<project>/judgement-NNN/` with the max-plus-one mkdir-lock rule: choose
+   the next number, attempt `mkdir`, and retry the next number on a collision. Creating the
+   directory is the lock; never reuse a number. Run D1 and the rounds through the committee skill's
+   normal invoking-session protocol, seeded with the problem on the first pass and with the latest
+   escalation or handoff file afterwards. Finish with exactly one terminal file, then run
+   `node SPAWN --dir DIR --judgement N --disclose-seats`.
+2. **Route on the terminal file.** `jNNN-error.md`: stop. `jNNN-verdict-handoff.md`: the next
+   judgement's seed is that file; go back to step 1 if the cap allows, otherwise stop.
+   `jNNN-verdict.md`: go to step 3.
+3. **Run.** Allocate `<Documents>/Orchestration/<project>/run-NNN/` with the same mkdir-lock rule,
+   then follow the orchestration skill **in this conversation**, with the verdict file as its input
+   and that directory as `RUNDIR`, until it writes exactly one `outcome.md`.
+4. **Audit the run:** `node LOOP --audit-run RUNDIR`. It prints `status`:
+   - `shipped`: stop -- the work is merged.
+   - `shipped-unverified`: stop and tell the user which tasks merged without review-2.
+   - `escalated`: run `node LOOP --check-escalation RUNDIR <chain dir>/asked-questions.txt`. If it
+     prints `"repeat": true`, stop: the committee already answered that question. Otherwise the
+     escalation file is the next judgement's seed; go back to step 1 if the cap allows.
+   - anything else (`failed-procedural`, `stopped`, `no_outcome`, `unknown`): stop.
 
-   ```text
-   Problem: <absolute problem file>
-   Repo: <absolute repository path>
-   Project: <project>
-   Judgement: <N>
-   Cap: <max-judgements>
-   Nonce: <fresh non-empty nonce>
-   ```
+Report the chain's end to the user in one short summary: each judgement and run directory, the
+final status, and why it stopped. The brakes are the driver's code, not this conversation's
+judgement: never skip `--audit-run` or `--check-escalation`, and never reopen a judgement past the
+cap.
 
-   `Nonce:` is **mandatory**. Adoption fails closed when the file has no readable nonce, with
-   `adoption_intent_nonce_unreadable`. The parser's measured boundary is deliberately narrow:
-   plain, bolded, or bulleted `Key: value` lines parse case-insensitively, and `Key=value` works;
-   a Markdown heading such as `## Nonce: X` and a parenthesized key such as
-   `**Nonce (fixed):** X` do not parse. Keep the six canonical lines simple.
-3. Record the literal continuation command, with the actual resolved paths, in that same file:
+**Detached continuation, only on request.** If the user asks to finish the chain unattended after
+a judgement, write `DIR/adoption-intent.md` before round 1 with these canonical lines:
 
-   ```text
-   node loop-run.mjs --detach --from-judgement <absolute dir> --problem <problem file> --repo <repo path> --project <project>
-   ```
+```text
+Problem: <absolute problem file>
+Repo: <absolute repository path>
+Project: <project>
+Judgement: <N>
+Cap: <max-judgements>
+Nonce: <fresh non-empty nonce>
+```
 
-   `loop-run.mjs` means the resolved driver path. The intent file is the durable handoff: if the
-   conversation dies, the judgement directory explains its problem, repository, project, number,
-   cap, and nonce, and contains a command that can be pasted to continue it.
-4. Run D1 and the rounds through the committee skill's normal invoking-session protocol. Finish with
-   exactly one terminal file, then run the final disclosure command:
+`Nonce:` is **mandatory** (`adoption_intent_nonce_unreadable` otherwise); keep the six lines plain
+`Key: value`. After the terminal file and seat disclosure, write `jNNN-ready.json` atomically with
+exactly `judgementNumber`, `terminalFilename`, `terminalSha256` (sha-256 of the finalized terminal
+bytes) and `intentNonce` (the `Nonce:` value), then run:
 
-   ```text
-   node SPAWN --dir DIR --judgement N --disclose-seats
-   ```
+```text
+node LOOP --detach --from-judgement <absolute dir> --problem <problem file> --repo <repo path> --project <project>
+```
 
-   Only after both the terminal file and seat disclosure are complete, write `jNNN-ready.json`
-   atomically (temporary file in `DIR`, then rename). It must contain exactly these four fields:
-
-   ```json
-   {
-     "judgementNumber": N,
-     "terminalFilename": "jNNN-verdict.md",
-     "terminalSha256": "<sha-256 of the finalized terminal bytes>",
-     "intentNonce": "<the Nonce value from adoption-intent.md>"
-   }
-   ```
-
-   Use the exact terminal filename that exists; the example is illustrative. Valid terminal names
-   are `jNNN-verdict.md`, `jNNN-verdict-handoff.md`, and `jNNN-error.md`. Do not write the marker
-   before disclosure succeeds. The marker's `intentNonce` must equal the readable `Nonce:` value.
-5. Start the continuation only after the marker exists:
-
-   ```text
-   node loop-run.mjs --detach --from-judgement <absolute dir> --problem <problem file> --repo <repo path> --project <project>
-   ```
-
-   Route A therefore detaches **after finalization, not before**. The driver validates the adopted
-   judgement and its configuration before it relaunches, so a bad argument is reported to the caller
-   that can still read it. Adoption is idempotent: it consumes the completed judgement as iteration 1
-   of the cap and refuses with `adopted_judgement_already_used` when a run directory already
-   references it, rather than allocating a duplicate orchestrator. The driver has no resume path;
-   a judgement is continued only by this explicit `--from-judgement` adoption.
+From there the driver runs every later stage as a new agent configured from `loop.json`; say so to
+the user before running it. Adoption is idempotent: it refuses with `adopted_judgement_already_used`
+when a run directory already references that judgement.
 
 ### Route B: the driver opens the first judgement
 

@@ -1397,8 +1397,37 @@ function relaunchDetached(argv) {
   return { result: "detached", pid: child.pid ?? null, log };
 }
 
+// Route A keeps every stage in the invoking chat; it asks the driver only for the brakes, so they
+// stay code rather than prose. Neither helper launches anything.
+export function inSessionHelper(argv) {
+  if (argv[0] === "--audit-run" && argv.length === 2) {
+    const outcome = orchestrationOutcome(argv[1]);
+    const missing = tasksMissingIndependentReview(argv[1]);
+    const status = !outcome
+      ? "no_outcome"
+      : outcome.status === "shipped" && missing.length > 0
+        ? "shipped-unverified"
+        : outcome.status;
+    return { status, missingReview2: missing };
+  }
+  if (argv[0] === "--check-escalation" && argv.length === 3) {
+    const [, runDir, askedFile] = argv;
+    const question = escalationQuestion(runDir);
+    if (!question) return { result: "failure", reason: "escalation_question_unreadable" };
+    const asked = existsSync(askedFile)
+      ? readFileSync(askedFile, "utf8").split("\n").map((l) => l.trim()).filter(Boolean)
+      : [];
+    const repeat = alreadyAsked(question, asked);
+    if (!repeat) appendFileSync(askedFile, `${question.replace(/\s+/g, " ")}\n`);
+    return { question, repeat };
+  }
+  return null;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
+  const helper = inSessionHelper(argv);
+  if (helper) return helper;
   const o = parseArgs(argv);
   // A plan chain has exactly one input document, and it is the plan. Refusing the other two rather
   // than quietly preferring one of them is the whole point: `--problem` alongside `--from-plan`
@@ -1472,7 +1501,7 @@ async function main() {
   const skillsError = workflowSkillsError(cfg);
   if (skillsError) fail(skillsError.reason, skillsError.message);
   if (needsOpeningInterview(cfg, o.fromPlan !== undefined) && !o.fromJudgement && !o.preflightComplete) {
-    fail("grill_me_preflight_required", "Grill-me is enabled. A chat that typed /arbiter-loop must use Route A: arbitrate the first judgement in that conversation, then continue it with --from-judgement. Only an operator starting the driver by hand passes --preflight-complete.");
+    fail("grill_me_preflight_required", "Grill-me is enabled. A chat that typed /arbiter-loop runs the chain itself (Route A) and does not start this driver. Only an operator starting the driver by hand passes --preflight-complete.");
   }
   const deadline = resolveJudgementTimeout(o);
   if (!deadline.ok) fail(deadline.reason, deadline.message);

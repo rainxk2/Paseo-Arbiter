@@ -31,27 +31,27 @@ still enables it. Honor an explicit user request for a named `ponytail-*` skill 
 analysis-only Arbiter role, without passing it to C1 or C2. A true `ponytail` in the Loop or Orchestration preference applies only to
 later Implementers, not to the Orchestrator. Ignore any older
 `workflowSkills.orchestration.grillMe` preference; Orchestrators never use Grill-me.
-Never read `seats.json` or pins to discover preferences. In Route A this conversation applies the
-`workflowSkills.orchestration` switches itself whenever it acts as Orchestrator; in a detached
-chain the driver passes the effective skill settings to each stage.
+Never read `seats.json` or pins to discover preferences. The driver passes the effective skill
+settings to every Orchestrator stage it starts.
 
 ## Three entry routes
 
-A chain has three supported starting routes. Route A runs entirely in the invoking conversation;
-Routes B and C are operator-started detached drivers.
+A chain has three supported starting routes. In Route A the invoking conversation arbitrates and
+the driver runs each Orchestrator; Routes B and C are operator-started detached drivers.
 
-### Route A: the invoking conversation runs the whole chain
+### Route A: the invoking conversation is the Arbiter; each run goes to an Orchestrator agent
 
 When a conversation types `/arbiter-loop <problem>`, that conversation **is the Arbiter of every
-judgement and the Orchestrator of every run in the chain**. It never hands a stage to a new
-Arbiter or Orchestrator session: not the first judgement, not a run, not a reopened judgement. The
-only agents it causes are the ones the stage scripts launch -- C1 and C2 through `SPAWN`, and the
-Finder, Implementer and Reviewers through the orchestration `RUNNER` and `review-task.mjs`. Never
-use the host's built-in sub-agent tools (Codex `spawn_agent`, Claude's Task/Agent tool) for any
-stage, and never start a `--problem`, `--from-plan` or `--from-judgement` driver from a chat unless
-the user asks for a detached chain by name. If this conversation has Ponytail mode active (for
-example a Claude Code session hook announced "PONYTAIL MODE ACTIVE"), ignore its rules for the whole
-chain: you are Arbiter and Orchestrator, and Ponytail reaches Implementers only through the
+judgement in the chain** -- the first and every reopened one. It never hands a judgement to a new
+Arbiter session. Each verdict's **run** is handed to a new Orchestrator agent configured from the
+`orchestrator` slot in `loop.json` (`node LOOP --orchestrate`), and this conversation waits for its
+outcome. The other agents in the chain are the ones the stage scripts launch -- C1 and C2 through
+`SPAWN`; the Finder, Implementer and Reviewers through the Orchestrator's `RUNNER`. Never use the
+host's built-in sub-agent tools (Codex `spawn_agent`, Claude's Task/Agent tool) for any stage, and
+never start a `--problem`, `--from-plan` or `--from-judgement` driver from a chat unless the user
+asks for a detached chain by name. If this conversation has Ponytail mode active (for example a
+Claude Code session hook announced "PONYTAIL MODE ACTIVE"), ignore its rules for the whole chain:
+you are the Arbiter, and Ponytail reaches Implementers only through the
 `workflowSkills.orchestration.ponytail` switch.
 
 Resolve `LOOP` (see "What the driver does") and use `<Documents>/Committee/<project>/` as the chain
@@ -67,21 +67,26 @@ directory. Then repeat, counting judgements against the cap (`--max-judgements`,
 2. **Route on the terminal file.** `jNNN-error.md`: stop. `jNNN-verdict-handoff.md`: the next
    judgement's seed is that file; go back to step 1 if the cap allows, otherwise stop.
    `jNNN-verdict.md`: go to step 3.
-3. **Run.** Allocate `<Documents>/Orchestration/<project>/run-NNN/` with the same mkdir-lock rule,
-   then follow the orchestration skill **in this conversation**, with the verdict file as its input
-   and that directory as `RUNDIR`, until it writes exactly one `outcome.md`.
-4. **Audit the run:** `node LOOP --audit-run RUNDIR`. It prints `status`:
+3. **Hand the run to an Orchestrator.** Run
+   `node LOOP --orchestrate --verdict <absolute jNNN-verdict.md> --repo <repo> --project <project> --asked <chain dir>/asked-questions.txt`.
+   It allocates `<Documents>/Orchestration/<project>/run-NNN/`, starts the Orchestrator agent from
+   the `orchestrator` slot, and returns at once with `"status": "started"` and `runDir`. Tell the user
+   in one line that Orchestrator RNNN is running as its own agent. Do not do the orchestration
+   yourself, and do not start a second one for the same verdict.
+4. **Wait for the run:** `node LOOP --wait-run --run-dir RUNDIR`. Each call waits up to 8 minutes
+   and prints `status`; run it again while it says `running` (nothing else to do in between). Then:
    - `shipped`: stop -- the work is merged.
    - `shipped-unverified`: stop and tell the user which tasks merged without review-2.
    - `escalated`: run `node LOOP --check-escalation RUNDIR <chain dir>/asked-questions.txt`. If it
      prints `"repeat": true`, stop: the committee already answered that question. Otherwise the
      escalation file is the next judgement's seed; go back to step 1 if the cap allows.
-   - anything else (`failed-procedural`, `stopped`, `no_outcome`, `unknown`): stop.
+   - anything else (`failed-procedural`, `stopped`, `no_outcome`, `unknown`): stop, and name the
+     run's `orchestrator-stage.log` if the status was `no_outcome`.
 
 Report the chain's end to the user in one short summary: each judgement and run directory, the
 final status, and why it stopped. The brakes are the driver's code, not this conversation's
-judgement: never skip `--audit-run` or `--check-escalation`, and never reopen a judgement past the
-cap.
+judgement: never skip `--wait-run` or `--check-escalation`, and never reopen a judgement past the
+cap. `node LOOP --audit-run RUNDIR` gives the same verdict as a finished `--wait-run` without waiting.
 
 **Detached continuation, only on request.** If the user asks to finish the chain unattended after
 a judgement, write `DIR/adoption-intent.md` before round 1 with these canonical lines:

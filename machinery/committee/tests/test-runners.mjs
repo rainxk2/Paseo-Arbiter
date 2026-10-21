@@ -3435,6 +3435,39 @@ section("arbiter-loop — a shipped run is audited for its independent reviews")
   eq(DRIVER.inSessionHelper(["--check-escalation", rdir, asked]).repeat, false, "a first escalated question is new");
   eq(DRIVER.inSessionHelper(["--check-escalation", rdir, asked]).repeat, true, "the same question asked again is a repeat");
   eq(DRIVER.inSessionHelper(["--detach"]), null, "ordinary driver arguments are not helpers");
+
+  // Route A hands each verdict to a new Orchestrator agent and waits for it in bounded slices.
+  const orchHome = nodePath.join(rdir, "home");
+  const orchDocs = nodePath.join(rdir, "docs");
+  fs.mkdirSync(orchHome, { recursive: true });
+  fs.writeFileSync(nodePath.join(orchHome, "loop.json"), JSON.stringify({ orchestrator: { provider: "codex", model: "m", mode: "full-access" } }));
+  const verdictFile = nodePath.join(rdir, "j001-verdict.md");
+  fs.writeFileSync(verdictFile, "# Verdict\n");
+  const savedEnv = { home: process.env.COMMITTEE_HOME, docs: process.env.COMMITTEE_DOCS };
+  process.env.COMMITTEE_HOME = orchHome;
+  process.env.COMMITTEE_DOCS = orchDocs;
+  try {
+    let spawned = null;
+    const started = DRIVER.startOrchestration(
+      { verdict: verdictFile, repo: rdir, project: "P", asked },
+      { spawnChild: (args) => { spawned = args; } },
+    );
+    eq(started.status, "started", "an in-chat chain starts its Orchestrator stage and returns");
+    eq(nodePath.basename(started.runDir), "run-001", "the run directory is allocated before the stage starts");
+    check(fs.existsSync(nodePath.join(started.runDir, "asked-questions.md")), "the run carries the chain's asked questions");
+    check(spawned && spawned[0] === "--orchestrate-stage" && spawned.includes(started.runDir), "the detached child drives that run directory");
+    eq((await DRIVER.waitRun(started.runDir, 0)).status, "running", "a run with no outcome yet asks to be waited on again");
+    fs.writeFileSync(nodePath.join(started.runDir, "stage-result.json"), JSON.stringify({ reason: "idle_without_terminal_file" }));
+    eq((await DRIVER.waitRun(started.runDir, 0)).status, "no_outcome", "a finished stage without outcome.md is reported, not waited on");
+    fs.writeFileSync(nodePath.join(started.runDir, "outcome.md"), "# Outcome\n\nstatus: escalated\n");
+    eq((await DRIVER.waitRun(started.runDir, 0)).status, "escalated", "an outcome is returned as the audited status");
+    fs.writeFileSync(nodePath.join(orchHome, "loop.json"), JSON.stringify({ orchestrator: { provider: "codex", model: "m", mode: "auto" } }));
+    eq(DRIVER.startOrchestration({ verdict: verdictFile, repo: rdir, project: "P" }, { spawnChild: () => {} }).reason,
+      "loop_config_noninteractive_mode_invalid", "an Orchestrator slot that can prompt is refused before anything starts");
+  } finally {
+    if (savedEnv.home === undefined) delete process.env.COMMITTEE_HOME; else process.env.COMMITTEE_HOME = savedEnv.home;
+    if (savedEnv.docs === undefined) delete process.env.COMMITTEE_DOCS; else process.env.COMMITTEE_DOCS = savedEnv.docs;
+  }
   fs.rmSync(rdir, { recursive: true, force: true });
 }
 

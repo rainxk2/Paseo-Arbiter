@@ -301,8 +301,8 @@ const NONINTERACTIVE_MODES = new Map([
   ["codex", new Set(["full-access"])],
 ]);
 
-function loopConfigModeError(cfg) {
-  for (const role of ["arbiter", "orchestrator"]) {
+function loopConfigModeError(cfg, roles = ["arbiter", "orchestrator"]) {
+  for (const role of roles) {
     const roleCfg = cfg && cfg[role];
     const provider = roleCfg && typeof roleCfg.provider === "string" ? roleCfg.provider.trim() : "";
     const mode = roleCfg && typeof roleCfg.mode === "string" ? roleCfg.mode.trim() : "";
@@ -1409,16 +1409,7 @@ function relaunchDetached(argv) {
 // Route A keeps every stage in the invoking chat; it asks the driver only for the brakes, so they
 // stay code rather than prose. Neither helper launches anything.
 export function inSessionHelper(argv) {
-  if (argv[0] === "--audit-run" && argv.length === 2) {
-    const outcome = orchestrationOutcome(argv[1]);
-    const missing = tasksMissingIndependentReview(argv[1]);
-    const status = !outcome
-      ? "no_outcome"
-      : outcome.status === "shipped" && missing.length > 0
-        ? "shipped-unverified"
-        : outcome.status;
-    return { status, missingReview2: missing };
-  }
+  if (argv[0] === "--audit-run" && argv.length === 2) return auditRun(argv[1]);
   if (argv[0] === "--check-escalation" && argv.length === 3) {
     const [, runDir, askedFile] = argv;
     const question = escalationQuestion(runDir);
@@ -1433,10 +1424,153 @@ export function inSessionHelper(argv) {
   return null;
 }
 
+function auditRun(rdir) {
+  const outcome = orchestrationOutcome(rdir);
+  const missing = tasksMissingIndependentReview(rdir);
+  const status = !outcome
+    ? "no_outcome"
+    : outcome.status === "shipped" && missing.length > 0
+      ? "shipped-unverified"
+      : outcome.status;
+  return { status, missingReview2: missing };
+}
+
+// `--flag value` pairs after the mode word; null when anything is missing or unknown.
+function namedArgs(argv, required, optional = []) {
+  const out = {};
+  for (let i = 1; i < argv.length; i += 2) {
+    const key = argv[i];
+    if (![...required, ...optional].includes(key) || argv[i + 1] === undefined) return null;
+    out[key.slice(2)] = argv[i + 1];
+  }
+  return required.every((key) => out[key.slice(2)] !== undefined) ? out : null;
+}
+
+const runLabel = (n) => `r${String(n).padStart(3, "0")}`;
+
+/**
+ * Route A's run stage: the chat stays the Arbiter and hands each verdict to a new Orchestrator agent
+ * configured from loop.json. Allocates run-NNN and its inputs, starts a detached child that drives
+ * the stage, and returns at once so the chat can wait with --wait-run.
+ */
+export function startOrchestration(a, { spawnChild = spawnDetachedSelf } = {}) {
+  const cfg = loopConfig();
+  const modeError = loopConfigModeError(cfg, ["orchestrator"]);
+  if (modeError) return { result: "failure", ...modeError };
+  const verdict = path.resolve(a.verdict);
+  const repo = path.resolve(a.repo);
+  if (!existsSync(verdict)) return { result: "failure", reason: "verdict_missing", message: verdict };
+  if (!existsSync(repo)) return { result: "failure", reason: "repo_missing", message: repo };
+  const runRoot = path.join(documentsRoot(), "Orchestration", a.project);
+  mkdirSync(runRoot, { recursive: true });
+  const { dir: rdir, n: rn } = nextNumberedDir(runRoot, "run");
+  const asked = a.asked && existsSync(a.asked)
+    ? readFileSync(a.asked, "utf8").split("\n").map((l) => l.trim()).filter(Boolean)
+    : [];
+  const inputs = writeRunInputs(rdir, { asked });
+  if (!inputs.ok) return { result: "failure", reason: inputs.reason, message: inputs.detail };
+  const log = path.join(rdir, "orchestrator-stage.log");
+  spawnChild(
+    ["--orchestrate-stage", "--run-dir", rdir, "--run", String(rn), "--verdict", verdict, "--repo", repo,
+      "--project", a.project, "--asked-count", String(asked.length)],
+    log,
+  );
+  return { status: "started", runDir: rdir, run: rn, log };
+}
+
+function spawnDetachedSelf(args, log) {
+  const fd = openSync(log, "a");
+  const env = { ...process.env };
+  // The stage must not be bound to the invoking chat as its parent or workspace (see relaunchDetached).
+  delete env.PASEO_AGENT_ID;
+  delete env.PASEO_AGENT_CWD;
+  delete env.PASEO_WORKSPACE_ID;
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], {
+    detached: true, stdio: ["ignore", fd, fd], windowsHide: true, env,
+  });
+  child.unref();
+}
+
+async function runOrchestrationStage(a) {
+  const cfg = loopConfig();
+  const rdir = a["run-dir"];
+  const rn = Number(a.run);
+  const askedCount = Number(a["asked-count"]) || 0;
+  let placement = { cwd: rdir, progressDir: rdir, workspace: null };
+  try {
+    const placed = await resolveStageWorkspace({ repo: a.repo, title: `Orchestration - ${String(rn).padStart(3, "0")}` });
+    if (placed && placed.ok) placement = { cwd: a.repo, progressDir: rdir, workspace: placed.workspaceId };
+  } catch {
+    // Unplaced stages still run, in the run directory.
+  }
+  const res = await runDriver({
+    prompt: orchestratorPrompt({
+      dir: rdir,
+      runNo: rn,
+      repo: a.repo,
+      verdictFile: a.verdict,
+      askedFile: askedCount > 0 ? path.join(rdir, "asked-questions.md") : null,
+      askedCount,
+      optionalSkills: stageSkills(cfg, "orchestration"),
+    }),
+    ...placement,
+    labels: [`chain=${a.project}`, "stage=orchestrator", `run=${runLabel(rn)}`],
+    title: `Orchestrator R${String(rn).padStart(3, "0")}`,
+    timeout: null,
+    cfg: cfg.orchestrator,
+    innerLabels: [`project=${a.project}`, `run=${runLabel(rn)}`],
+    isDone: () => orchestrationOutcome(rdir) !== null,
+  });
+  writeFileSync(
+    path.join(rdir, "stage-result.json"),
+    JSON.stringify({ reason: res && res.reason ? res.reason : null, finishedAt: new Date().toISOString() }) + "\n",
+  );
+  return { status: "stage-finished", reason: res && res.reason ? res.reason : null };
+}
+
+/**
+ * Blocks at most `minutes` (default 8, under the 10-minute command limits of chat hosts) for the
+ * run's outcome. "running" means call it again; anything else is the run's audited result.
+ */
+export async function waitRun(rdir, minutes = 8, { pollMs = 15000 } = {}) {
+  const asked = Number(minutes);
+  const deadline = Date.now() + Math.min(Math.max(Number.isFinite(asked) ? asked : 8, 0), 9) * 60_000;
+  for (;;) {
+    if (orchestrationOutcome(rdir)) return auditRun(rdir);
+    const stageResult = path.join(rdir, "stage-result.json");
+    if (existsSync(stageResult)) {
+      let reason = null;
+      try {
+        reason = JSON.parse(readFileSync(stageResult, "utf8")).reason;
+      } catch {
+        reason = "stage_result_unreadable";
+      }
+      return orchestrationOutcome(rdir) ? auditRun(rdir) : { status: "no_outcome", reason };
+    }
+    if (Date.now() >= deadline) return { status: "running", runDir: rdir };
+    await sleep(pollMs);
+  }
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const helper = inSessionHelper(argv);
   if (helper) return helper;
+  if (argv[0] === "--orchestrate") {
+    const a = namedArgs(argv, ["--verdict", "--repo", "--project"], ["--asked"]);
+    if (!a) fail("bad_argument", "--orchestrate --verdict <file> --repo <path> --project <name> [--asked <file>]");
+    return startOrchestration(a);
+  }
+  if (argv[0] === "--orchestrate-stage") {
+    const a = namedArgs(argv, ["--run-dir", "--run", "--verdict", "--repo", "--project", "--asked-count"]);
+    if (!a) fail("bad_argument", "--orchestrate-stage is started by --orchestrate");
+    return runOrchestrationStage(a);
+  }
+  if (argv[0] === "--wait-run") {
+    const a = namedArgs(argv, ["--run-dir"], ["--minutes"]);
+    if (!a) fail("bad_argument", "--wait-run --run-dir <dir> [--minutes <n>]");
+    return waitRun(a["run-dir"], a.minutes);
+  }
   const o = parseArgs(argv);
   // A plan chain has exactly one input document, and it is the plan. Refusing the other two rather
   // than quietly preferring one of them is the whole point: `--problem` alongside `--from-plan`

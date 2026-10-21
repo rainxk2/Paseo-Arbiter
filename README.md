@@ -1,6 +1,6 @@
-# Paseo 0.9.2 + Arbiter
+# Paseo 0.12.0 + Arbiter
 
-This repository contains the complete Paseo 0.9.2 source and the Arbiter Committee,
+This repository contains the complete Paseo 0.12.0 source and the Arbiter Committee,
 Orchestration, and Loop tools. The desktop build disables automatic update checks and
 install-on-quit; the manual **Settings → About → Check for updates** action remains available.
 Manually installing an official Paseo update replaces this custom build; rerun `setup.cmd`
@@ -145,11 +145,11 @@ For runner updates, run the test suite and then `node machinery/install.mjs` to 
 
 ## Modules and local state
 
-| Module | Installed skills | Local settings |
-| --- | --- | --- |
-| `committee` | `committee`, `committee-member` | `seats.json` |
-| `orchestration` | `orchestration`, `orchestration-role` | `roles.json` |
-| `loop` | Both modules plus `arbiter-loop` | `seats.json`, `roles.json`, `loop.json` |
+| Module          | Installed skills                      | Local settings                          |
+| --------------- | ------------------------------------- | --------------------------------------- |
+| `committee`     | `committee`, `committee-member`       | `seats.json`                            |
+| `orchestration` | `orchestration`, `orchestration-role` | `roles.json`                            |
+| `loop`          | Both modules plus `arbiter-loop`      | `seats.json`, `roles.json`, `loop.json` |
 
 The shared transport library is installed with every module. Tests are copied into
 `~/.committee/tests` for the complete `loop` installation; the repository test suite works for

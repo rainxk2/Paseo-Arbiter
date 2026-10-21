@@ -425,9 +425,46 @@ async function claudeRoute(lookup: ClaudeCredentialLookup): Promise<UsageInput> 
     : { route: { store: "claude", path: claudeCredentialPath(lookup) } };
 }
 
+/**
+ * Claude logins that Paseo provider profiles keep in their own `CLAUDE_CONFIG_DIR` (for example a
+ * second subscription as `claude-school`). The default login is not repeated here.
+ */
+export async function paseoProfileClaudeHomes(lookup: ClaudeCredentialLookup): Promise<string[]> {
+  const home = lookup.home ?? homedir();
+  const env = lookup.env ?? process.env;
+  const configFile = join(env.PASEO_HOME || join(home, ".paseo"), "config.json");
+  let providers: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(await fs.readFile(configFile, "utf8")) as {
+      agents?: { providers?: Record<string, unknown> };
+    };
+    providers = parsed.agents?.providers ?? {};
+  } catch {
+    return [];
+  }
+  const defaultHome = env.CLAUDE_CONFIG_DIR ?? join(home, ".claude");
+  const homes = new Set<string>();
+  for (const entry of Object.values(providers)) {
+    if (!entry || typeof entry !== "object") continue;
+    const { extends: base, env: providerEnv } = entry as {
+      extends?: unknown;
+      env?: Record<string, unknown>;
+    };
+    const dir = providerEnv?.CLAUDE_CONFIG_DIR;
+    if (base === "claude" && typeof dir === "string" && dir.trim() && dir.trim() !== defaultHome)
+      homes.add(dir.trim());
+  }
+  return [...homes];
+}
+
 async function globalRoutes(lookup: ClaudeCredentialLookup): Promise<UsageInput[]> {
+  const env = lookup.env ?? process.env;
+  const profiles = await paseoProfileClaudeHomes(lookup);
   return [
     await claudeRoute(lookup),
+    ...(await Promise.all(
+      profiles.map((dir) => claudeRoute({ ...lookup, env: { ...env, CLAUDE_CONFIG_DIR: dir } })),
+    )),
     { route: { store: "pi", path: piAuthPath(lookup) } },
     ...discoverOmp(lookup).map((route) => ({ route })),
   ];

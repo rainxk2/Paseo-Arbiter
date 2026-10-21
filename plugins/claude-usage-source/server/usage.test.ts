@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -199,6 +199,48 @@ describe("claude usage source", () => {
       ).toEqual([]);
     },
   );
+
+  it("discovers a second login kept by a Paseo provider profile's CLAUDE_CONFIG_DIR", async () => {
+    const schoolHome = join(homeDir, ".claude-school");
+    const paseoHome = join(homeDir, ".paseo");
+    mkdirSync(schoolHome, { recursive: true });
+    mkdirSync(paseoHome, { recursive: true });
+    writeClaudeCredentials(schoolHome, "at_school");
+    writeFileSync(
+      join(paseoHome, "config.json"),
+      JSON.stringify({
+        agents: {
+          providers: {
+            "claude-school": { extends: "claude", env: { CLAUDE_CONFIG_DIR: schoolHome } },
+            "codex-sub": { extends: "codex", env: { CLAUDE_CONFIG_DIR: join(homeDir, "ignored") } },
+          },
+        },
+      }),
+    );
+    const profileApi = mockFetch(
+      new Map([
+        [
+          "https://api.anthropic.com/api/oauth/profile",
+          () =>
+            jsonResponse({
+              account: { uuid: "school", email: "s@example.com" },
+              organization: { uuid: "org" },
+            }),
+        ],
+      ]),
+    );
+    const accounts = await discover(
+      { kind: "global" },
+      { home: homeDir, env: {}, platform: "linux" },
+      profileApi,
+    );
+    expect(accounts).toEqual([
+      expect.objectContaining({
+        label: "s@example.com",
+        input: { route: { store: "claude", path: join(schoolHome, ".credentials.json") } },
+      }),
+    ]);
+  });
 
   it("returns unavailable on 401 without refreshing or rewriting credentials", async () => {
     writeClaudeCredentials(claudeHome, "at_expired", "rt_valid");

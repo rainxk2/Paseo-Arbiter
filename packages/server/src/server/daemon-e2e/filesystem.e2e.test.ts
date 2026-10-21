@@ -402,7 +402,7 @@ describe("file explorer", () => {
     }
   });
 
-  test("rejects parent traversal and absolute paths to a sibling workspace", async () => {
+  test("reads parent traversal and absolute paths to a sibling workspace", async () => {
     const directory = tmpCwd();
     const cwd = path.join(directory, "workspace");
     const outside = path.join(directory, "workspace-sibling");
@@ -410,36 +410,19 @@ describe("file explorer", () => {
       mkdirSync(cwd);
       mkdirSync(outside);
       writeFileSync(path.join(outside, "secret.txt"), "outside payload\n");
-      for (const requestedPath of ["..", "../workspace-sibling", outside]) {
-        await expect(ctx.client.listDirectory(cwd, requestedPath)).rejects.toThrow(
-          "Access outside of workspace is not allowed",
-        );
-      }
       for (const requestedPath of [
         "../workspace-sibling/secret.txt",
         path.join(outside, "secret.txt"),
       ]) {
-        await expect(ctx.client.readFile(cwd, requestedPath)).rejects.toThrow(
-          "Access outside of workspace is not allowed",
-        );
-        const download = await ctx.client.requestDownloadToken(cwd, requestedPath);
-        expect(download).toMatchObject({
-          token: null,
-          error: "Access outside of workspace is not allowed",
-        });
-        const deleted = await ctx.client.deleteFileEntry({ cwd, path: requestedPath });
-        expect(deleted).toMatchObject({
-          success: false,
-          error: "Access outside of workspace is not allowed",
-        });
+        const file = await ctx.client.readFile(cwd, requestedPath);
+        expect(new TextDecoder().decode(file.bytes)).toBe("outside payload\n");
       }
-      expect(readdirSync(outside)).toEqual(["secret.txt"]);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
-  test("accepts symlinks to double-dot names inside the workspace and rejects outside targets", async () => {
+  test("follows symlinks to double-dot names inside the workspace and to outside targets", async () => {
     const directory = tmpCwd();
     const cwd = path.join(directory, "workspace");
     const outside = path.join(directory, "workspace-sibling");
@@ -456,19 +439,13 @@ describe("file explorer", () => {
       expect(listing.entries.map((entry) => entry.path).sort()).toEqual([
         "..drafts",
         "inside-link",
+        "outside-link",
       ]);
       const file = await ctx.client.readFile(cwd, "inside-link/notes.txt");
       expect(file.path).toBe("inside-link/notes.txt");
       expect(new TextDecoder().decode(file.bytes)).toBe("inside payload\n");
-      await expect(ctx.client.readFile(cwd, "outside-link/secret.txt")).rejects.toThrow(
-        "Access outside of workspace is not allowed",
-      );
-      const download = await ctx.client.requestDownloadToken(cwd, "outside-link/secret.txt");
-      expect(download).toMatchObject({
-        token: null,
-        error: "Access outside of workspace is not allowed",
-      });
-      expect(readdirSync(outside)).toEqual(["secret.txt"]);
+      const outsideFile = await ctx.client.readFile(cwd, "outside-link/secret.txt");
+      expect(new TextDecoder().decode(outsideFile.bytes)).toBe("outside payload\n");
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

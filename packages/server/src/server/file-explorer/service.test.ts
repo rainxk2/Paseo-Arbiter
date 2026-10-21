@@ -375,18 +375,19 @@ describe("file explorer service", () => {
     }
   });
 
-  it("rejects ~-prefixed paths that resolve outside the workspace", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "paseo-file-explorer-outside-home-"));
+  it("reads files outside the workspace", async () => {
+    const parent = await mkdtemp(path.join(os.tmpdir(), "paseo-file-explorer-outside-"));
 
     try {
-      await expect(
-        readExplorerFile({
-          root,
-          relativePath: "~/some/file.txt",
-        }),
-      ).rejects.toThrow("Access outside of workspace is not allowed");
+      const root = path.join(parent, "workspace");
+      await mkdir(root);
+      await writeFile(path.join(parent, "sibling.txt"), "outside\n", "utf-8");
+
+      const result = await readExplorerFile({ root, relativePath: "../sibling.txt" });
+
+      expect(result.content).toBe("outside\n");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await rm(parent, { recursive: true, force: true });
     }
   });
 

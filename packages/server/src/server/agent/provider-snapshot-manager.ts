@@ -856,6 +856,9 @@ export class ProviderSnapshotManager {
           label: definition.label,
           description: definition.description,
           iconSvg: definition.iconSvg,
+          ...(custom && !definition.iconSvg
+            ? { baseProvider: rootBaseProvider(provider, overrides) }
+            : {}),
           defaultModeId: definition.defaultModeId ?? null,
         }),
       });
@@ -1185,6 +1188,20 @@ function createFetchCatalogOptions(
 
 export function isGlobalProviderSnapshotKey(cwd: string): boolean {
   return cwd === GLOBAL_PROVIDER_SNAPSHOT_KEY;
+}
+
+/** The provider at the root of a custom profile's `extends` chain, e.g. claude-school -> claude. */
+function rootBaseProvider(
+  provider: string,
+  overrides: Record<string, ProviderOverride> | undefined,
+): string | undefined {
+  let current = provider;
+  const seen = new Set<string>();
+  while (overrides?.[current]?.extends && !seen.has(current)) {
+    seen.add(current);
+    current = overrides[current]!.extends!;
+  }
+  return current === provider ? undefined : current;
 }
 
 function identifyEntry(entry: ProviderSnapshotEntry): ProviderSnapshotRecord {

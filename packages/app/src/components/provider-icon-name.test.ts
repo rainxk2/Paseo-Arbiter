@@ -28,6 +28,18 @@ describe("resolveProviderIconName", () => {
     expect(resolveProviderIconName("custom-claude-profile")).toEqual({ kind: "bot" });
   });
 
+  it("uses the base provider's icon for a custom profile that extends it", () => {
+    expect(resolveProviderIconName("claude-school", "base:claude")).toEqual({
+      kind: "builtin",
+      id: "claude",
+    });
+    expect(resolveProviderIconName("codex-sub", "base:codex")).toEqual({
+      kind: "builtin",
+      id: "codex",
+    });
+    expect(resolveProviderIconName("loop", "base:loop")).toEqual({ kind: "bot" });
+  });
+
   it("resolves a snapshot SVG for a custom provider", () => {
     const svg = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>';
 

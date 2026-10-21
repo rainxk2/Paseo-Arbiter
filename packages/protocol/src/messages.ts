@@ -339,6 +339,9 @@ export const ProviderSnapshotEntrySchema = z.object({
   label: z.string().optional(),
   description: z.string().optional(),
   iconSvg: z.string().optional(),
+  // Fork: the built-in provider a custom profile extends (e.g. claude-school -> claude), so
+  // clients can show that provider's icon instead of a generic one.
+  baseProvider: z.string().optional(),
   defaultModeId: z.string().nullable().optional(),
 });
 

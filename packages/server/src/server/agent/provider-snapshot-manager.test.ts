@@ -367,6 +367,25 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("custom profiles name the built-in provider they extend", () => {
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        "claude-school": { extends: "claude", label: "Claude (School)", enabled: true },
+        "codex-sub": { extends: "codex", label: "Codex (API)", enabled: true },
+      },
+    });
+    try {
+      const entries = manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry);
+      const base = (id: string) => entries.find((entry) => entry.provider === id)?.baseProvider;
+      expect(base("claude-school")).toBe("claude");
+      expect(base("codex-sub")).toBe("codex");
+      expect(base("claude")).toBeUndefined();
+    } finally {
+      manager.destroy();
+    }
+  });
+
   test("getSnapshot returns loading entries for built-in providers before warmup", () => {
     const manager = new ProviderSnapshotManager({ logger: createTestLogger() });
     try {

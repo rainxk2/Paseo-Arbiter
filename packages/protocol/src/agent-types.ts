@@ -126,6 +126,8 @@ export interface ProviderSnapshotEntry {
   label?: string;
   description?: string;
   iconSvg?: string;
+  /** Fork: the built-in provider a custom profile extends, for its icon. */
+  baseProvider?: string;
   defaultModeId?: string | null;
 }
 

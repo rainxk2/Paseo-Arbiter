@@ -214,8 +214,10 @@ export function resolveSelectedModelLabel(input: {
   );
 }
 
-export function buildSelectedTriggerLabel(modelLabel: string): string {
-  return modelLabel;
+// Fork: name the account when the provider label carries one, e.g. "Claude (School)" -> "Opus 5.5 · School".
+export function buildSelectedTriggerLabel(modelLabel: string, providerLabel?: string): string {
+  const account = providerLabel?.match(/\(([^()]+)\)\s*$/)?.[1]?.trim();
+  return account ? `${modelLabel} · ${account}` : modelLabel;
 }
 
 /**

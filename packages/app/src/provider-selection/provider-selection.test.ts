@@ -261,6 +261,12 @@ describe("combined model selector data", () => {
 
   it("keeps the selected trigger label model-only", () => {
     expect(buildSelectedTriggerLabel("GPT-5.4")).toBe("GPT-5.4");
+    expect(buildSelectedTriggerLabel("GPT-5.4", "Codex")).toBe("GPT-5.4");
+  });
+
+  it("names the account from a parenthesized provider label", () => {
+    expect(buildSelectedTriggerLabel("Opus 5.5", "Claude (School)")).toBe("Opus 5.5 · School");
+    expect(buildSelectedTriggerLabel("Opus 5.5", "Claude (Personal)")).toBe("Opus 5.5 · Personal");
   });
 
   it("names the provider first when a model row is shown outside its provider", () => {

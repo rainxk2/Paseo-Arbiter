@@ -1875,14 +1875,6 @@ function gitBranchDeleteOutcome(res) {
   return { status: "branch_delete_failed", detail: String(res.err || "").trim() };
 }
 
-function validWorkspaceRecord(record) {
-  return !!record && !record.invalid &&
-    typeof record.workspaceId === "string" && !!record.workspaceId &&
-    typeof record.cwd === "string" && !!record.cwd &&
-    typeof record.branch === "string" && !!record.branch &&
-    recordedAgentIds(record).length > 0;
-}
-
 // Default cleanup: keep. After a merge the task's worktree, branch, and workspace stay, so the
 // sidebar keeps one row per finished task — the operator asked for finished tasks to remain
 // visible and to do any archiving by hand. What cleanup still does is verify that the branch is

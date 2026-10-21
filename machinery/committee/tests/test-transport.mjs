@@ -404,7 +404,7 @@ section("resolvePaseoRuntime ??every derived runtime piece has a named refusal")
       ["runner", layout.runner, "paseo_runtime_runner_missing"],
       ["asar", layout.asar, "paseo_runtime_cli_root_missing"],
     ];
-    for (const [label, target, reason] of missingPieces) {
+    for (const [label, , reason] of missingPieces) {
       const fresh = makeSyntheticPaseoRuntime();
       try {
         rmSync(

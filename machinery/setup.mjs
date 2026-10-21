@@ -38,7 +38,8 @@ export class PromptSession {
         input.off("data", onData);
         input.setRawMode(Boolean(previousRaw));
         process.stdout.write("\n");
-        error ? reject(error) : resolve(secret);
+        if (error) reject(error);
+        else resolve(secret);
       };
       const onData = (bytes) => {
         for (const char of bytes.toString("utf8").replace(/\u001b\[(?:200|201)~/g, "")) {
@@ -249,7 +250,7 @@ function existingSettings(modules) {
     try {
       docs[name] = JSON.parse(readFileSync(file, "utf8"));
     } catch (error) {
-      throw new Error(`${file} is invalid JSON: ${error.message}`);
+      throw new Error(`${file} is invalid JSON: ${error.message}`, { cause: error });
     }
     present.push(name);
   }
@@ -603,7 +604,7 @@ export async function configureIsolatedCodexHome({
       copyFileSync(path.join(backup, "config.json"), configFile);
       let restoreError = "";
       try { await reload(); } catch (restoreFailure) { restoreError = `; rollback reload failed: ${restoreFailure.message}`; }
-      throw new Error(`${error.message}; previous Paseo config restored from ${backup}${restoreError}`);
+      throw new Error(`${error.message}; previous Paseo config restored from ${backup}${restoreError}`, { cause: error });
     }
     console.log(say(`Paseo 구독 Codex 홈을 분리했습니다. 이전 설정: ${backup}`,
       `Paseo subscription Codex now has its own home. Previous config: ${backup}`));

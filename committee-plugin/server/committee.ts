@@ -6,15 +6,23 @@
 // that could disagree with it.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { ConfigName } from "../shared/rpc";
 
 const MAX_ARTIFACT_BYTES = 200_000;
 
-export const committeeHome = () =>
-  process.env.COMMITTEE_HOME || path.join(homedir(), ".committee");
+export const committeeHome = () => process.env.COMMITTEE_HOME || path.join(homedir(), ".committee");
 
 // COMMITTEE_DOCS matches the loop driver, which reads the same variable to decide where judgements
 // and runs live. Keeping the two in step is what lets this be exercised against a throwaway tree
@@ -55,7 +63,8 @@ function paseoProviderLabels(): Record<string, string> {
 function paseoCustomProviders(): Array<{ id: string; extends: string }> {
   const out: Array<{ id: string; extends: string }> = [];
   for (const [id, v] of Object.entries(paseoProviderConfig())) {
-    if (v && typeof v.extends === "string" && v.enabled !== false) out.push({ id, extends: v.extends });
+    if (v && typeof v.extends === "string" && v.enabled !== false)
+      out.push({ id, extends: v.extends });
   }
   return out;
 }
@@ -154,7 +163,13 @@ export function readConfigsImpl() {
       const p = configPath(name);
       const exists = existsSync(p);
       const text = exists ? readFileSync(p, "utf8") : "";
-      return { name, path: p, exists, text, summary: exists ? summariseConfig(name, text) : "not created yet" };
+      return {
+        name,
+        path: p,
+        exists,
+        text,
+        summary: exists ? summariseConfig(name, text) : "not created yet",
+      };
     }),
   };
 }
@@ -183,22 +198,78 @@ export function writeConfigImpl(name: ConfigName, text: string) {
  * listing groups it under Committee by role while keeping it visibly apart from the seats.
  */
 const SLOTS = [
-  { key: "c1", group: "committee", file: "seats", objectKey: "c1", prefix: "",
-    label: "Seat C1", note: "A committee member. Analysis only — never edits the repository." },
-  { key: "c2", group: "committee", file: "seats", objectKey: "c2", prefix: "",
-    label: "Seat C2", note: "The second member. A different provider decorrelates the two readings." },
-  { key: "arbiter", group: "committee", file: "loop", objectKey: "arbiter", prefix: "",
-    label: "Arbiter", note: "Not a seat. Frames the problem, reads the evidence, writes the verdict — and never reads the seat file." },
-  { key: "finder", group: "orchestration", file: "roles", objectKey: "finder", prefix: "",
-    label: "Finder", note: "Locates code and describes structure. Read-only." },
-  { key: "implementer", group: "orchestration", file: "roles", objectKey: "implementer", prefix: "",
-    label: "Implementer", note: "Writes the change in its own worktree and commits it there." },
-  { key: "reviewer", group: "orchestration", file: "roles", objectKey: "reviewer", prefix: "",
-    label: "Reviewer", note: "Reads the diff against the brief." },
-  { key: "reviewer.independent", group: "orchestration", file: "roles", objectKey: "reviewer", prefix: "independent",
-    label: "Cross-review", note: "A fresh Reviewer session checks the same change and is told not to read the first review. The same provider and model are allowed." },
-  { key: "orchestrator", group: "orchestration", file: "loop", objectKey: "orchestrator", prefix: "",
-    label: "Orchestrator", note: "Drives the run, cross-verifies the review, and merges. Never edits a file." },
+  {
+    key: "c1",
+    group: "committee",
+    file: "seats",
+    objectKey: "c1",
+    prefix: "",
+    label: "Seat C1",
+    note: "A committee member. Analysis only — never edits the repository.",
+  },
+  {
+    key: "c2",
+    group: "committee",
+    file: "seats",
+    objectKey: "c2",
+    prefix: "",
+    label: "Seat C2",
+    note: "The second member. A different provider decorrelates the two readings.",
+  },
+  {
+    key: "arbiter",
+    group: "committee",
+    file: "loop",
+    objectKey: "arbiter",
+    prefix: "",
+    label: "Arbiter",
+    note: "Not a seat. Frames the problem, reads the evidence, writes the verdict — and never reads the seat file.",
+  },
+  {
+    key: "finder",
+    group: "orchestration",
+    file: "roles",
+    objectKey: "finder",
+    prefix: "",
+    label: "Finder",
+    note: "Locates code and describes structure. Read-only.",
+  },
+  {
+    key: "implementer",
+    group: "orchestration",
+    file: "roles",
+    objectKey: "implementer",
+    prefix: "",
+    label: "Implementer",
+    note: "Writes the change in its own worktree and commits it there.",
+  },
+  {
+    key: "reviewer",
+    group: "orchestration",
+    file: "roles",
+    objectKey: "reviewer",
+    prefix: "",
+    label: "Reviewer",
+    note: "Reads the diff against the brief.",
+  },
+  {
+    key: "reviewer.independent",
+    group: "orchestration",
+    file: "roles",
+    objectKey: "reviewer",
+    prefix: "independent",
+    label: "Cross-review",
+    note: "A fresh Reviewer session checks the same change and is told not to read the first review. The same provider and model are allowed.",
+  },
+  {
+    key: "orchestrator",
+    group: "orchestration",
+    file: "loop",
+    objectKey: "orchestrator",
+    prefix: "",
+    label: "Orchestrator",
+    note: "Drives the run, cross-verifies the review, and merges. Never edits a file.",
+  },
 ] as const;
 
 const field = (prefix: string, name: string) =>
@@ -235,10 +306,14 @@ function workflowSkillsFrom(doc: Record<string, any>, errors: string[]) {
       continue;
     }
     for (const key of ["grillMe", "ponytail", "iHaveAdhd"] as const) {
-      if ((workflow === "committee" && key === "ponytail") ||
-          (workflow === "orchestration" && key === "grillMe")) continue;
+      if (
+        (workflow === "committee" && key === "ponytail") ||
+        (workflow === "orchestration" && key === "grillMe")
+      )
+        continue;
       if (item[key] === undefined) continue;
-      if (typeof item[key] !== "boolean") errors.push(`loop.json workflowSkills.${workflow}.${key} must be a boolean`);
+      if (typeof item[key] !== "boolean")
+        errors.push(`loop.json workflowSkills.${workflow}.${key} must be a boolean`);
       else skills[workflow][key] = item[key];
     }
   }
@@ -247,7 +322,12 @@ function workflowSkillsFrom(doc: Record<string, any>, errors: string[]) {
 
 function maxRoundsError(value: unknown): string | null {
   if (value === undefined) return null;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < MIN_ROUNDS || value > MAX_ROUNDS) {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < MIN_ROUNDS ||
+    value > MAX_ROUNDS
+  ) {
     return `seats.json key maxRounds must be an integer from ${MIN_ROUNDS} to ${MAX_ROUNDS}; got ${JSON.stringify(value)}`;
   }
   return null;
@@ -311,15 +391,33 @@ export function readSettingsImpl() {
   const seatsDoc = load("seats");
   const capError = maxRoundsError(seatsDoc.maxRounds);
   if (capError) errors.push(capError);
-  const maxRounds = capError || seatsDoc.maxRounds === undefined ? DEFAULT_MAX_ROUNDS : (seatsDoc.maxRounds as number);
+  const maxRounds =
+    capError || seatsDoc.maxRounds === undefined
+      ? DEFAULT_MAX_ROUNDS
+      : (seatsDoc.maxRounds as number);
   const workflowSkills = workflowSkillsFrom(load("loop"), errors);
-  return { home: committeeHome(), slots, maxRounds, workflowSkills, error: errors.length ? errors.join(" | ") : null };
+  return {
+    home: committeeHome(),
+    slots,
+    maxRounds,
+    workflowSkills,
+    error: errors.length ? errors.join(" | ") : null,
+  };
 }
 
 /** Workflow-wide preferences live beside the lead roles, never beside the blinded seats. */
-export function writeWorkflowSkillsImpl(input: { workflow: Workflow; grillMe: boolean; ponytail: boolean; iHaveAdhd: boolean }) {
-  if (!WORKFLOWS.includes(input.workflow) || typeof input.grillMe !== "boolean" ||
-      typeof input.ponytail !== "boolean" || typeof input.iHaveAdhd !== "boolean") {
+export function writeWorkflowSkillsImpl(input: {
+  workflow: Workflow;
+  grillMe: boolean;
+  ponytail: boolean;
+  iHaveAdhd: boolean;
+}) {
+  if (
+    !WORKFLOWS.includes(input.workflow) ||
+    typeof input.grillMe !== "boolean" ||
+    typeof input.ponytail !== "boolean" ||
+    typeof input.iHaveAdhd !== "boolean"
+  ) {
     return { ok: false, error: "invalid workflow skill preference" };
   }
   const p = configPath("loop");
@@ -328,13 +426,21 @@ export function writeWorkflowSkillsImpl(input: { workflow: Workflow; grillMe: bo
     try {
       doc = JSON.parse(readFileSync(p, "utf8"));
     } catch (e: any) {
-      return { ok: false, error: `refusing to overwrite loop.json, which is not valid JSON: ${e.message}` };
+      return {
+        ok: false,
+        error: `refusing to overwrite loop.json, which is not valid JSON: ${e.message}`,
+      };
     }
   }
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
     return { ok: false, error: "refusing to overwrite loop.json, which must contain an object" };
   }
-  if (doc.workflowSkills !== undefined && (!doc.workflowSkills || typeof doc.workflowSkills !== "object" || Array.isArray(doc.workflowSkills))) {
+  if (
+    doc.workflowSkills !== undefined &&
+    (!doc.workflowSkills ||
+      typeof doc.workflowSkills !== "object" ||
+      Array.isArray(doc.workflowSkills))
+  ) {
     return { ok: false, error: "loop.json key workflowSkills must be an object" };
   }
   doc.workflowSkills ||= {};
@@ -363,7 +469,10 @@ export function writeMaxRoundsImpl(input: { maxRounds: number }) {
     try {
       doc = JSON.parse(readFileSync(p, "utf8"));
     } catch (e: any) {
-      return { ok: false, error: `refusing to overwrite seats.json, which is not valid JSON: ${e.message}` };
+      return {
+        ok: false,
+        error: `refusing to overwrite seats.json, which is not valid JSON: ${e.message}`,
+      };
     }
   }
   doc.maxRounds = input.maxRounds;
@@ -397,7 +506,10 @@ export function writeSettingsImpl(input: {
     try {
       doc = JSON.parse(readFileSync(p, "utf8"));
     } catch (e: any) {
-      return { ok: false, error: `refusing to overwrite ${slot.file}.json, which is not valid JSON: ${e.message}` };
+      return {
+        ok: false,
+        error: `refusing to overwrite ${slot.file}.json, which is not valid JSON: ${e.message}`,
+      };
     }
   }
   const obj = (doc[slot.objectKey] ??= {});
@@ -438,9 +550,16 @@ function errorText(error: unknown): string {
 }
 
 /** Maps a successful feature list or a caught provider failure to the UI's three-state contract. */
-export function fastCapabilityFromResponse(pair: ProviderModelPair, response: unknown): FastCapability {
+export function fastCapabilityFromResponse(
+  pair: ProviderModelPair,
+  response: unknown,
+): FastCapability {
   const payload =
-    response && typeof response === "object" && "payload" in response && response.payload && typeof response.payload === "object"
+    response &&
+    typeof response === "object" &&
+    "payload" in response &&
+    response.payload &&
+    typeof response.payload === "object"
       ? response.payload
       : response;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -501,6 +620,7 @@ function selectableModels(models: any[]) {
       label: String(m.label ?? m.id),
       description: m.description ? String(m.description) : undefined,
       defaultThinkingId: m.defaultThinkingOptionId ? String(m.defaultThinkingOptionId) : null,
+      isDefault: m.isDefault === true,
       thinking: (Array.isArray(m.thinkingOptions) ? m.thinkingOptions : []).map((t: any) => ({
         id: String(t.id),
         label: String(t.label ?? t.id),
@@ -539,15 +659,24 @@ export async function readProviderOptionsImpl(paseo: any) {
         let error: string | null = e.error ? String(e.error) : null;
         if (!models.length || !modes.length) {
           const [mo, md] = await Promise.all([
-            models.length ? null : paseo.providers.listModels(e.provider).catch((x: any) => ({ error: String(x?.message ?? x) })),
-            modes.length ? null : paseo.providers.listModes(e.provider).catch((x: any) => ({ error: String(x?.message ?? x) })),
+            models.length
+              ? null
+              : paseo.providers
+                  .listModels(e.provider)
+                  .catch((x: any) => ({ error: String(x?.message ?? x) })),
+            modes.length
+              ? null
+              : paseo.providers
+                  .listModes(e.provider)
+                  .catch((x: any) => ({ error: String(x?.message ?? x) })),
           ]);
           if (Array.isArray(mo?.models)) models = mo.models;
           if (Array.isArray(md?.modes)) modes = md.modes;
           error = error || mo?.error || md?.error || null;
         }
         const family = configuredProviders[String(e.provider)]?.extends ?? e.provider;
-        const preferredMode = family === "codex" ? "full-access" : family === "claude" ? "bypassPermissions" : null;
+        const preferredMode =
+          family === "codex" ? "full-access" : family === "claude" ? "bypassPermissions" : null;
         return {
           id: String(e.provider),
           label: labels[String(e.provider)] ?? String(e.label ?? e.provider),
@@ -555,7 +684,9 @@ export async function readProviderOptionsImpl(paseo: any) {
           error,
           defaultModeId: modes.some((m: any) => m.id === preferredMode)
             ? preferredMode
-            : (e.defaultModeId ? String(e.defaultModeId) : (modes.find((m: any) => m.isDefault)?.id ?? null)),
+            : e.defaultModeId
+              ? String(e.defaultModeId)
+              : (modes.find((m: any) => m.isDefault)?.id ?? null),
           modes: modes.map((m: any) => ({
             id: String(m.id),
             label: String(m.label ?? m.id),
@@ -573,9 +704,15 @@ export async function readProviderOptionsImpl(paseo: any) {
     if (providers.some((p) => p.id === custom.id)) continue;
     const base = providers.find((p) => p.id === custom.extends);
     if (!base) continue;
-    const result = await paseo.providers.listModels(custom.id).catch((e: any) => ({ error: String(e?.message ?? e) }));
+    const result = await paseo.providers
+      .listModels(custom.id)
+      .catch((e: any) => ({ error: String(e?.message ?? e) }));
     const models = Array.isArray(result?.models) ? selectableModels(result.models) : [];
-    const error = result?.error ? String(result.error) : (models.length ? null : "No models available for this provider.");
+    const error = result?.error
+      ? String(result.error)
+      : models.length
+        ? null
+        : "No models available for this provider.";
     providers.push({
       ...base,
       id: custom.id,
@@ -618,7 +755,9 @@ function readJudgement(dir: string, id: string) {
   if (terminal) {
     try {
       const text = readFileSync(path.join(dir, terminal), "utf8");
-      const m = /^\s*(?:#{1,6}\s*)?(?:\*\*)?status(?:\*\*)?\s*[:：]\s*(?:\*\*|`)?([a-z-]+)/im.exec(text);
+      const m = /^\s*(?:#{1,6}\s*)?(?:\*\*)?status(?:\*\*)?\s*[:：]\s*(?:\*\*|`)?([a-z-]+)/im.exec(
+        text,
+      );
       status = m ? m[1] : "";
     } catch {
       /* unreadable terminal file leaves the status blank rather than failing the listing */
@@ -640,7 +779,9 @@ function readRun(dir: string, id: string) {
   if (existsSync(outcomeFile)) {
     try {
       const text = readFileSync(outcomeFile, "utf8");
-      const m = /^\s*(?:#{1,6}\s*)?(?:\*\*)?status(?:\*\*)?\s*[:：]\s*(?:\*\*|`)?([a-z-]+)/im.exec(text);
+      const m = /^\s*(?:#{1,6}\s*)?(?:\*\*)?status(?:\*\*)?\s*[:：]\s*(?:\*\*|`)?([a-z-]+)/im.exec(
+        text,
+      );
       outcome = m ? m[1] : "unknown";
     } catch {
       outcome = "unreadable";
@@ -740,7 +881,8 @@ export function deleteChainImpl(target: string) {
     for (const other of roots) {
       const twin = path.join(other, rel[0]);
       try {
-        if (existsSync(twin) && readdirSync(twin).length === 0) rmSync(twin, { recursive: true, force: true });
+        if (existsSync(twin) && readdirSync(twin).length === 0)
+          rmSync(twin, { recursive: true, force: true });
       } catch {
         /* leave it */
       }
@@ -831,7 +973,10 @@ export function listDirectoriesImpl(target?: string) {
   } catch (e: any) {
     // A directory that cannot be read is reported as itself rather than as a failure of the picker:
     // the browser stays where it is and says why, instead of jumping somewhere unexpected.
-    error = e.code === "EACCES" || e.code === "EPERM" ? "This folder is not readable." : String(e.message ?? e);
+    error =
+      e.code === "EACCES" || e.code === "EPERM"
+        ? "This folder is not readable."
+        : String(e.message ?? e);
   }
   return { path: start, parent: parentOf(start), isRepo: isRepo(start), error, entries };
 }
@@ -877,35 +1022,85 @@ export function grillPreflightPrompt(input: {
   ].join(" ");
 }
 
-export async function startLoopImpl(input: {
-  problem: string;
-  repo: string;
-  project: string;
-  maxJudgements: number;
-}, paseo: any, runnerOverride?: string) {
+export async function startLoopImpl(
+  input: {
+    problem: string;
+    repo: string;
+    project: string;
+    maxJudgements: number;
+  },
+  paseo: any,
+  runnerOverride?: string,
+) {
   const runner = runnerOverride ?? resolveLoopRunner();
   if (!runner) {
-    return { ok: false, error: "loop-run.mjs not found in any provider skill home", project: input.project, problemPath: "", logPath: "", pid: null, preflight: false, agentId: null };
+    return {
+      ok: false,
+      error: "loop-run.mjs not found in any provider skill home",
+      project: input.project,
+      problemPath: "",
+      logPath: "",
+      pid: null,
+      preflight: false,
+      agentId: null,
+    };
   }
   const repo = path.resolve(input.repo);
   if (!existsSync(repo)) {
-    return { ok: false, error: `repository not found: ${repo}`, project: input.project, problemPath: "", logPath: "", pid: null, preflight: false, agentId: null };
+    return {
+      ok: false,
+      error: `repository not found: ${repo}`,
+      project: input.project,
+      problemPath: "",
+      logPath: "",
+      pid: null,
+      preflight: false,
+      agentId: null,
+    };
   }
   // The same guard the runners apply: a path carrying a newline or a cmd.exe percent pair cannot
   // cross the command line safely, and failing here names the reason.
-  const unsafe = (p: string) => /[\r\n]/.test(p) || (process.platform === "win32" && p.includes("%"));
+  const unsafe = (p: string) =>
+    /[\r\n]/.test(p) || (process.platform === "win32" && p.includes("%"));
   if (unsafe(repo)) {
-    return { ok: false, error: `repository path contains a character the command line cannot carry: ${repo}`, project: input.project, problemPath: "", logPath: "", pid: null, preflight: false, agentId: null };
+    return {
+      ok: false,
+      error: `repository path contains a character the command line cannot carry: ${repo}`,
+      project: input.project,
+      problemPath: "",
+      logPath: "",
+      pid: null,
+      preflight: false,
+      agentId: null,
+    };
   }
 
   const settings = readSettingsImpl();
   if (settings.error) {
-    return { ok: false, error: settings.error, project: input.project, problemPath: "", logPath: "", pid: null, preflight: false, agentId: null };
+    return {
+      ok: false,
+      error: settings.error,
+      project: input.project,
+      problemPath: "",
+      logPath: "",
+      pid: null,
+      preflight: false,
+      agentId: null,
+    };
   }
   const opening = settings.workflowSkills.loop.grillMe || settings.workflowSkills.committee.grillMe;
   const arbiter = opening ? settings.slots.find((slot) => slot.key === "arbiter") : null;
   if (opening && (!arbiter?.provider || !arbiter.model)) {
-    return { ok: false, error: "Configure the Arbiter provider and model before starting Grill-me.", project: input.project, problemPath: "", logPath: "", pid: null, preflight: false, agentId: null };
+    return {
+      ok: false,
+      error: "Configure the Arbiter provider and model before starting Grill-me.",
+      project: input.project,
+      problemPath: "",
+      logPath: "",
+      pid: null,
+      preflight: false,
+      agentId: null,
+    };
   }
 
   const dir = path.join(committeeHome(), "problems");
@@ -915,7 +1110,8 @@ export async function startLoopImpl(input: {
   writeFileSync(problemPath, input.problem.endsWith("\n") ? input.problem : `${input.problem}\n`);
 
   if (opening) {
-    const iHaveAdhd = settings.workflowSkills.loop.iHaveAdhd || settings.workflowSkills.committee.iHaveAdhd;
+    const iHaveAdhd =
+      settings.workflowSkills.loop.iHaveAdhd || settings.workflowSkills.committee.iHaveAdhd;
     try {
       const agent = await paseo.agents.create({
         config: {
@@ -925,12 +1121,36 @@ export async function startLoopImpl(input: {
         },
         cwd: repo,
         title: `Grill-me → Arbiter Loop: ${input.project}`,
-        prompt: grillPreflightPrompt({ problemPath, repo, project: input.project, maxJudgements: input.maxJudgements, iHaveAdhd }),
+        prompt: grillPreflightPrompt({
+          problemPath,
+          repo,
+          project: input.project,
+          maxJudgements: input.maxJudgements,
+          iHaveAdhd,
+        }),
         labels: { project: input.project, stage: "grill-preflight" },
       });
-      return { ok: true, error: null, project: input.project, problemPath, logPath: "", pid: null, preflight: true, agentId: agent.id };
+      return {
+        ok: true,
+        error: null,
+        project: input.project,
+        problemPath,
+        logPath: "",
+        pid: null,
+        preflight: true,
+        agentId: agent.id,
+      };
     } catch (error: any) {
-      return { ok: false, error: `Grill-me agent could not start: ${error.message || error}`, project: input.project, problemPath, logPath: "", pid: null, preflight: false, agentId: null };
+      return {
+        ok: false,
+        error: `Grill-me agent could not start: ${error.message || error}`,
+        project: input.project,
+        problemPath,
+        logPath: "",
+        pid: null,
+        preflight: false,
+        agentId: null,
+      };
     }
   }
 
@@ -944,14 +1164,27 @@ export async function startLoopImpl(input: {
     process.execPath,
     [
       runner,
-      "--problem", problemPath,
-      "--repo", repo,
-      "--project", input.project,
-      "--max-judgements", String(input.maxJudgements),
+      "--problem",
+      problemPath,
+      "--repo",
+      repo,
+      "--project",
+      input.project,
+      "--max-judgements",
+      String(input.maxJudgements),
     ],
     { detached: true, stdio: ["ignore", logFd, logFd], windowsHide: true },
   );
   child.unref();
 
-  return { ok: true, error: null, project: input.project, problemPath, logPath, pid: child.pid ?? null, preflight: false, agentId: null };
+  return {
+    ok: true,
+    error: null,
+    project: input.project,
+    problemPath,
+    logPath,
+    pid: child.pid ?? null,
+    preflight: false,
+    agentId: null,
+  };
 }

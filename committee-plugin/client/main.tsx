@@ -38,8 +38,16 @@ function useStyles(theme: PluginTheme, layout: Layout) {
       tabOff: { backgroundColor: "transparent" },
       tabTextOn: { color: theme.colors.accentForeground, fontWeight: "600" as const },
       tabTextOff: { color: theme.colors.foregroundMuted },
-      h1: { color: theme.colors.foreground, fontSize: layout.compact ? 18 : 22, fontWeight: "700" as const },
-      h2: { color: theme.colors.foreground, fontSize: layout.compact ? 15 : 17, fontWeight: "600" as const },
+      h1: {
+        color: theme.colors.foreground,
+        fontSize: layout.compact ? 18 : 22,
+        fontWeight: "700" as const,
+      },
+      h2: {
+        color: theme.colors.foreground,
+        fontSize: layout.compact ? 15 : 17,
+        fontWeight: "600" as const,
+      },
       body1: { color: theme.colors.foreground, fontSize: 14 },
       muted: { color: theme.colors.foregroundMuted, fontSize: 12 },
       danger: { color: theme.colors.statusDanger, fontSize: 13 },
@@ -50,9 +58,23 @@ function useStyles(theme: PluginTheme, layout: Layout) {
         borderWidth: 1,
         borderColor: theme.colors.border,
       },
-      row: { flexDirection: "row" as const, alignItems: "center" as const, gap: 8, flexWrap: "wrap" as const },
-      button: { paddingVertical: 10, paddingHorizontal: 16, borderRadius: 8, backgroundColor: theme.colors.accent },
-      buttonText: { color: theme.colors.accentForeground, fontWeight: "600" as const, fontSize: 14 },
+      row: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 8,
+        flexWrap: "wrap" as const,
+      },
+      button: {
+        paddingVertical: 10,
+        paddingHorizontal: 16,
+        borderRadius: 8,
+        backgroundColor: theme.colors.accent,
+      },
+      buttonText: {
+        color: theme.colors.accentForeground,
+        fontWeight: "600" as const,
+        fontSize: 14,
+      },
       ghost: {
         paddingVertical: 8,
         paddingHorizontal: 12,
@@ -275,7 +297,11 @@ function DeleteButton({
       onBlur={() => setArmed(false)}
       // Red at rest, not only once armed: this is the one control here that destroys something, and
       // it should read that way before it is touched. Arming is carried by the label instead.
-      style={[styles.ghost, { borderColor: theme.colors.statusDanger }, busy ? { opacity: 0.5 } : null]}
+      style={[
+        styles.ghost,
+        { borderColor: theme.colors.statusDanger },
+        busy ? { opacity: 0.5 } : null,
+      ]}
     >
       <Text style={[styles.danger, armed ? { fontWeight: "600" } : null]}>
         {busy ? "…" : armed ? `Delete ${what} — tap again` : "Delete"}
@@ -294,7 +320,11 @@ function Chains({ styles, theme }: { styles: Styles; theme: PluginTheme }) {
   const remove = useMutation({
     mutationFn: (v: { dir: string; what: string }) => del({ dir: v.dir }),
     onSuccess: (res, v) => {
-      setNote(res.ok ? `deleted ${v.what} — ${res.removed} file${res.removed === 1 ? "" : "s"}` : (res.error ?? "failed"));
+      setNote(
+        res.ok
+          ? `deleted ${v.what} — ${res.removed} file${res.removed === 1 ? "" : "s"}`
+          : (res.error ?? "failed"),
+      );
       if (res.ok) {
         // The viewer may be showing what was just removed.
         setViewing((cur) => (cur && cur.startsWith(v.dir) ? null : cur));
@@ -306,10 +336,16 @@ function Chains({ styles, theme }: { styles: Styles; theme: PluginTheme }) {
 
   // Polled rather than pushed: a chain writes files as it goes, and this is a plugin reading them,
   // not a second source of truth. Ten seconds is well inside how fast a round moves.
-  const chains = useQuery({ queryKey: ["chains"], queryFn: () => list({}), refetchInterval: 10_000 });
+  const chains = useQuery({
+    queryKey: ["chains"],
+    queryFn: () => list({}),
+    refetchInterval: 10_000,
+  });
 
   if (viewing) {
-    return <ArtifactView dir={viewing} styles={styles} theme={theme} onClose={() => setViewing(null)} />;
+    return (
+      <ArtifactView dir={viewing} styles={styles} theme={theme} onClose={() => setViewing(null)} />
+    );
   }
 
   const projects = chains.data?.projects ?? [];
@@ -343,7 +379,10 @@ function Chains({ styles, theme }: { styles: Styles; theme: PluginTheme }) {
               busy={remove.isPending}
               onConfirm={() =>
                 remove.mutate({
-                  dir: p.judgements[0]?.dir.replace(/[\\/][^\\/]+$/, "") ?? p.runs[0]?.dir.replace(/[\\/][^\\/]+$/, "") ?? "",
+                  dir:
+                    p.judgements[0]?.dir.replace(/[\\/][^\\/]+$/, "") ??
+                    p.runs[0]?.dir.replace(/[\\/][^\\/]+$/, "") ??
+                    "",
                   what: p.name,
                 })
               }
@@ -488,11 +527,29 @@ function notReadyReason(label: string, status: string, detail: string | null): s
   return `${label} is not ready (${status})${tail}`;
 }
 
-function StatusPill({ label, tone, theme }: { label: string; tone: StatusTone; theme: PluginTheme }) {
+function StatusPill({
+  label,
+  tone,
+  theme,
+}: {
+  label: string;
+  tone: StatusTone;
+  theme: PluginTheme;
+}) {
   return (
-    <View style={{ paddingVertical: 3, paddingHorizontal: 10, borderRadius: 999, backgroundColor: theme.colors.surface1,
-      borderWidth: 1, borderColor: tone === "good" ? theme.colors.statusSuccess : theme.colors.statusDanger }}>
-      <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>{label}</Text>
+    <View
+      style={{
+        paddingVertical: 3,
+        paddingHorizontal: 10,
+        borderRadius: 999,
+        backgroundColor: theme.colors.surface1,
+        borderWidth: 1,
+        borderColor: tone === "good" ? theme.colors.statusSuccess : theme.colors.statusDanger,
+      }}
+    >
+      <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+        {label}
+      </Text>
     </View>
   );
 }
@@ -505,7 +562,11 @@ type ProviderInfo = {
   error: string | null;
   defaultModeId: string | null;
   modes: Option[];
-  models: (Option & { thinking: Option[]; defaultThinkingId: string | null })[];
+  models: (Option & {
+    thinking: Option[];
+    defaultThinkingId: string | null;
+    isDefault?: boolean;
+  })[];
 };
 
 type FastCapability = {
@@ -527,7 +588,10 @@ const FAST_UNSUPPORTED_WARNING =
   "Fast is on in this file, but the selected model does not offer it. The runner will refuse to launch this slot. Press Turn Fast off and Save, or choose a model that offers Fast.";
 
 /** Purely derives the six Fast control states from the saved/draft value and capability result. */
-export function fastControlState(fast: boolean, capability?: FastCapability | null): FastControlState {
+export function fastControlState(
+  fast: boolean,
+  capability?: FastCapability | null,
+): FastControlState {
   const status = capability?.status ?? "unknown";
   if (status === "supported") {
     return { disabled: false, danger: false, repair: false, message: null, saveDisabled: false };
@@ -576,7 +640,9 @@ function SlotCard({
   const capabilityQuery = useQuery({
     queryKey: ["provider-capability", cur.provider, cur.model],
     queryFn: async () => {
-      const result = await readCapability({ pairs: [{ provider: cur.provider, model: cur.model }] });
+      const result = await readCapability({
+        pairs: [{ provider: cur.provider, model: cur.model }],
+      });
       return (
         result.capabilities[0] ?? {
           provider: cur.provider,
@@ -616,7 +682,7 @@ function SlotCard({
   // on a Codex agent and voided a cross-review.
   const pickProvider = (id: string) => {
     const p = providers.find((x) => x.id === id);
-    const m = p?.models[0];
+    const m = p?.models.find((x) => x.isDefault) ?? p?.models[0];
     setDraft({
       provider: id,
       model: m?.id ?? "",
@@ -637,7 +703,11 @@ function SlotCard({
         <Text style={styles.h2}>{slot.label}</Text>
         {/* Both badges are always shown. A state that only appears when something is wrong leaves
             "nothing here" meaning either "fine" or "not checked yet", which are not the same. */}
-        <StatusPill label={dirty ? "Not Applied" : "Applied"} tone={dirty ? "bad" : "good"} theme={theme} />
+        <StatusPill
+          label={dirty ? "Not Applied" : "Applied"}
+          tone={dirty ? "bad" : "good"}
+          theme={theme}
+        />
         {/* `ready` is the provider's own word for working — the CLI prints it as "available", and
             comparing against that display string kept this badge lit on a healthy provider. */}
         <StatusPill
@@ -650,7 +720,9 @@ function SlotCard({
       {/* The badge says whether it is usable; this says why not, because "Not Ready" on its own
           cannot be acted on — `loading` resolves by waiting, `error` does not. */}
       {provider && provider.status !== "ready" ? (
-        <Text style={styles.danger}>{notReadyReason(provider.label, provider.status, provider.error)}</Text>
+        <Text style={styles.danger}>
+          {notReadyReason(provider.label, provider.status, provider.error)}
+        </Text>
       ) : null}
       <Text style={styles.muted}>{slot.note}</Text>
 
@@ -711,7 +783,9 @@ function SlotCard({
               fastState.disabled && !fastState.danger ? { opacity: 0.55 } : null,
             ]}
           >
-            <Text style={fastState.danger ? styles.danger : styles.body1}>{cur.fast ? "Fast on" : "Fast off"}</Text>
+            <Text style={fastState.danger ? styles.danger : styles.body1}>
+              {cur.fast ? "Fast on" : "Fast off"}
+            </Text>
           </Pressable>
           {fastState.message ? (
             <Text style={fastState.danger ? styles.danger : styles.muted}>{fastState.message}</Text>
@@ -735,7 +809,9 @@ function SlotCard({
           onPress={() => save.mutate()}
           styles={styles}
         />
-        {dirty ? <Button label="Revert" ghost onPress={() => setDraft(null)} styles={styles} /> : null}
+        {dirty ? (
+          <Button label="Revert" ghost onPress={() => setDraft(null)} styles={styles} />
+        ) : null}
         <Text style={styles.muted}>{slot.file}.json</Text>
       </View>
     </View>
@@ -750,7 +826,17 @@ function SlotCard({
  * default judgement deadline is 55 minutes per round of it. The same Applied / Not Applied
  * badge as a slot card, because the file is the truth and the badge says whether it matches.
  */
-function RoundCapCard({ value, styles, theme, onSaved }: { value: number; styles: Styles; theme: PluginTheme; onSaved: () => void }) {
+function RoundCapCard({
+  value,
+  styles,
+  theme,
+  onSaved,
+}: {
+  value: number;
+  styles: Styles;
+  theme: PluginTheme;
+  onSaved: () => void;
+}) {
   const write = useRpc(writeMaxRounds);
   const [draft, setDraft] = useState<number | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -775,14 +861,18 @@ function RoundCapCard({ value, styles, theme, onSaved }: { value: number; styles
     <View style={styles.card}>
       <View style={styles.row}>
         <Text style={styles.h2}>Round cap</Text>
-        <StatusPill label={dirty ? "Not Applied" : "Applied"} tone={dirty ? "bad" : "good"} theme={theme} />
+        <StatusPill
+          label={dirty ? "Not Applied" : "Applied"}
+          tone={dirty ? "bad" : "good"}
+          theme={theme}
+        />
         {note ? <Text style={styles.danger}>{note}</Text> : null}
       </View>
       <Text style={styles.muted}>
         The most rounds one judgement may run. The runner refuses a round above it; the Arbiter may
         end earlier once the seats agree. Frozen per judgement at its first round, so a change
-        applies to the next judgement. The loop's default judgement deadline is 55 minutes per
-        round of this cap.
+        applies to the next judgement. The loop's default judgement deadline is 55 minutes per round
+        of this cap.
       </Text>
       <View style={styles.row}>
         {options.map((n) => (
@@ -799,7 +889,9 @@ function RoundCapCard({ value, styles, theme, onSaved }: { value: number; styles
       </View>
       <View style={styles.row}>
         <Button label="Save" busy={save.isPending} onPress={() => save.mutate()} styles={styles} />
-        {dirty ? <Button label="Revert" ghost onPress={() => setDraft(null)} styles={styles} /> : null}
+        {dirty ? (
+          <Button label="Revert" ghost onPress={() => setDraft(null)} styles={styles} />
+        ) : null}
         <Text style={styles.muted}>seats.json</Text>
       </View>
     </View>
@@ -809,7 +901,14 @@ function RoundCapCard({ value, styles, theme, onSaved }: { value: number; styles
 type WorkflowSkills = { grillMe: boolean; ponytail: boolean; iHaveAdhd: boolean };
 type Workflow = "committee" | "orchestration" | "loop";
 
-function WorkflowSkillsCard({ workflow, value, styles, theme, onSaved, onDirtyChange }: {
+function WorkflowSkillsCard({
+  workflow,
+  value,
+  styles,
+  theme,
+  onSaved,
+  onDirtyChange,
+}: {
   workflow: Workflow;
   value: WorkflowSkills;
   styles: Styles;
@@ -821,31 +920,44 @@ function WorkflowSkillsCard({ workflow, value, styles, theme, onSaved, onDirtyCh
   const [draft, setDraft] = useState<WorkflowSkills | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const cur = draft ?? value;
-  const keys: (keyof WorkflowSkills)[] = workflow === "committee"
-    ? ["grillMe", "iHaveAdhd"]
-    : workflow === "orchestration"
-      ? ["ponytail", "iHaveAdhd"]
-      : ["grillMe", "ponytail", "iHaveAdhd"];
+  const keys: (keyof WorkflowSkills)[] =
+    workflow === "committee"
+      ? ["grillMe", "iHaveAdhd"]
+      : workflow === "orchestration"
+        ? ["ponytail", "iHaveAdhd"]
+        : ["grillMe", "ponytail", "iHaveAdhd"];
   const dirty = draft !== null && keys.some((key) => cur[key] !== value[key]);
   const save = useMutation({
     mutationFn: () => write({ workflow, ...cur }),
     onSuccess: (res) => {
       setNote(res.ok ? null : (res.error ?? "failed"));
-      if (res.ok) { setDraft(null); onDirtyChange?.(false); onSaved(); }
+      if (res.ok) {
+        setDraft(null);
+        onDirtyChange?.(false);
+        onSaved();
+      }
     },
     onError: (e) => setNote(String(e)),
   });
-  const description = workflow === "committee"
-    ? "Grill-me asks questions before D1 only. i-have-adhd shapes the Arbiter's replies to you; C1 and C2 keep identical blind inputs."
-    : workflow === "orchestration"
-      ? "i-have-adhd shapes the Orchestrator's replies to you. Ponytail guides Implementers' code only. Grill-me belongs to the Committee Arbiter."
-      : "Grill-me opens an attended first Committee Arbiter; after you confirm its interview, the chain continues without questions. i-have-adhd applies to Arbiter and Orchestrator; Ponytail only to Implementers.";
-  const skillLabel = (key: keyof WorkflowSkills) => key === "grillMe" ? "Grill-me" : key === "ponytail" ? "Ponytail" : "i-have-adhd";
+  const description =
+    workflow === "committee"
+      ? "Grill-me asks questions before D1 only. i-have-adhd shapes the Arbiter's replies to you; C1 and C2 keep identical blind inputs."
+      : workflow === "orchestration"
+        ? "i-have-adhd shapes the Orchestrator's replies to you. Ponytail guides Implementers' code only. Grill-me belongs to the Committee Arbiter."
+        : "Grill-me opens an attended first Committee Arbiter; after you confirm its interview, the chain continues without questions. i-have-adhd applies to Arbiter and Orchestrator; Ponytail only to Implementers.";
+  const skillLabel = (key: keyof WorkflowSkills) =>
+    key === "grillMe" ? "Grill-me" : key === "ponytail" ? "Ponytail" : "i-have-adhd";
   return (
     <View style={styles.card}>
       <View style={styles.row}>
-        <Text style={styles.h2}>{workflow === "loop" ? "Arbiter Loop skills" : "Optional skills"}</Text>
-        <StatusPill label={dirty ? "Not Applied" : "Applied"} tone={dirty ? "bad" : "good"} theme={theme} />
+        <Text style={styles.h2}>
+          {workflow === "loop" ? "Arbiter Loop skills" : "Optional skills"}
+        </Text>
+        <StatusPill
+          label={dirty ? "Not Applied" : "Applied"}
+          tone={dirty ? "bad" : "good"}
+          theme={theme}
+        />
         {note ? <Text style={styles.danger}>{note}</Text> : null}
       </View>
       <Text style={styles.muted}>{description}</Text>
@@ -860,20 +972,45 @@ function WorkflowSkillsCard({ workflow, value, styles, theme, onSaved, onDirtyCh
               setDraft(next);
               onDirtyChange?.(keys.some((skill) => next[skill] !== value[skill]));
             }}
-            style={[styles.ghost, { borderColor: cur[key] ? theme.colors.accent : theme.colors.foregroundMuted }]}
+            style={[
+              styles.ghost,
+              { borderColor: cur[key] ? theme.colors.accent : theme.colors.foregroundMuted },
+            ]}
           >
-            <Text style={styles.body1}>{skillLabel(key)}: {cur[key] ? "on" : "off"}</Text>
+            <Text style={styles.body1}>
+              {skillLabel(key)}: {cur[key] ? "on" : "off"}
+            </Text>
           </Pressable>
         </View>
       ))}
       <Text style={styles.muted}>
-        Ask {workflow === "committee" ? "the Arbiter" : workflow === "orchestration" ? "the Orchestrator" : "the Arbiter or Orchestrator"} in chat for ponytail-review, ponytail-audit, ponytail-debt, ponytail-gain, or ponytail-help.
-        {workflow === "committee" ? "" : " The Ponytail switch applies only the base coding skill to Implementers."}
+        Ask{" "}
+        {workflow === "committee"
+          ? "the Arbiter"
+          : workflow === "orchestration"
+            ? "the Orchestrator"
+            : "the Arbiter or Orchestrator"}{" "}
+        in chat for ponytail-review, ponytail-audit, ponytail-debt, ponytail-gain, or ponytail-help.
+        {workflow === "committee"
+          ? ""
+          : " The Ponytail switch applies only the base coding skill to Implementers."}
       </Text>
-      <Text style={styles.muted}>Requires the corresponding skill to be installed on this host.</Text>
+      <Text style={styles.muted}>
+        Requires the corresponding skill to be installed on this host.
+      </Text>
       <View style={styles.row}>
         <Button label="Save" busy={save.isPending} onPress={() => save.mutate()} styles={styles} />
-        {dirty ? <Button label="Revert" ghost onPress={() => { setDraft(null); onDirtyChange?.(false); }} styles={styles} /> : null}
+        {dirty ? (
+          <Button
+            label="Revert"
+            ghost
+            onPress={() => {
+              setDraft(null);
+              onDirtyChange?.(false);
+            }}
+            styles={styles}
+          />
+        ) : null}
         <Text style={styles.muted}>loop.json</Text>
       </View>
     </View>
@@ -900,7 +1037,12 @@ function Settings({
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => read({}) });
   // Recheck when a settings tab opens so Paseo profile changes are not hidden by a cached model
   // list. One result is still shared by every slot on that tab.
-  const cat = useQuery({ queryKey: ["provider-options"], queryFn: () => options({}), staleTime: 300_000, refetchOnMount: "always" });
+  const cat = useQuery({
+    queryKey: ["provider-options"],
+    queryFn: () => options({}),
+    staleTime: 300_000,
+    refetchOnMount: "always",
+  });
 
   const slots = (settings.data?.slots ?? []).filter((s) => s.group === group);
   const providers = (cat.data?.providers ?? []) as ProviderInfo[];
@@ -910,7 +1052,9 @@ function Settings({
       <Text style={styles.h1}>{title}</Text>
       <Text style={styles.muted}>{intro}</Text>
 
-      {settings.isPending || cat.isPending ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
+      {settings.isPending || cat.isPending ? (
+        <ActivityIndicator color={theme.colors.foregroundMuted} />
+      ) : null}
       {settings.error ? <Text style={styles.danger}>{String(settings.error)}</Text> : null}
       {cat.error ? <Text style={styles.danger}>{String(cat.error)}</Text> : null}
       {settings.data?.error ? <Text style={styles.danger}>{settings.data.error}</Text> : null}
@@ -1002,7 +1146,9 @@ function DirectoryPicker({
           onPress={() => d && onPick(d.path)}
           style={styles.button}
         >
-          <Text style={styles.buttonText}>{d?.isRepo ? "Use this repository" : "Use this folder"}</Text>
+          <Text style={styles.buttonText}>
+            {d?.isRepo ? "Use this repository" : "Use this folder"}
+          </Text>
         </Pressable>
         {d && !d.isRepo ? <Text style={styles.muted}>No .git here.</Text> : null}
       </View>
@@ -1023,7 +1169,9 @@ function DirectoryPicker({
             </Text>
           </Pressable>
         ))}
-        {d && d.entries.length === 0 && !d.error ? <Text style={styles.muted}>No folders here.</Text> : null}
+        {d && d.entries.length === 0 && !d.error ? (
+          <Text style={styles.muted}>No folders here.</Text>
+        ) : null}
       </View>
     </View>
   );
@@ -1031,7 +1179,15 @@ function DirectoryPicker({
 
 // ---------------------------------------------------------------- start
 
-function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginTheme; onStarted: () => void }) {
+function Start({
+  styles,
+  theme,
+  onStarted,
+}: {
+  styles: Styles;
+  theme: PluginTheme;
+  onStarted: () => void;
+}) {
   const start = useRpc(startLoop);
   const read = useRpc(readSettings);
   const qc = useQueryClient();
@@ -1048,11 +1204,13 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
   const run = useMutation({
     mutationFn: () => start({ problem, repo, project, maxJudgements }),
     onSuccess: (res) => {
-      setResult(res.ok
-        ? res.preflight
-          ? `Grill-me started in a new Paseo agent (${res.agentId}). Open it and answer the opening questions; the chain starts after you confirm the interview is complete.`
-          : `started — watch it in Chains under "${res.project}"`
-        : (res.error ?? "failed"));
+      setResult(
+        res.ok
+          ? res.preflight
+            ? `Grill-me started in a new Paseo agent (${res.agentId}). Open it and answer the opening questions; the chain starts after you confirm the interview is complete.`
+            : `started — watch it in Chains under "${res.project}"`
+          : (res.error ?? "failed"),
+      );
       setLogPath(res.ok && !res.preflight ? res.logPath : null);
       if (res.ok) {
         setProblem("");
@@ -1062,13 +1220,25 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
     onError: (e) => setResult(String(e)),
   });
 
-  const ready = Boolean(problem.trim().length >= 20 && repo.trim() && project.trim() &&
-    settings.data && !settings.data.error && !settings.isFetching && !skillsDirty);
-  const opening = Boolean(settings.data?.workflowSkills.loop.grillMe || settings.data?.workflowSkills.committee.grillMe);
+  const ready = Boolean(
+    problem.trim().length >= 20 &&
+    repo.trim() &&
+    project.trim() &&
+    settings.data &&
+    !settings.data.error &&
+    !settings.isFetching &&
+    !skillsDirty,
+  );
+  const opening = Boolean(
+    settings.data?.workflowSkills.loop.grillMe || settings.data?.workflowSkills.committee.grillMe,
+  );
   const inheritedGrill = opening && !settings.data?.workflowSkills.loop.grillMe;
-  const inheritedAdhd = !settings.data?.workflowSkills.loop.iHaveAdhd &&
-    (settings.data?.workflowSkills.committee.iHaveAdhd || settings.data?.workflowSkills.orchestration.iHaveAdhd);
-  const inheritedPonytail = !settings.data?.workflowSkills.loop.ponytail &&
+  const inheritedAdhd =
+    !settings.data?.workflowSkills.loop.iHaveAdhd &&
+    (settings.data?.workflowSkills.committee.iHaveAdhd ||
+      settings.data?.workflowSkills.orchestration.iHaveAdhd);
+  const inheritedPonytail =
+    !settings.data?.workflowSkills.loop.ponytail &&
     settings.data?.workflowSkills.orchestration.ponytail;
 
   return (
@@ -1094,13 +1264,20 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
         />
       ) : null}
       {inheritedGrill ? (
-        <Text style={styles.muted}>Grill-me is on in Committee settings, so the opening Arbiter interviews you once.</Text>
+        <Text style={styles.muted}>
+          Grill-me is on in Committee settings, so the opening Arbiter interviews you once.
+        </Text>
       ) : null}
       {inheritedAdhd ? (
-        <Text style={styles.muted}>i-have-adhd is on in a stage setting, so this chain applies it to that stage's Arbiter or Orchestrator.</Text>
+        <Text style={styles.muted}>
+          i-have-adhd is on in a stage setting, so this chain applies it to that stage's Arbiter or
+          Orchestrator.
+        </Text>
       ) : null}
       {inheritedPonytail ? (
-        <Text style={styles.muted}>Ponytail is on in Orchestration settings, so this chain applies it to Implementers.</Text>
+        <Text style={styles.muted}>
+          Ponytail is on in Orchestration settings, so this chain applies it to Implementers.
+        </Text>
       ) : null}
 
       <View style={styles.card}>
@@ -1153,7 +1330,9 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
           />
         ) : null}
         <Text style={styles.h2}>Project name</Text>
-        <Text style={styles.muted}>Names the judgement and run directories. Reused across chains.</Text>
+        <Text style={styles.muted}>
+          Names the judgement and run directories. Reused across chains.
+        </Text>
         <TextInput
           accessibilityLabel="Project name"
           value={project}
@@ -1188,13 +1367,27 @@ function Start({ styles, theme, onStarted }: { styles: Styles; theme: PluginThem
         <Button
           label={opening ? "Start with Grill-me" : "Start chain"}
           busy={run.isPending}
-          onPress={() => (ready ? run.mutate() : setResult(skillsDirty
-            ? "Save the skill switches before starting."
-            : "Fill in the problem, repository, and project, then wait for settings to load."))}
+          onPress={() =>
+            ready
+              ? run.mutate()
+              : setResult(
+                  skillsDirty
+                    ? "Save the skill switches before starting."
+                    : "Fill in the problem, repository, and project, then wait for settings to load.",
+                )
+          }
           styles={styles}
         />
         {result ? (
-          <Text style={result.startsWith("started") || result.startsWith("Grill-me started") ? styles.muted : styles.danger}>{result}</Text>
+          <Text
+            style={
+              result.startsWith("started") || result.startsWith("Grill-me started")
+                ? styles.muted
+                : styles.danger
+            }
+          >
+            {result}
+          </Text>
         ) : null}
       </View>
       <Text style={styles.muted}>
@@ -1255,7 +1448,9 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
             theme={theme}
           />
         ) : null}
-        {tab === "start" ? <Start styles={styles} theme={theme} onStarted={() => setTab("chains")} /> : null}
+        {tab === "start" ? (
+          <Start styles={styles} theme={theme} onStarted={() => setTab("chains")} />
+        ) : null}
       </ScrollView>
     </View>
   );

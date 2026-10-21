@@ -1,7 +1,7 @@
 {
   "name": "committee-plugin",
-  "private": true,
   "version": "0.0.0",
+  "private": true,
   "scripts": {
     "typecheck": "tsc --noEmit"
   },

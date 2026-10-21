@@ -40,7 +40,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(writeMaxRounds, (input) => writeMaxRoundsImpl(input));
   server.handle(writeWorkflowSkills, (input) => writeWorkflowSkillsImpl(input));
   server.handle(readProviderOptions, (_input, { paseo }) => readProviderOptionsImpl(paseo));
-  server.handle(readProviderCapabilities, (input, { paseo }) => readProviderCapabilitiesImpl(paseo, input));
+  server.handle(readProviderCapabilities, (input, { paseo }) =>
+    readProviderCapabilitiesImpl(paseo, input),
+  );
   server.handle(listChains, () => listChainsImpl());
   server.handle(deleteChain, ({ dir }) => deleteChainImpl(dir));
   server.handle(readArtifact, ({ path }) => readArtifactImpl(path));

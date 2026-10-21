@@ -297,7 +297,8 @@ function loopConfigModeError(cfg) {
     const roleCfg = cfg && cfg[role];
     const provider = roleCfg && typeof roleCfg.provider === "string" ? roleCfg.provider.trim() : "";
     const mode = roleCfg && typeof roleCfg.mode === "string" ? roleCfg.mode.trim() : "";
-    const knownModes = NONINTERACTIVE_MODES.get(provider);
+    // A profile such as claude-school or codex-sub runs its base provider's modes.
+    const knownModes = NONINTERACTIVE_MODES.get(provider && T.providerFamily ? T.providerFamily(provider) : provider);
     if (!provider || !mode || !knownModes || !knownModes.has(mode)) {
       const accepted = knownModes ? [...knownModes].join(", ") : "a provider-specific noninteractive mode";
       return {
@@ -403,7 +404,7 @@ function driverLaunchOptions({ cwd, labels, title, prompt, cfg, workspace = null
   };
 }
 
-async function runDriver({ kind, prompt, cwd, progressDir = cwd, workspace = null, labels, title, timeout, cfg, isDone, innerLabels }) {
+async function runDriver({ prompt, cwd, progressDir = cwd, workspace = null, labels, title, timeout, cfg, isDone, innerLabels }) {
   // The prompt must name the stage directory — where the agent writes its terminal file — and that
   // is no longer necessarily the launch cwd: a placed stage runs in the repository.
   const sane = assertPromptSane(prompt, [progressDir]);

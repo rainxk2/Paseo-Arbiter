@@ -1535,7 +1535,17 @@ section("loop — reading an orchestrator's outcome");
     s.slice(s.indexOf("const NONINTERACTIVE_MODES"), s.indexOf("function loopConfigModeError")),
     lift(s, "loopConfigModeError"),
   ].join("\n");
-  const loopConfigModeError = new Function(`${modeSource}; return loopConfigModeError;`)();
+  const familyOf = { "claude-school": "claude", "codex-sub": "codex" };
+  const T = { providerFamily: (id) => familyOf[id] || id };
+  const loopConfigModeError = new Function("T", `${modeSource}; return loopConfigModeError;`)(T);
+  eq(
+    loopConfigModeError({
+      arbiter: { provider: "claude-school", mode: "bypassPermissions" },
+      orchestrator: { provider: "codex-sub", mode: "full-access" },
+    }),
+    null,
+    "a provider profile runs its base provider's noninteractive mode",
+  );
   const modeError = loopConfigModeError({
     arbiter: { provider: "claude", mode: "acceptEdits" },
     orchestrator: { provider: "claude", mode: "bypassPermissions" },
@@ -2862,7 +2872,7 @@ section("every launch rides the bridge: config boundaries, payload threading, an
   const disclosure = modeDisclose({ dir: disclosureDir, judgement: 1 });
   const disclosureText = readFileSync(path.join(disclosureDir, disclosure.file), "utf8");
   check(disclosureText.includes("fast on") && disclosureText.includes("fast off"), "disclosure records enabled and legacy/off fast states");
-  check(!/\"fast\"\s*:/.test(disclosureText), "disclosure does not add a fast config field");
+  check(!/"fast"\s*:/.test(disclosureText), "disclosure does not add a fast config field");
   check(disclosureText.includes("Shared provider: no"), "claude and codex seats are disclosed as different providers");
   const familyDir = path.join(os.tmpdir(), `runner-test-family-disclosure-${process.pid}`);
   rmSync(familyDir, { recursive: true, force: true });
@@ -4264,10 +4274,10 @@ section("committee — a retired id must not leave the seat wedged");
     75000,
   );
   const wedged = { agents: { "1:c1": "04b20d64-1111-2222-3333-444455556666" }, reservations: {} };
-  const refusal = await guardSeat({ dir: "D:\j\judgement-001", judgement: 1, round: 1, seat: "c1", pin: wedged });
+  const refusal = await guardSeat({ dir: "D:\\j\\judgement-001", judgement: 1, round: 1, seat: "c1", pin: wedged });
   eq(refusal && refusal.status, "alreadyRunning", "a deleted id left in pin.agents refuses that seat forever");
   const retired = { agents: {}, reservations: {}, reaped: { "1:c1": { agentId: "04b20d64-1111-2222-3333-444455556666", status: "deleted" } } };
-  eq(await guardSeat({ dir: "D:\j\judgement-001", judgement: 1, round: 1, seat: "c1", pin: retired }), null, "a confirmed reap retires the entry and leaves the seat relaunchable");
+  eq(await guardSeat({ dir: "D:\\j\\judgement-001", judgement: 1, round: 1, seat: "c1", pin: retired }), null, "a confirmed reap retires the entry and leaves the seat relaunchable");
 }
 
 section("committee — a displaced dispatch is parked, not dropped");

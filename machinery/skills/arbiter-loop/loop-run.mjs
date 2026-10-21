@@ -1472,7 +1472,7 @@ async function main() {
   const skillsError = workflowSkillsError(cfg);
   if (skillsError) fail(skillsError.reason, skillsError.message);
   if (needsOpeningInterview(cfg, o.fromPlan !== undefined) && !o.fromJudgement && !o.preflightComplete) {
-    fail("grill_me_preflight_required", "Grill-me is enabled. Complete its questions in an attended conversation before starting the unattended driver; then pass --preflight-complete, or continue a completed Route A judgement with --from-judgement.");
+    fail("grill_me_preflight_required", "Grill-me is enabled. A chat that typed /arbiter-loop must use Route A: arbitrate the first judgement in that conversation, then continue it with --from-judgement. Only an operator starting the driver by hand passes --preflight-complete.");
   }
   const deadline = resolveJudgementTimeout(o);
   if (!deadline.ok) fail(deadline.reason, deadline.message);

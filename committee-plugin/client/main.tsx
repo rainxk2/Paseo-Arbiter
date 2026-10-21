@@ -2,25 +2,23 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useMemo, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import {
   MAX_ROUNDS,
   MIN_ROUNDS,
   deleteChain,
   listArtifacts,
   listChains,
-  listDirectories,
   readArtifact,
   readProviderCapabilities,
   readProviderOptions,
   readSettings,
-  startLoop,
   writeMaxRounds,
   writeSettings,
   writeWorkflowSkills,
 } from "../shared/rpc";
 
-type Tab = "chains" | "committee" | "orchestration" | "start";
+type Tab = "chains" | "committee" | "orchestration";
 type Layout = PluginSurfaceProps["layout"];
 
 // Colors come from Paseo's theme: unstyled text renders black
@@ -367,7 +365,9 @@ function Chains({ styles, theme }: { styles: Styles; theme: PluginTheme }) {
       {chains.isPending ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
       {chains.error ? <Text style={styles.danger}>{String(chains.error)}</Text> : null}
       {!chains.isPending && projects.length === 0 ? (
-        <Text style={styles.muted}>No judgements or runs yet. Start one from the Start tab.</Text>
+        <Text style={styles.muted}>
+          No judgements or runs yet. Start one with /arbiter-loop in a chat.
+        </Text>
       ) : null}
 
       {projects.map((p) => (
@@ -1097,310 +1097,6 @@ function Settings({
     </View>
   );
 }
-// ---------------------------------------------------------------- directory picker
-
-/**
- * Walks the daemon machine's folders one level at a time.
- *
- * Not the operating system's own folder dialog: that would open a window on whichever machine runs
- * the daemon, which is only the right machine by coincidence — a chain started from a phone would
- * pop a dialog on a desktop with nobody in front of it. This browses where the chain will actually
- * run, and works the same from every client.
- */
-function DirectoryPicker({
-  value,
-  onPick,
-  onClose,
-  styles,
-  theme,
-}: {
-  value: string;
-  onPick: (dir: string) => void;
-  onClose: () => void;
-  styles: Styles;
-  theme: PluginTheme;
-}) {
-  const list = useRpc(listDirectories);
-  const [at, setAt] = useState<string | undefined>(value.trim() || undefined);
-  const here = useQuery({ queryKey: ["dirs", at ?? "~"], queryFn: () => list({ path: at }) });
-  const d = here.data;
-
-  return (
-    <View style={[styles.card, { gap: 8 }]}>
-      <View style={styles.row}>
-        <Text style={styles.h2}>Pick a folder</Text>
-        <Button label="Close" ghost onPress={onClose} styles={styles} />
-      </View>
-
-      <Text style={styles.muted} numberOfLines={2}>
-        {d?.path ?? "…"}
-      </Text>
-      {d?.error ? <Text style={styles.danger}>{d.error}</Text> : null}
-
-      <View style={styles.row}>
-        {d?.parent ? (
-          <Button label="↑ Up" ghost onPress={() => setAt(d.parent as string)} styles={styles} />
-        ) : null}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Use ${d?.path ?? "this folder"}`}
-          onPress={() => d && onPick(d.path)}
-          style={styles.button}
-        >
-          <Text style={styles.buttonText}>
-            {d?.isRepo ? "Use this repository" : "Use this folder"}
-          </Text>
-        </Pressable>
-        {d && !d.isRepo ? <Text style={styles.muted}>No .git here.</Text> : null}
-      </View>
-
-      {here.isPending ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
-      <View style={styles.row}>
-        {(d?.entries ?? []).map((e) => (
-          <Pressable
-            key={e.path}
-            accessibilityRole="button"
-            accessibilityLabel={`Open ${e.name}${e.isRepo ? ", a git repository" : ""}`}
-            onPress={() => setAt(e.path)}
-            style={[styles.ghost, e.isRepo ? { borderColor: theme.colors.accent } : null]}
-          >
-            <Text style={styles.ghostText}>
-              {e.name}
-              {e.isRepo ? " ●" : ""}
-            </Text>
-          </Pressable>
-        ))}
-        {d && d.entries.length === 0 && !d.error ? (
-          <Text style={styles.muted}>No folders here.</Text>
-        ) : null}
-      </View>
-    </View>
-  );
-}
-
-// ---------------------------------------------------------------- start
-
-function Start({
-  styles,
-  theme,
-  onStarted,
-}: {
-  styles: Styles;
-  theme: PluginTheme;
-  onStarted: () => void;
-}) {
-  const start = useRpc(startLoop);
-  const read = useRpc(readSettings);
-  const qc = useQueryClient();
-  const settings = useQuery({ queryKey: ["settings"], queryFn: () => read({}) });
-  const [problem, setProblem] = useState("");
-  const [repo, setRepo] = useState("");
-  const [project, setProject] = useState("");
-  const [maxJudgements, setMaxJudgements] = useState(2);
-  const [skillsDirty, setSkillsDirty] = useState(false);
-  const [browsing, setBrowsing] = useState(false);
-  const [result, setResult] = useState<string | null>(null);
-  const [logPath, setLogPath] = useState<string | null>(null);
-
-  const run = useMutation({
-    mutationFn: () => start({ problem, repo, project, maxJudgements }),
-    onSuccess: (res) => {
-      setResult(
-        res.ok
-          ? res.preflight
-            ? `Grill-me started in a new Paseo agent (${res.agentId}). Open it and answer the opening questions; the chain starts after you confirm the interview is complete.`
-            : `started — watch it in Chains under "${res.project}"`
-          : (res.error ?? "failed"),
-      );
-      setLogPath(res.ok && !res.preflight ? res.logPath : null);
-      if (res.ok) {
-        setProblem("");
-        if (!res.preflight) onStarted();
-      }
-    },
-    onError: (e) => setResult(String(e)),
-  });
-
-  const ready = Boolean(
-    problem.trim().length >= 20 &&
-    repo.trim() &&
-    project.trim() &&
-    settings.data &&
-    !settings.data.error &&
-    !settings.isFetching &&
-    !skillsDirty,
-  );
-  const opening = Boolean(
-    settings.data?.workflowSkills.loop.grillMe || settings.data?.workflowSkills.committee.grillMe,
-  );
-  const inheritedGrill = opening && !settings.data?.workflowSkills.loop.grillMe;
-  const inheritedAdhd =
-    !settings.data?.workflowSkills.loop.iHaveAdhd &&
-    (settings.data?.workflowSkills.committee.iHaveAdhd ||
-      settings.data?.workflowSkills.orchestration.iHaveAdhd);
-  const inheritedPonytail =
-    !settings.data?.workflowSkills.loop.ponytail &&
-    settings.data?.workflowSkills.orchestration.ponytail;
-
-  return (
-    <View style={{ gap: 12 }}>
-      <Text style={styles.h1}>Start a chain</Text>
-      <Text style={styles.muted}>
-        The committee judges the problem, orchestration implements the verdict, and an escalation
-        sends the work back to the committee when a question turns out to be a decision. Nothing
-        waits for you.
-      </Text>
-
-      {settings.isPending ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
-      {settings.error ? <Text style={styles.danger}>{String(settings.error)}</Text> : null}
-      {settings.data?.error ? <Text style={styles.danger}>{settings.data.error}</Text> : null}
-      {settings.data ? (
-        <WorkflowSkillsCard
-          workflow="loop"
-          value={settings.data.workflowSkills.loop}
-          styles={styles}
-          theme={theme}
-          onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
-          onDirtyChange={setSkillsDirty}
-        />
-      ) : null}
-      {inheritedGrill ? (
-        <Text style={styles.muted}>
-          Grill-me is on in Committee settings, so the opening Arbiter interviews you once.
-        </Text>
-      ) : null}
-      {inheritedAdhd ? (
-        <Text style={styles.muted}>
-          i-have-adhd is on in a stage setting, so this chain applies it to that stage's Arbiter or
-          Orchestrator.
-        </Text>
-      ) : null}
-      {inheritedPonytail ? (
-        <Text style={styles.muted}>
-          Ponytail is on in Orchestration settings, so this chain applies it to Implementers.
-        </Text>
-      ) : null}
-
-      <View style={styles.card}>
-        <Text style={styles.h2}>Problem</Text>
-        <Text style={styles.muted}>
-          Prose, for a colleague who has not seen the code: what is wrong, what you want, what you
-          already know. It becomes the Arbiter's input.
-        </Text>
-        <TextInput
-          accessibilityLabel="Problem statement"
-          multiline
-          value={problem}
-          onChangeText={setProblem}
-          placeholder="`slugify()` keeps punctuation, so titles produce unusable URL segments…"
-          placeholderTextColor={theme.colors.foregroundMuted}
-          style={[styles.input, { minHeight: 160 }]}
-        />
-      </View>
-
-      <View style={styles.card}>
-        <View style={styles.row}>
-          <Text style={styles.h2}>Repository</Text>
-          <Button
-            label={browsing ? "Hide browser" : "Browse…"}
-            ghost
-            onPress={() => setBrowsing((v) => !v)}
-            styles={styles}
-          />
-        </View>
-        <TextInput
-          accessibilityLabel="Repository path"
-          value={repo}
-          onChangeText={setRepo}
-          placeholder="C:\\path\\to\\repo"
-          placeholderTextColor={theme.colors.foregroundMuted}
-          style={styles.input}
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
-        {browsing ? (
-          <DirectoryPicker
-            value={repo}
-            onPick={(dir) => {
-              setRepo(dir);
-              setBrowsing(false);
-            }}
-            onClose={() => setBrowsing(false)}
-            styles={styles}
-            theme={theme}
-          />
-        ) : null}
-        <Text style={styles.h2}>Project name</Text>
-        <Text style={styles.muted}>
-          Names the judgement and run directories. Reused across chains.
-        </Text>
-        <TextInput
-          accessibilityLabel="Project name"
-          value={project}
-          onChangeText={setProject}
-          placeholder="MyProject"
-          placeholderTextColor={theme.colors.foregroundMuted}
-          style={styles.input}
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
-        <Text style={styles.h2}>Judgement cap</Text>
-        <Text style={styles.muted}>
-          How many times the committee may be opened before the chain stops. Escalation is rare, so
-          most chains use one.
-        </Text>
-        <View style={styles.row}>
-          {[1, 2, 3].map((n) => (
-            <Pressable
-              key={n}
-              accessibilityRole="button"
-              accessibilityLabel={`Cap at ${n} judgement${n === 1 ? "" : "s"}`}
-              onPress={() => setMaxJudgements(n)}
-              style={[styles.tab, maxJudgements === n ? styles.tabOn : styles.ghost]}
-            >
-              <Text style={maxJudgements === n ? styles.tabTextOn : styles.ghostText}>{n}</Text>
-            </Pressable>
-          ))}
-        </View>
-      </View>
-
-      <View style={styles.row}>
-        <Button
-          label={opening ? "Start with Grill-me" : "Start chain"}
-          busy={run.isPending}
-          onPress={() =>
-            ready
-              ? run.mutate()
-              : setResult(
-                  skillsDirty
-                    ? "Save the skill switches before starting."
-                    : "Fill in the problem, repository, and project, then wait for settings to load.",
-                )
-          }
-          styles={styles}
-        />
-        {result ? (
-          <Text
-            style={
-              result.startsWith("started") || result.startsWith("Grill-me started")
-                ? styles.muted
-                : styles.danger
-            }
-          >
-            {result}
-          </Text>
-        ) : null}
-      </View>
-      <Text style={styles.muted}>
-        Grill-me, when enabled, asks all questions in its opening agent before the first Committee
-        judgement. After you confirm, the chain runs unattended. Otherwise a chain starts now and
-        keeps running even if you close this panel.
-        {logPath ? ` If nothing appears in Chains, the runner's output is in ${logPath}.` : ""}
-      </Text>
-    </View>
-  );
-}
-
 // ---------------------------------------------------------------- surface
 
 export function MainSurface({ theme, layout }: PluginSurfaceProps) {
@@ -1411,7 +1107,6 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
     { id: "chains", label: "Chains" },
     { id: "committee", label: "Committee" },
     { id: "orchestration", label: "Orchestration" },
-    { id: "start", label: "Start" },
   ];
 
   return (
@@ -1448,9 +1143,6 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
             styles={styles}
             theme={theme}
           />
-        ) : null}
-        {tab === "start" ? (
-          <Start styles={styles} theme={theme} onStarted={() => setTab("chains")} />
         ) : null}
       </ScrollView>
     </View>

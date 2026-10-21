@@ -1,7 +1,7 @@
 import { router, useLocalSearchParams } from "expo-router";
 import type { PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { X } from "lucide-react-native";
+import { ArrowLeft } from "lucide-react-native";
 import { useCallback, useMemo, type ComponentType } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -41,7 +41,7 @@ const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMut
 const pluginThemeMapping = (theme: Theme) => ({
   theme: toPluginTheme(theme),
 });
-const ThemedX = withUnistyles(X);
+const ThemedArrowLeft = withUnistyles(ArrowLeft);
 
 function routeParam(value: string | string[] | undefined): string {
   return typeof value === "string" ? value : "";
@@ -169,9 +169,20 @@ export function PluginSurfaceScreen() {
   }, [serverId]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
+  // Fork: a back arrow on the left, not an X beside the window's own close button.
   const headerLeft = useMemo(
     () => (
       <>
+        <HeaderToggleButton
+          accessibilityLabel="Back"
+          onPress={close}
+          testID="plugin-surface-close"
+          tooltipKeys={EMPTY_SHORTCUT_KEYS}
+          tooltipLabel="Back"
+          tooltipSide="bottom"
+        >
+          <ThemedArrowLeft size={18} uniProps={mutedColorMapping} />
+        </HeaderToggleButton>
         {Icon ? (
           <HeaderIconBadge>
             <ThemedPluginHeaderIcon Icon={Icon} uniProps={mutedColorMapping} />
@@ -180,7 +191,7 @@ export function PluginSurfaceScreen() {
         <ScreenTitle testID="plugin-surface-title">{title}</ScreenTitle>
       </>
     ),
-    [Icon, title],
+    [Icon, close, title],
   );
   const hostFilter = useMemo(
     () =>
@@ -195,24 +206,7 @@ export function PluginSurfaceScreen() {
       ) : null,
     [filterHosts, identity, params, pluginId, serverId],
   );
-  const headerRight = useMemo(
-    () => (
-      <>
-        {hostFilter}
-        <HeaderToggleButton
-          accessibilityLabel="Close plugin"
-          onPress={close}
-          testID="plugin-surface-close"
-          tooltipKeys={EMPTY_SHORTCUT_KEYS}
-          tooltipLabel="Close"
-          tooltipSide="bottom"
-        >
-          <ThemedX size={18} uniProps={mutedColorMapping} />
-        </HeaderToggleButton>
-      </>
-    ),
-    [close, hostFilter],
-  );
+  const headerRight = hostFilter;
 
   return (
     <View style={styles.screen}>

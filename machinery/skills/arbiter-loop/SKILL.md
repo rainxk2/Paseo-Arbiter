@@ -41,8 +41,15 @@ A chain has three supported starting routes. They meet at the same driver after 
 ### Route A: the invoking conversation owns the first judgement
 
 When a conversation types `/arbiter-loop <problem>`, the invoking session **is the Arbiter of the
-first judgement**. It does not start the driver for that judgement. Follow the normal invoking-session
-mode in the committee skill:
+first judgement**. It does not start the driver for that judgement. A conversation that types
+`/arbiter-loop` **always** uses Route A: never start a `--problem` or `--from-plan` driver from a
+chat unless the user asks for it by name, and never use the host's built-in sub-agent tools (Codex
+`spawn_agent`, Claude's Task/Agent tool) for any stage.
+
+Only the first judgement runs here. After it, the driver runs every Orchestrator and every reopened
+judgement as a **new** Paseo agent configured from `loop.json` ("Loop Orchestrator RNNN", "Loop
+Arbiter JNNN"), whether or not this conversation's model matches those slots. Tell the user that in
+one line before you detach. Follow the normal invoking-session mode in the committee skill:
 
 1. Resolve `SPAWN` as that skill directs. Allocate
    `<Documents>/Committee/<project>/judgement-NNN/` with the same max-plus-one mkdir-lock rule the
@@ -109,17 +116,12 @@ mode in the committee skill:
    references it, rather than allocating a duplicate orchestrator. The driver has no resume path;
    a judgement is continued only by this explicit `--from-judgement` adoption.
 
-### Route B: the plugin Start tab
+### Route B: the driver opens the first judgement
 
-The plugin Start tab is unchanged: it is a non-agent launch of the detached driver, which creates
-the first judgement and spawns its Arbiter. There is no invoking conversation to inherit, and it
-already supplies `--project`, so the conversation environment scrub is not involved. The rule is:
-*the driver arbitrates the first judgement unless someone hands it one.*
-
-The tab starts problem chains only. Route C below is **CLI/skill-invoked only — there is no plugin
-button for it, deliberately**: a button that passes a flag older deployed drivers do not have is a
-button whose only effect on that driver is `bad_argument`, and the operator does not use that
-surface. A test pins the plugin start vector to carry no `--from-plan`.
+The plugin no longer has a Start tab. An operator can still run `node LOOP --detach --problem <file>
+--repo <repo>` from a terminal; the driver then creates the first judgement and spawns its Arbiter
+as a new agent. The rule is: *the driver arbitrates the first judgement unless someone hands it
+one.* A chat agent does not take this route on its own (see Route A).
 
 ### Route C: a plan with nothing to judge
 
@@ -131,13 +133,10 @@ Route C has no opening Committee Arbiter, so it does not run Grill-me or require
 `--preflight-complete`, even when the Loop or Committee switch is on. Once detached,
 neither Orchestration nor a later Committee asks the user anything.
 
-Some work has nothing to decide. A plan already worked out, a decision already taken elsewhere,
-mechanical work with no fork in it -- there is no question for a committee, and running one anyway
-spends a judgement's wall-clock time being told what the caller already knew. Before this route
-existed the way around that was to run `/orchestration` in your own chat, which is precisely where
-the configured `orchestrator` slot in `loop.json` has no effect: the invoking session *is* the
-Orchestrator, and it never reads the file. The missing entrance and the ignored slot fed each other.
-Closing this one is what makes that slot reachable for plan-shaped work.
+Some work has nothing to decide: a plan already worked out, a decision already taken elsewhere,
+mechanical work with no fork in it. Use this route only when the user asks for it; it runs the
+Orchestrator as a new agent from the `orchestrator` slot in `loop.json`. Running `/orchestration`
+in the user's own chat remains the default for plan-shaped work.
 
 `--from-plan` **replaces** `--problem` rather than accompanying it. Passing both is refused with
 `plan_and_problem_conflict`, and passing it with `--from-judgement` is refused with

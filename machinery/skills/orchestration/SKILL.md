@@ -12,6 +12,11 @@ Run `/orchestration <verdict-file or task>`. The committee settles decisions; th
 turns the decided work into bounded, independently reviewed changes. This also works directly,
 without an Arbiter loop. Do not open a committee merely to run implementation or verification.
 
+The conversation that types `/orchestration` is the Orchestrator; stay in it. Every worker below is
+launched by `RUNNER` or `review-task.mjs` as its own Paseo agent. Never use the host's built-in
+sub-agent tools (Codex `spawn_agent`, Claude's Task/Agent tool) for any part of this workflow, and
+never start `loop-run.mjs` from here.
+
 ## Keep the premium lead out of routine verification
 
 The Orchestrator owns task boundaries, dependencies, acceptance criteria, important exceptions,

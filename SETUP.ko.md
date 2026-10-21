@@ -1,7 +1,7 @@
 # 처음 설치하기: Committee · Orchestration · Arbiter Loop
 
 처음에는 저장소를 받은 뒤 Windows x64에서 `setup.cmd`를 더블클릭하세요. 저장소의 Paseo
-0.9.2 설치 파일을 내려받아 SHA-256을 검사한 뒤, 기존 앱을 종료하고 새 앱을 설치·실행합니다.
+0.12.0 설치 파일을 내려받아 SHA-256을 검사한 뒤, 기존 앱을 종료하고 새 앱을 설치·실행합니다.
 이 빌드는 **자동 업데이트 확인과 종료 시 자동 설치만 끕니다.** 설정의 수동 업데이트 버튼은
 그대로 사용할 수 있습니다. 그 버튼으로 공식 업데이트를 설치하면 커스텀 빌드가 교체되므로
 `setup.cmd`를 다시 실행하세요. 이어서 **의존성 갱신 → 검사 → Runner 설치 → 계정·역할
@@ -15,7 +15,7 @@
 ## 1. 처음 실행 전 사람이 할 일
 
 1. Windows x64에서는 Paseo를 미리 설치할 필요가 없습니다. `setup.cmd`가 저장소의
-   커스텀 0.9.2 설치 파일을 받고 설치·실행합니다. macOS/Linux에서는 Paseo 0.9.2를
+   커스텀 0.12.0 설치 파일을 받고 설치·실행합니다. macOS/Linux에서는 Paseo 0.12.0을
    먼저 설치하고 열어 두세요. Desktop이 자체 데몬을 실행합니다. 오래된 버전에서
    Runner만 설치하려면 `node machinery/setup.mjs --skip-plugin`을 사용하세요.
 2. 사용할 제공자 계정에 로그인하세요. 두 Codex 계정을 쓸 경우 스크립트가 Codex CLI가
@@ -170,18 +170,20 @@ Remove-Item Env:CODEX_HOME
         "extends": "codex",
         "label": "Codex (API)",
         "env": { "CODEX_HOME": "C:/Users/YOUR_NAME/.codex-api" },
-        "models": [{
-          "id": "gpt-5.6-luna",
-          "label": "GPT-5.6-Luna",
-          "isDefault": true,
-          "thinkingOptions": [
-            { "id": "low", "label": "Low" },
-            { "id": "medium", "label": "Medium" },
-            { "id": "high", "label": "High", "isDefault": true },
-            { "id": "xhigh", "label": "Extra High" },
-            { "id": "max", "label": "Maximum" }
-          ]
-        }]
+        "models": [
+          {
+            "id": "gpt-5.6-luna",
+            "label": "GPT-5.6-Luna",
+            "isDefault": true,
+            "thinkingOptions": [
+              { "id": "low", "label": "Low" },
+              { "id": "medium", "label": "Medium" },
+              { "id": "high", "label": "High", "isDefault": true },
+              { "id": "xhigh", "label": "Extra High" },
+              { "id": "max", "label": "Maximum" }
+            ]
+          }
+        ]
       }
     }
   }
@@ -325,13 +327,13 @@ paseo plugin ls
 
 ## 막혔을 때
 
-| 증상 | 확인할 것 |
-| --- | --- |
-| 플러그인이 안 보이거나 `failed` | `paseo plugin ls`, `paseo plugin logs committee-plugin` |
-| 제공자가 `Not Ready` | `paseo provider diagnostic <provider-id>`, 해당 CLI 로그인 상태 |
-| API 프로필에 모델이 너무 많이 보임 | `models`를 썼는지 확인(`additionalModels` 아님), `paseo reload --json` 실행, 설정 탭 다시 열기 |
-| 모델에 `not offered by this provider` 표시 | 그 카드의 Provider와 Model을 다시 선택하고 `Save` |
-| Cross-review 시작이 거부됨 | Cross-review 카드의 제공자·모델·권한 모드와 해당 계정의 사용 가능 상태 확인 |
+| 증상                                       | 확인할 것                                                                                      |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| 플러그인이 안 보이거나 `failed`            | `paseo plugin ls`, `paseo plugin logs committee-plugin`                                        |
+| 제공자가 `Not Ready`                       | `paseo provider diagnostic <provider-id>`, 해당 CLI 로그인 상태                                |
+| API 프로필에 모델이 너무 많이 보임         | `models`를 썼는지 확인(`additionalModels` 아님), `paseo reload --json` 실행, 설정 탭 다시 열기 |
+| 모델에 `not offered by this provider` 표시 | 그 카드의 Provider와 Model을 다시 선택하고 `Save`                                              |
+| Cross-review 시작이 거부됨                 | Cross-review 카드의 제공자·모델·권한 모드와 해당 계정의 사용 가능 상태 확인                    |
 
 API 키나 `auth.json`을 저장소에 넣지 마세요. 이 저장소의 설치 스크립트는 개인 설정을
 GitHub로 복사하지 않습니다.

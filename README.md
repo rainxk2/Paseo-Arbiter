@@ -26,9 +26,9 @@ status pages in Paseo.
 
 ## Requirements
 
-- Windows x64: `setup.cmd` installs this repository's custom Paseo 0.9.2 build. On ARM64,
+- Windows x64: `setup.cmd` installs this repository's custom Paseo 0.12.0 build. On ARM64,
   macOS, or Linux,
-  install Paseo 0.9.2 separately before running `setup.sh`; this repository currently ships
+  install Paseo 0.12.0 separately before running `setup.sh`; this repository currently ships
   a prebuilt Windows installer.
 - Node.js 24+. The Windows launcher tries to install or upgrade it through `winget`; the macOS
   launcher tries Homebrew when present. On other systems, install it before running setup.

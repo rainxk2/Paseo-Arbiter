@@ -1099,7 +1099,11 @@ function Settings({
     refetchOnMount: "always",
   });
 
-  const slots = (settings.data?.slots ?? []).filter((s) => s.group === group);
+  // The Arbiter is the chat that types /committee or /arbiter-loop; its loop.json slot only matters
+  // to a detached driver started by hand, so it is not offered here.
+  const slots = (settings.data?.slots ?? []).filter(
+    (s) => s.group === group && s.key !== "arbiter",
+  );
   const providers = (cat.data?.providers ?? []) as ProviderInfo[];
 
   return (
@@ -1193,7 +1197,7 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
           <Settings
             group="committee"
             title="Committee"
-            intro="Who judges. The two seats are the members; the Arbiter runs the judgement and is not one of them — its model lives in a different file precisely so that reading its own configuration can never reveal the seats."
+            intro="Who judges. The two seats are the members. The Arbiter is the chat you type /committee or /arbiter-loop in; it runs the judgement and never sees which models hold the seats."
             styles={styles}
             theme={theme}
           />

@@ -806,7 +806,11 @@ section("orchestration — each role is told where its work is");
   check(ponytailPrompt.length <= PROMPT_BUDGET + 40,
     `opt-in Ponytail prompt stays bounded (${ponytailPrompt.length}/${PROMPT_BUDGET + 40})`);
 
-  check(!/commit your change/i.test(rolePrompt({ ...base, role: "reviewer" })), "read-only roles are not");
+  check(!/commit your change/i.test(rolePrompt({ ...base, role: "finder" })), "the read-only finder is not");
+  // A reviewer fixes what it finds, so it commits its fix and is never told its work is read-only.
+  const reviewer = rolePrompt({ ...base, role: "reviewer", worktree: "C:\\wt\\lively-otter" });
+  check(/commit each fix/i.test(reviewer) && !/read-only work/i.test(reviewer), "the reviewer may fix and commits each fix");
+  check(rolePrompt({ ...base, role: "reviewer", ponytail: true }).includes("Use ponytail when you fix"), "Ponytail reaches a fixing reviewer when enabled");
 }
 
 // ---------------------------------------------------------------- orchestration: launch marker paths and liveness
@@ -814,7 +818,7 @@ section("orchestration — each role is told where its work is");
 section("orchestration - launch markers and ambiguous liveness");
 {
   const s = src("orchestration/run-role.mjs");
-  const markerSource = [lift(s, "attemptSuffix"), lift(s, "agentMarkerPath")].join("\n");
+  const markerSource = [lift(s, "attemptSuffix"), lift(s, "roundSuffix"), lift(s, "agentMarkerPath")].join("\n");
   const agentMarkerPath = new Function("path", `${markerSource}; return agentMarkerPath;`)(path);
   const d = "D:\\run";
   const markers = [
@@ -835,6 +839,8 @@ section("orchestration - launch markers and ambiguous liveness");
   }
   const paths = markers.map(([role, independent, attempt]) => agentMarkerPath(d, "t001", role, independent, attempt));
   eq(new Set(paths).size, 7, "the marker matrix has seven distinct paths");
+  eq(agentMarkerPath(d, "t001", "reviewer", false, 2, 3), path.join(d, "tasks", "t001", ".agent-reviewer-1-a2-r3"), "a later review round has its own marker");
+  eq(agentMarkerPath(d, "t001", "reviewer", true, 1, 2), path.join(d, "tasks", "t001", ".agent-reviewer-2"), "review-2's usual round keeps its marker");
 
   const livenessSource = [
     s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("async function inspectLiveness")),
@@ -1210,7 +1216,7 @@ section("orchestration — output paths, including the two distinct reviews");
   // without what it calls fails as a missing reference rather than as a wrong answer.
   const outputPath = new Function(
     "path",
-    `${lift(s, "attemptSuffix")}; ${lift(s, "outputPath")}; return outputPath;`,
+    `${lift(s, "attemptSuffix")}; ${lift(s, "roundSuffix")}; ${lift(s, "outputPath")}; return outputPath;`,
   )(path);
   const d = "D:\\run";
   eq(outputPath(d, "finder", "f001", false), path.join(d, "findings", "f001.md"), "finder");
@@ -1224,6 +1230,11 @@ section("orchestration — output paths, including the two distinct reviews");
   eq(outputPath(d, "implementer", "t001", false, 2), path.join(d, "tasks", "t001", "result-a2.md"), "a rework writes its own result");
   eq(outputPath(d, "reviewer", "t001", false, 2), path.join(d, "tasks", "t001", "review-1-a2.md"), "and its own review");
   eq(outputPath(d, "reviewer", "t001", true, 2), path.join(d, "tasks", "t001", "review-2-a2.md"), "and its own cross-review");
+  // Reviewers that fix hand the work back and forth; each reviewer's usual round keeps the plain
+  // name, every other round carries its number.
+  eq(outputPath(d, "reviewer", "t001", false, 1, 1), path.join(d, "tasks", "t001", "review-1.md"), "review-1 in round 1 keeps its name");
+  eq(outputPath(d, "reviewer", "t001", true, 1, 2), path.join(d, "tasks", "t001", "review-2.md"), "review-2 in round 2 keeps its name");
+  eq(outputPath(d, "reviewer", "t001", false, 2, 3), path.join(d, "tasks", "t001", "review-1-a2-r3.md"), "a later round carries its number");
   check(
     outputPath(d, "implementer", "t001", false, 2) !== outputPath(d, "implementer", "t001", false, 1),
     "a rework never overwrites the result under review — the guard that refuses a sealed output would block it forever",
@@ -3482,6 +3493,17 @@ section("arbiter-loop — a shipped run is audited for its independent reviews")
     eq(nodePath.basename(started.runDir), "run-001", "the run directory is allocated before the stage starts");
     check(fs.existsSync(nodePath.join(started.runDir, "asked-questions.md")), "the run carries the chain's asked questions");
     check(spawned && spawned[0] === "--orchestrate-stage" && spawned.includes(started.runDir), "the detached child drives that run directory");
+    // The Orchestrator opens in the chat's own workspace: the stage launches it as the chat's child.
+    const savedAgent = process.env.PASEO_AGENT_ID;
+    process.env.PASEO_AGENT_ID = "chat-agent-1";
+    let placed = null;
+    try {
+      DRIVER.startOrchestration({ verdict: verdictFile, repo: rdir, project: "P" }, { spawnChild: (args) => { placed = args; } });
+    } finally {
+      if (savedAgent === undefined) delete process.env.PASEO_AGENT_ID; else process.env.PASEO_AGENT_ID = savedAgent;
+    }
+    eq(placed && placed[placed.indexOf("--caller-agent") + 1], "chat-agent-1", "the stage is told which chat launched it");
+    if (!process.env.PASEO_AGENT_ID) check(!spawned.includes("--caller-agent"), "outside a chat no caller is passed");
     eq((await DRIVER.waitRun(started.runDir, 0)).status, "running", "a run with no outcome yet asks to be waited on again");
     fs.writeFileSync(nodePath.join(started.runDir, "stage-result.json"), JSON.stringify({ reason: "idle_without_terminal_file" }));
     eq((await DRIVER.waitRun(started.runDir, 0)).status, "no_outcome", "a finished stage without outcome.md is reported, not waited on");
@@ -3727,6 +3749,7 @@ section("orchestration — one agent reaped, and what refuses to reap");
   const scope = [
     s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("async function inspectLiveness")),
     lift(s, "attemptSuffix"),
+    lift(s, "roundSuffix"),
     lift(s, "outputPath"),
     s.slice(s.indexOf("const MARKER_ROLE_PATTERN"), s.indexOf("\n", s.indexOf("const MARKER_ROLE_PATTERN"))),
     lift(s, "markerOutputPath"),
@@ -3874,6 +3897,7 @@ section("orchestration — a real run directory, reaped twice");
 
   const scope = [
     lift(s, "attemptSuffix"),
+    lift(s, "roundSuffix"),
     lift(s, "outputPath"),
     lift(s, "workspaceSidecarPath"),
     lift(s, "atomicWriteJson"),

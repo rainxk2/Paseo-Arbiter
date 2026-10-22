@@ -12,6 +12,7 @@ import {
   startLoopImpl,
   writeConfigImpl,
   writeCrossReviewImpl,
+  writeHandoffsImpl,
   writeMaxRoundsImpl,
   writeSettingsImpl,
   writeWorkflowSkillsImpl,
@@ -29,6 +30,7 @@ import {
   startLoop,
   writeConfig,
   writeCrossReview,
+  writeHandoffs,
   writeMaxRounds,
   writeSettings,
   writeWorkflowSkills,
@@ -41,6 +43,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(writeSettings, (input) => writeSettingsImpl(input));
   server.handle(writeMaxRounds, (input) => writeMaxRoundsImpl(input));
   server.handle(writeCrossReview, (input) => writeCrossReviewImpl(input));
+  server.handle(writeHandoffs, (input) => writeHandoffsImpl(input));
   server.handle(writeWorkflowSkills, (input) => writeWorkflowSkillsImpl(input));
   server.handle(readProviderOptions, (_input, { paseo }) => readProviderOptionsImpl(paseo));
   server.handle(readProviderCapabilities, (input, { paseo }) =>

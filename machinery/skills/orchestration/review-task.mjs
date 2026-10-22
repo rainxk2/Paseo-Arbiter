@@ -1,7 +1,12 @@
 #!/usr/bin/env node
-// Run the existing two API reviewer slots (one when the operator turned cross-review off), then
-// validate their sealed evidence in code.
-// No model IDs, credentials, provider settings, implementation, or merge operations live here.
+// Run the review rounds of one attempt and validate their sealed evidence in code.
+//
+// A round is one reviewer session. The reviewer runs every check; when one fails it fixes the
+// defect in the task's worktree, commits, and tests again, up to MAX_FIX_CYCLES times, then hands
+// the work to the other reviewer with a note of facts. The attempt is accepted once every
+// configured reviewer has passed the current commit (a reviewer that fixed passes its own fix; the
+// other one must still pass it). The operator caps how many handoffs one attempt may use.
+// No model IDs, credentials, provider settings, or merge operations live here.
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -16,21 +21,35 @@ const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const HASH = /^[a-f0-9]{64}$/;
 const MAX_REPORT_BYTES = 256 * 1024;
 const MAX_ARTIFACT_BYTES = 32 * 1024 * 1024;
+export const MAX_FIX_CYCLES = 10;
+export const DEFAULT_HANDOFFS = 5;
+export const MAX_HANDOFFS = 10;
+const VERDICTS = ['accept', 'fixed', 'unfixed', 'blocked', 'escalate'];
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const suffix = (attempt) => attempt === 1 ? '' : `-a${attempt}`;
 const json = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const nonempty = (s) => typeof s === 'string' && s.trim().length > 0;
 const assert = (ok, reason) => { if (!ok) throw new Error(reason); };
+const other = (reviewer) => reviewer === 'review-1' ? 'review-2' : 'review-1';
 
-// The operator's switch: `reviewer.independentEnabled: false` in roles.json drops the cross-review.
-// Only an explicit false turns it off; a missing or unreadable file keeps both reviews.
-export function crossReviewEnabled(home = process.env.COMMITTEE_HOME || path.join(homedir(), '.committee')) {
+// The operator's switches in roles.json: `reviewer.independentEnabled: false` drops the second
+// reviewer, and `reviewer.handoffs` (1-10) caps the handoffs between reviewers in one attempt.
+// A missing or unreadable file keeps both reviewers and the default cap.
+export function reviewSettings(home = process.env.COMMITTEE_HOME || path.join(homedir(), '.committee')) {
+  let reviewer = {};
   try {
-    return json(path.join(home, 'roles.json'))?.reviewer?.independentEnabled !== false;
+    reviewer = json(path.join(home, 'roles.json'))?.reviewer ?? {};
   } catch {
-    return true;
+    reviewer = {};
   }
+  const handoffs = Number(reviewer.handoffs);
+  return {
+    crossReview: reviewer.independentEnabled !== false,
+    handoffs: Number.isInteger(handoffs) && handoffs >= 1 && handoffs <= MAX_HANDOFFS ? handoffs : DEFAULT_HANDOFFS,
+  };
 }
+
+export const crossReviewEnabled = (home) => reviewSettings(home).crossReview;
 
 function atomicJson(file, value) {
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
@@ -77,6 +96,8 @@ export function validatePolicy(policy) {
   const ids = new Set();
   for (const check of policy.checks) {
     assert(check && typeof check.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(check.id) && nonempty(check.description), 'acceptance_check_invalid');
+    // The command the Orchestrator itself runs after the reviews pass.
+    assert(check.command === undefined || nonempty(check.command), 'acceptance_check_command_invalid');
     assert(!ids.has(check.id), 'acceptance_check_duplicate');
     ids.add(check.id);
   }
@@ -84,7 +105,7 @@ export function validatePolicy(policy) {
 }
 
 function git(repo, args) {
-  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 function snapshot(repo, base) {
@@ -121,14 +142,35 @@ export function parseReport(text) {
   return JSON.parse(blocks[0][1]);
 }
 
-export function validateReport(record, context, reviewer, root) {
-  assert(record && record.schemaVersion === 1, 'review_schema_invalid');
-  assert(record.task === context.task && record.attempt === context.attempt, 'review_task_or_attempt_mismatch');
+const changesCode = (verdict) => verdict === 'fixed' || verdict === 'unfixed';
+// The commit a round leaves behind: its fix, or the commit it reviewed unchanged.
+const roundEnd = (record) => changesCode(record.verdict) ? record.resultCommit : record.commit;
+
+export function validateReport(record, context, root, repo) {
+  assert(record && record.schemaVersion === 2, 'review_schema_invalid');
+  assert(record.task === context.task && record.attempt === context.attempt && record.round === context.round, 'review_task_or_attempt_mismatch');
   assert(record.commit === context.commit, 'review_commit_mismatch');
   assert(record.contextSha256 === context.contextSha256, 'review_context_mismatch');
-  assert(record.reviewer === reviewer, 'reviewer_identity_mismatch');
-  assert(['accept', 'reject', 'blocked'].includes(record.verdict), 'review_verdict_invalid');
+  assert(record.reviewer === context.reviewer, 'reviewer_identity_mismatch');
+  assert(VERDICTS.includes(record.verdict), 'review_verdict_invalid');
   assert(nonempty(record.summary) && record.summary.length <= 2000, 'review_summary_invalid');
+  assert(Number.isInteger(record.fixCycles) && record.fixCycles >= 0 && record.fixCycles <= MAX_FIX_CYCLES, 'review_fix_cycles_invalid');
+  if (changesCode(record.verdict)) {
+    assert(typeof record.resultCommit === 'string' && SHA.test(record.resultCommit), 'review_result_commit_invalid');
+    try {
+      git(repo, ['merge-base', '--is-ancestor', context.commit, record.resultCommit]);
+    } catch {
+      throw new Error('review_result_commit_not_descendant');
+    }
+  }
+  if (record.verdict === 'fixed') {
+    assert(record.fixCycles >= 1 && record.resultCommit !== context.commit, 'fixed_without_commit');
+  }
+  // What the next reviewer (or, for an escalation, the Orchestrator) reads instead of this report.
+  if (['fixed', 'unfixed', 'escalate'].includes(record.verdict)) {
+    assert(record.handoff, 'handoff_note_missing');
+    validateArtifact(root, record.handoff);
+  }
   assert(Array.isArray(record.checks), 'review_checks_missing');
   const seen = new Set();
   const expected = new Set(context.checks.map((c) => c.id));
@@ -151,7 +193,7 @@ export function validateReport(record, context, reviewer, root) {
       validateArtifact(root, image, true);
     }
   }
-  if (record.verdict === 'accept') {
+  if (record.verdict === 'accept' || record.verdict === 'fixed') {
     assert(record.checks.every((c) => c.status === 'pass'), 'accept_with_unpassed_checks');
     assert(context.visual.required ? visual.status === 'pass' : ['pass', 'not-required'].includes(visual.status), 'accept_without_visual_clearance');
   }
@@ -163,7 +205,7 @@ function sealed(file) {
     !readFileSync(file, 'utf8').includes('<!-- orchestration role stub');
 }
 
-function contextFor(o) {
+function taskFiles(o) {
   assert(/^t\d{3,}$/.test(o.task), 'task_id_invalid');
   assert(Number.isSafeInteger(o.run) && o.run > 0, 'run_number_invalid');
   assert(Number.isSafeInteger(o.attempt) && o.attempt > 0, 'attempt_invalid');
@@ -175,25 +217,174 @@ function contextFor(o) {
   const briefFile = localFile(root, o.brief);
   const repo = realpathSync(readFileSync(path.join(taskDir, '.worktree'), 'utf8').trim());
   assert(!within(repo, root), 'run_directory_inside_worktree');
-  const state = snapshot(repo, policy.baseCommit);
-  const data = {
-    schemaVersion: 1, task: o.task, run: o.run, attempt: o.attempt,
-    baseCommit: policy.baseCommit, commit: state.commit, worktree: repo,
-    brief: path.relative(root, briefFile), briefSha256: hash(readFileSync(briefFile)),
-    policySha256: hash(readFileSync(policyFile)), checks: policy.checks,
-    changedFiles: state.files, visual: visualRequirement(policy, state.files),
-    // Present only when off, so attempts reviewed before the switch existed keep their hashes.
-    ...(o.crossReview === false ? { crossReview: false } : {}),
+  return {
+    root, taskDir, policy, briefFile, repo,
+    brief: path.relative(root, briefFile),
+    briefSha256: hash(readFileSync(briefFile)), policySha256: hash(readFileSync(policyFile)),
   };
-  const context = { ...data, contextSha256: hash(JSON.stringify(data)) };
-  return { root, taskDir, repo, briefFile, context };
 }
 
-export function reviewArguments(o, brief, independent = false) {
+// Each reviewer's usual round (review-1 first, review-2 second) keeps the original file names;
+// any other round carries its number. run-role.mjs names the report the same way.
+function roundFiles(taskDir, attempt, round, reviewer) {
+  const usual = round === (reviewer === 'review-2' ? 2 : 1);
+  const tag = suffix(attempt) + (usual ? '' : `-r${round}`);
+  const rtag = suffix(attempt) + (round === 1 ? '' : `-r${round}`);
+  return {
+    context: path.join(taskDir, `review-context${rtag}.json`),
+    brief: path.join(taskDir, `review-brief${rtag}.md`),
+    log: path.join(taskDir, `review-dispatch-${round}${suffix(attempt)}.log`),
+    report: path.join(taskDir, `${reviewer}${tag}.md`),
+  };
+}
+
+function roundContext(o, t, ledger, round, reviewer, previous) {
+  const state = snapshot(t.repo, t.policy.baseCommit);
+  const data = {
+    schemaVersion: 2, task: o.task, run: o.run, attempt: o.attempt, round, reviewer,
+    baseCommit: t.policy.baseCommit, commit: state.commit, worktree: t.repo,
+    brief: t.brief, briefSha256: t.briefSha256, policySha256: t.policySha256, checks: t.policy.checks,
+    changedFiles: state.files, visual: visualRequirement(t.policy, state.files),
+    crossReview: ledger.crossReview, handoffLimit: ledger.handoffs, previous,
+  };
+  return { ...data, contextSha256: hash(JSON.stringify(data)) };
+}
+
+function roundBrief(t, context, contextFile) {
+  const notes = context.previous.length
+    ? 'Earlier rounds and the Orchestrator left these notes. They are facts to check, not conclusions to trust:\n' +
+      context.previous.map((p) => `- ${p}`).join('\n') + '\n'
+    : '';
+  return readFileSync(t.briefFile, 'utf8') +
+    `\n\n## Review round ${context.round} (${context.reviewer})\nRead ${contextFile} before reviewing.\n` +
+    `Context SHA-256: ${context.contextSha256}\n` +
+    `Review commit ${context.commit} against base ${context.baseCommit} in the worktree ${context.worktree}.\n` +
+    `Visual inspection is ${context.visual.required ? 'REQUIRED' : 'not required by the task policy'}${context.visual.reasons.length ? ` (${context.visual.reasons.join(', ')})` : ''}.\n` +
+    notes +
+    'Follow the orchestration-role reviewer fix loop and evidence contract. Execute all named checks yourself. ' +
+    `If everything passes, change nothing and accept. Otherwise fix, commit and test again, at most ${MAX_FIX_CYCLES} times, ` +
+    'then report fixed or unfixed with a handoff note of facts. If passing would need a different acceptance check or ' +
+    'requirement, or a design decision nobody has made, stop and escalate. ' +
+    'When visual inspection is required, inspect actual rendered images/screenshots, not only DOM text. ' +
+    'Unavailable image/browser access is blocked, never a pass. Keep full evidence in this run directory. ' +
+    'Do not read the other reviewer\'s report or evidence, or any acceptance report; read only the notes listed above. ' +
+    'Seal your report only after its evidence is complete.\n';
+}
+
+function validateLedger(ledger, o) {
+  assert(ledger && ledger.schemaVersion === 2 && ledger.task === o.task && ledger.attempt === o.attempt, 'review_seals_context_mismatch');
+  assert(typeof ledger.crossReview === 'boolean' && Number.isInteger(ledger.handoffs) &&
+    ledger.handoffs >= 1 && ledger.handoffs <= MAX_HANDOFFS && Array.isArray(ledger.events), 'review_seals_context_mismatch');
+  let round = 0;
+  for (const e of ledger.events) {
+    if (e?.type === 'note') {
+      assert(nonempty(e.path) && HASH.test(e.sha256), 'review_seals_hashes_invalid');
+      continue;
+    }
+    assert(e?.type === 'round' && e.round === ++round && ['review-1', 'review-2'].includes(e.reviewer), 'review_seals_context_mismatch');
+    assert(HASH.test(e.contextSha256) && (e.reportSha256 === null || HASH.test(e.reportSha256)), 'review_seals_hashes_invalid');
+  }
+}
+
+// Replays the ledger: validates every sealed round in order and works out where the attempt stands.
+function evaluate(o, t, ledger, { pin, save }) {
+  const required = ledger.crossReview ? ['review-1', 'review-2'] : ['review-1'];
+  let passes = new Set();
+  let nextReviewer = 'review-1';
+  let endCommit = null;
+  let status = 'continue';
+  let escalation = null;
+  let visualRequired = false;
+  let rounds = 0;
+  const records = [];
+  const previous = [];
+  const problems = [];
+  const reports = [];
+  for (let i = 0; i < ledger.events.length; i++) {
+    const e = ledger.events[i];
+    if (e.type === 'note') {
+      try {
+        assert(hash(readFileSync(localFile(t.root, e.path))) === e.sha256, 'orchestrator_note_changed');
+      } catch (error) {
+        problems.push(`note ${e.path}: ${error.message}`);
+        break;
+      }
+      // The Orchestrator sent the work back: every reviewer must pass it again, starting with review-1.
+      previous.push(e.path);
+      passes = new Set();
+      nextReviewer = 'review-1';
+      status = 'continue';
+      escalation = null;
+      continue;
+    }
+    rounds++;
+    const files = roundFiles(t.taskDir, o.attempt, e.round, e.reviewer);
+    reports.push(path.relative(t.root, files.report));
+    if (!sealed(files.report)) {
+      if (i === ledger.events.length - 1 && !o.checkOnly) {
+        return { status: 'pending', pending: e, records, previous, problems, reports, endCommit, rounds, visualRequired };
+      }
+      problems.push(`${e.reviewer} round ${e.round}: missing or unsealed output; inspect dispatch log, do not blindly relaunch`);
+      break;
+    }
+    try {
+      const context = json(files.context);
+      const { contextSha256, ...data } = context;
+      assert(contextSha256 === e.contextSha256 && contextSha256 === hash(JSON.stringify(data)), 'review_context_changed');
+      assert(context.round === e.round && context.reviewer === e.reviewer, 'review_context_changed');
+      assert(endCommit === null || context.commit === endCommit, 'round_does_not_continue_the_last_commit');
+      assert(readFileSync(files.brief, 'utf8') === roundBrief(t, context, files.context), 'generated_brief_changed');
+      const bytes = readFileSync(files.report);
+      const digest = hash(bytes);
+      if (e.reportSha256 === null) {
+        assert(pin, 'review_original_hash_missing');
+        // Pin even rejected/invalid sealed reports before validation or the next dispatch.
+        // Later blocked results and process restarts must not reset the original bytes.
+        e.reportSha256 = digest;
+        save();
+      }
+      assert(e.reportSha256 === digest, 'sealed_review_changed');
+      const record = validateReport(parseReport(bytes.toString('utf8')), context, t.root, t.repo);
+      records.push(record);
+      visualRequired = context.visual.required;
+      endCommit = roundEnd(record);
+      if (record.handoff) previous.push(record.handoff.path);
+      // Unavailable verification is not an implementation defect: evidence takes precedence.
+      const unavailable = record.checks.some((c) => c.status === 'blocked') || record.visual.status === 'blocked';
+      if (record.verdict === 'blocked' || (record.verdict === 'unfixed' && unavailable)) {
+        status = 'blocked';
+      } else if (record.verdict === 'escalate') {
+        status = 'escalate';
+        escalation = record.handoff.path;
+      } else {
+        if (record.verdict === 'accept') passes.add(record.reviewer);
+        else if (record.verdict === 'fixed') passes = new Set([record.reviewer]);
+        else passes = new Set();
+        nextReviewer = ledger.crossReview ? other(record.reviewer) : 'review-1';
+        status = required.every((r) => passes.has(r)) ? 'accepted'
+          // With one reviewer there is nobody to hand an unfixed problem to.
+          : record.verdict === 'unfixed' && !ledger.crossReview ? 'rework' : 'continue';
+      }
+    } catch (error) {
+      problems.push(`${e.reviewer} round ${e.round}: ${error.message}`);
+      break;
+    }
+  }
+  let reason;
+  if (status === 'continue' && rounds >= ledger.handoffs + 1) {
+    status = 'rework';
+    reason = 'handoff_limit_reached';
+  }
+  if (problems.length) status = 'blocked';
+  return { status, reason, records, previous, problems, reports, endCommit, nextReviewer, escalation, rounds, visualRequired };
+}
+
+export function reviewArguments(o, brief, independent = false, round = independent ? 2 : 1) {
   return [
     '--dir', path.resolve(o.dir), '--run', String(o.run), '--role', 'reviewer',
     '--task', o.task, '--brief', brief, '--attempt', String(o.attempt),
     ...(independent ? ['--independent'] : []),
+    ...(round !== (independent ? 2 : 1) ? ['--round', String(round)] : []),
     ...(o.timeout ? ['--timeout', o.timeout] : []),
   ];
 }
@@ -218,127 +409,114 @@ function dispatch(args, logfile) {
 
 export async function reviewTask(options, { runRole = dispatch } = {}) {
   const o = { attempt: 1, checkOnly: false, ...options };
-  o.crossReview ??= crossReviewEnabled();
-  const { root, taskDir, repo, briefFile, context } = contextFor(o);
+  const t = taskFiles(o);
   const tag = suffix(o.attempt);
-  const contextFile = path.join(taskDir, `review-context${tag}.json`);
-  const generatedBrief = path.join(taskDir, `review-brief${tag}.md`);
-  const acceptanceFile = path.join(taskDir, `acceptance${tag}.json`);
-  const sealsFile = path.join(taskDir, `review-seals${tag}.json`);
-  const reviewCount = context.crossReview === false ? 1 : 2;
-  const reportFiles = [1, 2].slice(0, reviewCount).map((n) => path.join(taskDir, `review-${n}${tag}.md`));
-  const problems = [];
-  const records = [];
+  const ledgerFile = path.join(t.taskDir, `review-seals${tag}.json`);
+  const acceptanceFile = path.join(t.taskDir, `acceptance${tag}.json`);
+  const refuse = (reason) => {
+    atomicJson(acceptanceFile, { status: 'blocked', task: o.task, attempt: o.attempt, reason });
+    throw new Error(reason);
+  };
 
-  // Existing context is immutable for an attempt. Never recycle sealed reports after a change.
-  if (existsSync(contextFile)) {
-    if (JSON.stringify(json(contextFile)) !== JSON.stringify(context)) {
-      atomicJson(acceptanceFile, { status: 'blocked', task: o.task, attempt: o.attempt, reason: 'attempt_context_changed_use_new_attempt' });
-      throw new Error('attempt_context_changed_use_new_attempt');
-    }
-  } else {
+  // The ledger is created with the attempt and freezes its settings. Never rebuild a missing one
+  // from the reports on disk, including on a normal resume rather than --check-only.
+  let ledger;
+  if (!existsSync(ledgerFile)) {
+    if (existsSync(path.join(t.taskDir, `review-context${tag}.json`))) refuse('review_seals_missing_use_new_attempt');
     assert(!o.checkOnly, 'review_context_missing');
-    assert(!reportFiles.some((p) => existsSync(p)), 'legacy_reviews_require_new_attempt');
-    assert(!existsSync(sealsFile), 'review_seals_without_context');
-    atomicJson(contextFile, context);
-    // Create the ledger only with a new attempt. Never reconstruct missing original hashes
-    // from today's reports, including on a normal resume rather than --check-only.
-    writeFileSync(sealsFile, JSON.stringify({
-      schemaVersion: 1, task: o.task, attempt: o.attempt, commit: context.commit,
-      contextSha256: context.contextSha256, reportHashes: reportFiles.map(() => null),
-    }, null, 2) + '\n', { flag: 'wx' });
+    assert(!['review-1', 'review-2'].some((n) => existsSync(path.join(t.taskDir, `${n}${tag}.md`))), 'legacy_reviews_require_new_attempt');
+    snapshot(t.repo, t.policy.baseCommit);
+    const settings = reviewSettings();
+    ledger = {
+      schemaVersion: 2, task: o.task, attempt: o.attempt, baseCommit: t.policy.baseCommit,
+      briefSha256: t.briefSha256, policySha256: t.policySha256,
+      crossReview: o.crossReview ?? settings.crossReview, handoffs: o.handoffs ?? settings.handoffs, events: [],
+    };
+    validateLedger(ledger, o);
+    writeFileSync(ledgerFile, JSON.stringify(ledger, null, 2) + '\n', { flag: 'wx' });
+  } else {
+    try {
+      ledger = json(ledgerFile);
+      validateLedger(ledger, o);
+    } catch (error) {
+      refuse(error.message);
+    }
+    if (ledger.briefSha256 !== t.briefSha256 || ledger.policySha256 !== t.policySha256 ||
+      ledger.baseCommit !== t.policy.baseCommit) refuse('attempt_context_changed_use_new_attempt');
   }
-  let seals;
-  try {
-    assert(existsSync(sealsFile), 'review_seals_missing_use_new_attempt');
-    seals = json(sealsFile);
-    assert(seals && seals.schemaVersion === 1 && seals.task === o.task &&
-      seals.attempt === o.attempt && seals.commit === context.commit &&
-      seals.contextSha256 === context.contextSha256, 'review_seals_context_mismatch');
-    assert(Array.isArray(seals.reportHashes) && seals.reportHashes.length === reviewCount &&
-      seals.reportHashes.every((h) => h === null || (typeof h === 'string' && HASH.test(h))),
-    'review_seals_hashes_invalid');
-  } catch (error) {
-    atomicJson(acceptanceFile, { status: 'blocked', task: o.task, attempt: o.attempt, reason: error.message });
-    throw error;
-  }
-  const reportHashes = seals.reportHashes;
-  const briefText = readFileSync(briefFile, 'utf8') +
-    `\n\n## Verification dispatch\nRead ${contextFile} before reviewing.\n` +
-    `Context SHA-256: ${context.contextSha256}\n` +
-    `Review commit ${context.commit} against base ${context.baseCommit}.\n` +
-    `Visual inspection is ${context.visual.required ? 'REQUIRED' : 'not required by the task policy'}${context.visual.reasons.length ? ` (${context.visual.reasons.join(', ')})` : ''}.\n` +
-    'Follow the orchestration-role evidence contract. Execute all named checks independently. ' +
-    'When visual inspection is required, inspect actual rendered images/screenshots, not only DOM text. ' +
-    'Unavailable image/browser access is blocked, never a pass. Keep full evidence in this run directory. ' +
-    'Do not read the other review or acceptance reports. Seal your normal review output only after its evidence is complete.\n';
-  if (existsSync(generatedBrief)) assert(readFileSync(generatedBrief, 'utf8') === briefText, 'generated_brief_changed');
-  else {
-    assert(!o.checkOnly, 'generated_brief_missing');
-    writeFileSync(generatedBrief, briefText, { flag: 'wx' });
+  const save = () => atomicJson(ledgerFile, ledger);
+  const replay = () => evaluate(o, t, ledger, { pin: !o.checkOnly, save });
+  let ev = replay();
+  const problems = [];
+
+  // The Orchestrator's note sends finished reviews back for another round: its own test failed,
+  // or an escalation was not a real design question. It counts as a handoff.
+  if (o.note && !o.checkOnly) {
+    const noteFile = localFile(t.root, o.note);
+    const rel = path.relative(t.root, noteFile);
+    if (!ledger.events.some((e) => e.type === 'note' && e.path === rel)) {
+      assert(['accepted', 'rework', 'escalate', 'blocked'].includes(ev.status) && ev.problems.length === 0, 'note_requires_finished_reviews');
+      ledger.events.push({ type: 'note', path: rel, sha256: hash(readFileSync(noteFile)) });
+      save();
+      ev = replay();
+    }
   }
 
-  for (let i = 0; i < reportFiles.length; i++) {
-    const file = reportFiles[i];
-    if (!sealed(file) && !o.checkOnly) {
-      // run-role owns reservation, already-running detection, and lifetime safeguards.
-      await runRole(reviewArguments(o, path.relative(root, generatedBrief), i === 1), path.join(taskDir, `review-dispatch-${i + 1}${tag}.log`));
+  while (!o.checkOnly && (ev.status === 'continue' || ev.status === 'pending')) {
+    let event = ev.pending;
+    if (!event) {
+      const round = ev.rounds + 1;
+      let context;
+      try {
+        context = roundContext(o, t, ledger, round, ev.nextReviewer, ev.previous);
+        assert(ev.endCommit === null || context.commit === ev.endCommit, 'work_changed_between_rounds');
+      } catch (error) {
+        problems.push(`${ev.nextReviewer} round ${round}: ${error.message}`);
+        break;
+      }
+      const files = roundFiles(t.taskDir, o.attempt, round, context.reviewer);
+      writeFileSync(files.context, JSON.stringify(context, null, 2) + '\n', { flag: 'wx' });
+      writeFileSync(files.brief, roundBrief(t, context, files.context), { flag: 'wx' });
+      event = { type: 'round', round, reviewer: context.reviewer, contextSha256: context.contextSha256, reportSha256: null };
+      ledger.events.push(event);
+      save();
     }
-    if (!sealed(file)) {
-      problems.push(`review-${i + 1}: missing or unsealed output; inspect dispatch log, do not blindly relaunch`);
-      // A still-running first reviewer must not be duplicated or treated as a completed stage.
+    const files = roundFiles(t.taskDir, o.attempt, event.round, event.reviewer);
+    // run-role owns reservation, already-running detection, and lifetime safeguards.
+    await runRole(reviewArguments(o, path.relative(t.root, files.brief), event.reviewer === 'review-2', event.round), files.log);
+    ev = replay();
+    if (ev.pending === event) {
+      // A still-running reviewer must not be duplicated or treated as a completed round.
+      problems.push(`${event.reviewer} round ${event.round}: missing or unsealed output; inspect dispatch log, do not blindly relaunch`);
       break;
     }
-    try {
-      assert(statSync(file).size <= MAX_REPORT_BYTES, 'review_report_too_large');
-      const bytes = readFileSync(file);
-      const digest = hash(bytes);
-      if (reportHashes[i] === null) {
-        assert(!o.checkOnly, 'review_original_hash_missing');
-        // Pin even rejected/invalid sealed reports before validation or the next dispatch.
-        // Later blocked results and process restarts must not reset the original bytes.
-        reportHashes[i] = digest;
-        atomicJson(sealsFile, seals);
-      }
-      assert(reportHashes[i] === digest, 'sealed_review_changed');
-      records.push(validateReport(parseReport(bytes.toString('utf8')), context, `review-${i + 1}`, root));
-    } catch (error) {
-      problems.push(`review-${i + 1}: ${error.message}`);
-    }
-    // Even a rejected first review still gets the independent review.
   }
 
-  try {
-    assert(readFileSync(generatedBrief, 'utf8') === briefText, 'generated_brief_changed');
-    const after = contextFor(o).context;
-    assert(after.contextSha256 === context.contextSha256, 'work_changed_during_review');
-    assert(JSON.stringify(json(sealsFile)) === JSON.stringify(seals), 'review_seals_changed');
-    // Recheck both artifacts against their persisted first-observed hashes.
-    for (let i = 0; i < reportFiles.length; i++) {
-      const file = reportFiles[i];
-      assert(sealed(file), `review-${i + 1}_not_sealed`);
-      const bytes = readFileSync(file);
-      assert(reportHashes[i] === hash(bytes), 'sealed_review_changed');
-      validateReport(parseReport(bytes.toString('utf8')), context, `review-${i + 1}`, root);
+  if (ev.status === 'accepted') {
+    // An accepted attempt names one commit; anything committed after it was never reviewed.
+    if (git(t.repo, ['rev-parse', '--verify', 'HEAD^{commit}']).trim() !== ev.endCommit) refuse('attempt_context_changed_use_new_attempt');
+    try {
+      snapshot(t.repo, t.policy.baseCommit);
+      assert(JSON.stringify(json(ledgerFile)) === JSON.stringify(ledger), 'review_seals_changed');
+    } catch (error) {
+      problems.push(error.message);
     }
-    assert(snapshot(repo, context.baseCommit).commit === context.commit, 'review_commit_stale');
-  } catch (error) {
-    problems.push(error.message);
   }
-  const status = problems.length || records.length !== reviewCount ? 'blocked' :
-    // Unavailable verification is not an implementation defect, even if the reviewer
-    // incorrectly labels the overall verdict reject. Evidence takes precedence.
-    records.some((r) => r.verdict === 'blocked' || r.checks.some((c) => c.status === 'blocked') ||
-      r.visual.status === 'blocked') ? 'blocked' :
-    records.some((r) => r.verdict === 'reject') ? 'rework' : 'accepted';
+  if (o.checkOnly && ['continue', 'pending'].includes(ev.status)) problems.push('reviews_not_finished');
+  const allProblems = [...ev.problems, ...problems];
+  const status = allProblems.length ? 'blocked' : ev.status === 'pending' ? 'blocked' : ev.status;
   const result = {
-    schemaVersion: 1, status, task: o.task, attempt: o.attempt, commit: context.commit,
-    contextSha256: context.contextSha256, visualRequired: context.visual.required,
-    crossReview: reviewCount === 2,
-    reviews: records.map((r) => ({ reviewer: r.reviewer, verdict: r.verdict, summary: r.summary })),
-    problems, reports: reportFiles.map((p) => path.relative(root, p)),
-    reviewSeals: path.relative(root, sealsFile),
-    acceptance: path.relative(root, acceptanceFile),
+    schemaVersion: 2, status, ...(ev.reason ? { reason: ev.reason } : {}),
+    task: o.task, attempt: o.attempt, commit: ev.endCommit, visualRequired: ev.visualRequired,
+    crossReview: ledger.crossReview, handoffLimit: ledger.handoffs, handoffsUsed: Math.max(0, ev.rounds - 1),
+    rounds: ev.records.map((r) => ({
+      round: r.round, reviewer: r.reviewer, verdict: r.verdict, summary: r.summary, commit: r.commit,
+      ...(changesCode(r.verdict) ? { resultCommit: r.resultCommit } : {}),
+    })),
+    notes: ev.previous, ...(ev.escalation ? { escalation: ev.escalation } : {}),
+    problems: allProblems, reports: ev.reports,
+    reviewSeals: path.relative(t.root, ledgerFile),
+    acceptance: path.relative(t.root, acceptanceFile),
   };
   atomicJson(acceptanceFile, result);
   return result;
@@ -346,7 +524,7 @@ export async function reviewTask(options, { runRole = dispatch } = {}) {
 
 function parseArgs(argv) {
   const o = {};
-  const values = new Map([['--dir', 'dir'], ['--run', 'run'], ['--task', 'task'], ['--brief', 'brief'], ['--attempt', 'attempt'], ['--timeout', 'timeout']]);
+  const values = new Map([['--dir', 'dir'], ['--run', 'run'], ['--task', 'task'], ['--brief', 'brief'], ['--attempt', 'attempt'], ['--timeout', 'timeout'], ['--note', 'note']]);
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (key === '--check-only') { o.checkOnly = true; continue; }
@@ -377,7 +555,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     o = parseArgs(process.argv.slice(2));
     const result = await reviewTask(o);
     outcome = result.status;
-    process.stdout.write(JSON.stringify({ ...result, reviews: result.reviews.map((r) => ({ ...r, summary: r.summary.slice(0, 400) })), problems: result.problems.slice(0, 8) }, null, 2) + '\n');
+    process.stdout.write(JSON.stringify({ ...result, rounds: result.rounds.map((r) => ({ ...r, summary: r.summary.slice(0, 400) })), problems: result.problems.slice(0, 8) }, null, 2) + '\n');
     process.exitCode = result.status === 'accepted' ? 0 : 1;
   } catch (error) {
     outcome = `blocked (${error.message})`;

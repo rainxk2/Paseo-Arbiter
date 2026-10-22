@@ -298,6 +298,12 @@ const field = (prefix: string, name: string) =>
 const MIN_ROUNDS = 3;
 const MAX_ROUNDS = 10;
 const DEFAULT_MAX_ROUNDS = 3;
+const MIN_HANDOFFS = 1;
+const MAX_HANDOFFS = 10;
+const DEFAULT_HANDOFFS = 5;
+
+const validHandoffs = (value: unknown): value is number =>
+  Number.isInteger(value) && (value as number) >= MIN_HANDOFFS && (value as number) <= MAX_HANDOFFS;
 const WORKFLOWS = ["committee", "orchestration", "loop"] as const;
 type Workflow = (typeof WORKFLOWS)[number];
 type WorkflowSkills = { grillMe: boolean; ponytail: boolean; iHaveAdhd: boolean };
@@ -413,14 +419,22 @@ export function readSettingsImpl() {
       ? DEFAULT_MAX_ROUNDS
       : (seatsDoc.maxRounds as number);
   const workflowSkills = workflowSkillsFrom(load("loop"), errors);
-  const independentEnabled = load("roles").reviewer?.independentEnabled;
+  const reviewer = load("roles").reviewer;
+  const independentEnabled = reviewer?.independentEnabled;
   if (independentEnabled !== undefined && typeof independentEnabled !== "boolean")
     errors.push("roles.json key reviewer.independentEnabled must be a boolean");
+  // Like the round cap: an invalid value reads as the default here, and review-task.mjs does the same.
+  const handoffs = reviewer?.handoffs;
+  if (handoffs !== undefined && !validHandoffs(handoffs))
+    errors.push(
+      `roles.json key reviewer.handoffs must be an integer ${MIN_HANDOFFS}-${MAX_HANDOFFS}`,
+    );
   return {
     home: committeeHome(),
     slots,
     maxRounds,
     crossReview: independentEnabled !== false,
+    handoffs: validHandoffs(handoffs) ? handoffs : DEFAULT_HANDOFFS,
     workflowSkills,
     error: errors.length ? errors.join(" | ") : null,
   };
@@ -521,6 +535,28 @@ export function writeCrossReviewImpl(input: { enabled: boolean }) {
   // On is the default, so the key is written only to say off.
   if (input.enabled) delete reviewer.independentEnabled;
   else reviewer.independentEnabled = false;
+  mkdirSync(path.dirname(p), { recursive: true });
+  writeFileSync(p, JSON.stringify(doc, null, 2) + "\n");
+  return { ok: true, error: null };
+}
+
+/** Caps the handoffs between the two Orchestration reviewers; review-task.mjs freezes it per attempt. */
+export function writeHandoffsImpl(input: { handoffs: number }) {
+  if (!validHandoffs(input.handoffs))
+    return { ok: false, error: `handoffs must be an integer ${MIN_HANDOFFS}-${MAX_HANDOFFS}` };
+  const p = configPath("roles");
+  let doc: Record<string, any> = {};
+  if (existsSync(p)) {
+    try {
+      doc = JSON.parse(readFileSync(p, "utf8"));
+    } catch (e: any) {
+      return {
+        ok: false,
+        error: `refusing to overwrite roles.json, which is not valid JSON: ${e.message}`,
+      };
+    }
+  }
+  (doc.reviewer ??= {}).handoffs = input.handoffs;
   mkdirSync(path.dirname(p), { recursive: true });
   writeFileSync(p, JSON.stringify(doc, null, 2) + "\n");
   return { ok: true, error: null };

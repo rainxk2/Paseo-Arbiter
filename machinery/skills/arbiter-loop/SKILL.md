@@ -453,6 +453,12 @@ and repository path, so two chains run on one repository under different `--proj
 listed, resolved, or created, the stage launches in its stage directory as before and the chain
 log says so: `warning: stage "Orchestration - 001" could not be placed under the repository (...)`.
 
+In-chat Route A (`node LOOP --orchestrate` from this conversation) places the run differently: the
+Orchestrator is launched as this conversation's child, so it and its finders and reviewers open in
+the conversation's own workspace rather than a new `Orchestration - NNN` one. Only each task's
+implementer worktree still gets its own workspace under the repository's project, because a
+worktree is a separate checkout of that repository.
+
 ## Configuration
 
 `~/.committee/loop.json`, optional -- both roles default to claude/opus-5 at high effort:
@@ -473,7 +479,7 @@ fallback shape supplies `fast: false`; a present non-boolean is rejected after t
 ## Rules the driver enforces itself
 
 - **Two reviews per attempt are audited from the files.** On `shipped`, the driver names in the
-  chain log every task whose latest attempt has no sealed `review-2[-aN].md`. The merge has already
+  chain log every task whose latest attempt has no sealed `review-2[-aN][-rN].md`. The merge has already
   happened by then, so the chain finishes as `shipped-unverified` (exit 1), never as `shipped`.
 - **Committee completion is two files.** A driver-run committee stage is finished only when its
   exactly-one terminal file and its `jNNN-ready.json` marker pass validation. An orchestration stage

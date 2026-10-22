@@ -137,6 +137,10 @@ const WorkflowSkillsSchema = z.object({
 export const MIN_ROUNDS = 3;
 export const MAX_ROUNDS = 10;
 export const DEFAULT_MAX_ROUNDS = 3;
+/** Handoffs between the two Orchestration reviewers in one attempt (`reviewer.handoffs`). */
+export const MIN_HANDOFFS = 1;
+export const MAX_HANDOFFS = 10;
+export const DEFAULT_HANDOFFS = 5;
 
 /** Every configurable agent, grouped by what it does rather than by which file holds it, plus the cap. */
 export const readSettings = defineRpc({
@@ -147,6 +151,7 @@ export const readSettings = defineRpc({
     slots: z.array(SlotSchema),
     maxRounds: z.number().int(),
     crossReview: z.boolean(),
+    handoffs: z.number().int(),
     workflowSkills: z.object({
       committee: WorkflowSkillsSchema,
       orchestration: WorkflowSkillsSchema,
@@ -179,6 +184,13 @@ export const writeMaxRounds = defineRpc({
 export const writeCrossReview = defineRpc({
   name: "committee.settings.write-cross-review",
   input: z.object({ enabled: z.boolean() }),
+  output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+});
+
+/** `reviewer.handoffs` in roles.json; review-task.mjs freezes it per attempt. */
+export const writeHandoffs = defineRpc({
+  name: "committee.settings.write-handoffs",
+  input: z.object({ handoffs: z.number().int().min(MIN_HANDOFFS).max(MAX_HANDOFFS) }),
   output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
 });
 

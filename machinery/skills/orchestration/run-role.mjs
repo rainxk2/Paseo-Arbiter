@@ -424,11 +424,18 @@ function attemptSuffix(attempt) {
   return attempt > 1 ? `-a${attempt}` : "";
 }
 
-function outputPath(dir, role, task, independent, attempt = 1) {
+// A reviewer that fixes hands the task to the other reviewer, so one attempt can hold many review
+// rounds. Each reviewer's usual round (review-1 first, review-2 second) keeps the original names;
+// any other round is suffixed with its number.
+function roundSuffix(round, independent) {
+  return round === undefined || round === (independent ? 2 : 1) ? "" : `-r${round}`;
+}
+
+function outputPath(dir, role, task, independent, attempt = 1, round = undefined) {
   const s = attemptSuffix(attempt);
   if (role === "finder") return path.join(dir, "findings", `${task}${s}.md`);
   if (role === "implementer") return path.join(dir, "tasks", task, `result${s}.md`);
-  return path.join(dir, "tasks", task, `${independent ? "review-2" : "review-1"}${s}.md`);
+  return path.join(dir, "tasks", task, `${independent ? "review-2" : "review-1"}${s}${roundSuffix(round, independent)}.md`);
 }
 
 // Completion is read from the filesystem, never from a launcher's report. The stub marker is this
@@ -510,6 +517,9 @@ function rolePrompt({ role, dir, brief, out, task, worktree, repo, ponytail = fa
         " your result file, and name the commit in it: the Orchestrator merges the branch and" +
         " never edits, so an uncommitted change is one it cannot take.",
     );
+  } else if (role === "reviewer") {
+    parts.push(ponytail ? "Use ponytail when you fix. Ask no user questions." : "Do not use ponytail.");
+    parts.push("Fix defects only in that worktree; commit each fix before your result file.");
   } else {
     parts.push("This is read-only work: do not edit the repository or any working file.");
   }
@@ -523,9 +533,9 @@ function rolePrompt({ role, dir, brief, out, task, worktree, repo, ponytail = fa
 // two reviewers have different output files, while two invocations of the same generation must
 // never share one. The file is created exclusively before the CLI is called, so a second runner
 // cannot pass the preflight sweep merely because the first runner has not received its agent id yet.
-function agentMarkerPath(dir, task, role, independent, attempt = 1) {
+function agentMarkerPath(dir, task, role, independent, attempt = 1, round = undefined) {
   const review = role === "reviewer" ? `-${independent ? "2" : "1"}` : "";
-  return path.join(dir, "tasks", task, `.agent-${role}${review}${attemptSuffix(attempt)}`);
+  return path.join(dir, "tasks", task, `.agent-${role}${review}${attemptSuffix(attempt)}${role === "reviewer" ? roundSuffix(round, independent) : ""}`);
 }
 
 function readReservation(file) {
@@ -723,7 +733,7 @@ function readTaskMarkers(dir, task, { readdir = readdirSync, readMarker = readRe
     const file = path.join(dir, "tasks", task, name);
     const record = readMarker(file);
     if (!record || record.invalid) continue;
-    const suffix = /-a(\d+)$/.exec(name);
+    const suffix = /-a(\d+)(?:-r\d+)?$/.exec(name);
     const attempt = Number.isFinite(Number(record.attempt))
       ? Number(record.attempt)
       : suffix
@@ -836,15 +846,16 @@ function markMarkerReaped(marker, outcome, log, { write = writeReservation } = {
 // attempt comes from the NAME rather than from the record, because the name and the output path
 // were built from one `attempt` value at launch and a record that disagrees with its own filename
 // is exactly the case where guessing must not happen.
-const MARKER_ROLE_PATTERN = /^\.agent-(finder|implementer|reviewer-1|reviewer-2)(?:-a(\d+))?$/;
+const MARKER_ROLE_PATTERN = /^\.agent-(finder|implementer|reviewer-1|reviewer-2)(?:-a(\d+))?(?:-r(\d+))?$/;
 
 function markerOutputPath(dir, task, marker) {
   const m = MARKER_ROLE_PATTERN.exec(String((marker && marker.name) || ""));
   if (!m) return null;
   const role = m[1].startsWith("reviewer") ? "reviewer" : m[1];
   const attempt = m[2] ? Number(m[2]) : 1;
+  const round = m[3] ? Number(m[3]) : undefined;
   if (!Number.isFinite(attempt) || attempt < 1) return null;
-  return outputPath(dir, role, task, m[1] === "reviewer-2", attempt);
+  return outputPath(dir, role, task, m[1] === "reviewer-2", attempt, round);
 }
 
 // IS THIS AGENT FINISHED?  Reusing the runner's own answer, not a weaker one.
@@ -1149,8 +1160,8 @@ function alreadyRunningResult(o, out, provider, refusal) {
   };
 }
 
-async function reserveLaunch({ dir, task, role, independent, attempt, runLabel, labels, nonce }) {
-  const file = agentMarkerPath(dir, task, role, independent, attempt);
+async function reserveLaunch({ dir, task, role, independent, attempt, round, runLabel, labels, nonce }) {
+  const file = agentMarkerPath(dir, task, role, independent, attempt, round);
   mkdirSync(path.dirname(file), { recursive: true });
   const reservation = {
     version: 1,
@@ -1256,7 +1267,7 @@ async function performRoleLaunch(options, timeoutMs, { launchFastAgent, findAgen
 
 async function modeRun(o) {
   const cfg = readRolesConfig();
-  const out = outputPath(o.dir, o.role, o.task, o.independent, o.attempt);
+  const out = outputPath(o.dir, o.role, o.task, o.independent, o.attempt, o.round);
 
   if (stateOf(out) === "complete") {
     // A sealed result is finished, whatever any launcher said. Relaunching one has destroyed work.
@@ -1302,9 +1313,11 @@ async function modeRun(o) {
   if (!existsSync(brief)) return withReworkWarning({ result: "failure", reason: "brief_missing", brief });
 
   // The implementer edits the repository, so it works inside it — a worktree cannot be created
-  // from the run directory, which is not a git repository. Finder and reviewer stay in the run
-  // directory and reach the repository through absolute paths, the way committee members do.
-  const cwd = o.role === "implementer" && o.repo ? path.resolve(o.repo) : o.dir;
+  // from the run directory, which is not a git repository. A reviewer fixes what it finds, so it
+  // works in the task's worktree too. The finder stays in the run directory and reaches the
+  // repository through an absolute path, the way committee members do.
+  const reviewWorktree = o.role === "reviewer" ? readWorktree(o.dir, o.task) : null;
+  const cwd = o.role === "implementer" && o.repo ? path.resolve(o.repo) : reviewWorktree || o.dir;
   if (o.role === "implementer" && !o.repo) {
     return withReworkWarning({ result: "failure", reason: "repo_required", role: o.role, task: o.task });
   }
@@ -1319,18 +1332,21 @@ async function modeRun(o) {
     `attempt=${o.attempt}`,
   ];
   if (o.role === "reviewer") dispatchLabels.push(`review=${o.independent ? "2" : "1"}`);
+  if (o.role === "reviewer" && o.round !== undefined) dispatchLabels.push(`round=${o.round}`);
   const nonce = randomUUID();
   const launchLabels = [...dispatchLabels, `nonce=${nonce}`];
   const roleTitle = o.role.charAt(0).toUpperCase() + o.role.slice(1);
   const titleAttempt = attemptSuffix(o.attempt).replace(/^-a/, " A").toUpperCase();
-  const title = `Orchestration ${runLabel.toUpperCase()} ${roleTitle} ${String(o.task).toUpperCase()}${titleAttempt}`;
+  const titleRound = o.role === "reviewer" && o.round !== undefined ? ` R${o.round}` : "";
+  const title = `Orchestration ${runLabel.toUpperCase()} ${roleTitle} ${String(o.task).toUpperCase()}${titleAttempt}${titleRound}`;
   // The branch is the slug this runner chooses itself, so it is knowable here — which is what lets
   // the workspace sidecar below verify the bridge's workspaceId without any textual preamble.
   const worktreeBranch = o.role === "implementer" && o.worktree ? `${runLabel}-${o.task}` : null;
-  const worktree = o.role === "reviewer" ? readWorktree(o.dir, o.task) : null;
+  const worktree = reviewWorktree;
   const repoPath = o.role === "finder" && o.repo ? path.resolve(o.repo) : null;
+  // A reviewer writes code when it fixes, so it gets Ponytail exactly as an Implementer does.
   const prompt = rolePrompt({ role: o.role, dir: o.dir, brief, out, task: o.task, worktree, repo: repoPath,
-    ponytail: o.role === "implementer" && (o.ponytail === true || configuredPonytail()) });
+    ponytail: o.role !== "finder" && (o.ponytail === true || configuredPonytail()) });
   // The repository path is required text for a finder: a prompt that lost it sends the role looking
   // in a directory with no source, which reads as "the code is missing" rather than as a bug here.
   const sane = assertPromptSane(prompt, [out, brief, ...(repoPath ? [repoPath] : [])]);
@@ -1352,6 +1368,7 @@ async function modeRun(o) {
     role: o.role,
     independent: o.independent,
     attempt: o.attempt,
+    round: o.round,
     runLabel,
     labels: dispatchLabels,
     nonce,
@@ -1628,9 +1645,10 @@ async function modeRun(o) {
       agentId,
       deadlineMs,
       progressDir: o.dir,
-      // The operator's standing approval: an Implementer's request is allowed unless it would damage
-      // the machine; a destructive one stays pending and ends the role as blocked_on_permission.
-      onPermission: o.role === "implementer" && resolvePendingPermissions ? (id) => resolvePendingPermissions(id) : null,
+      // The operator's standing approval: a request from a role that writes code (an Implementer, or
+      // a Reviewer fixing) is allowed unless it would damage the machine; a destructive one stays
+      // pending and ends the role as blocked_on_permission.
+      onPermission: o.role !== "finder" && resolvePendingPermissions ? (id) => resolvePendingPermissions(id) : null,
     });
   }
   const status =
@@ -2146,6 +2164,7 @@ function parseArgs(argv) {
     else if (a === "--independent") o.independent = true;
     else if (a === "--ponytail") o.ponytail = true;
     else if (a === "--attempt") o.attempt = Number(take());
+    else if (a === "--round") o.round = Number(take());
     else if (a === "--status") o.mode = "status";
     else if (a === "--cleanup-task") o.mode = "cleanup";
     else if (a === "--archive") o.archive = true;
@@ -2170,6 +2189,9 @@ async function main() {
   }
   if (!Number.isInteger(o.attempt) || o.attempt < 1) {
     fail("bad_argument", `--attempt must be a positive integer, got ${JSON.stringify(o.attempt)}.`);
+  }
+  if (o.round !== undefined && (!Number.isInteger(o.round) || o.round < 1)) {
+    fail("bad_argument", `--round must be a positive integer, got ${JSON.stringify(o.round)}.`);
   }
   if (!o.task) fail("bad_argument", "--task is required.");
 
@@ -2221,7 +2243,7 @@ async function main() {
 async function notifyCaller(o, out, { run = runPaseo, env = process.env } = {}) {
   const target = env.PASEO_AGENT_ID;
   if (!target) return "no_caller";
-  const role = `${o.role}${o.independent ? " (cross-review)" : ""}`;
+  const role = `${o.role}${o.independent ? " (cross-review)" : ""}${o.round !== undefined ? ` round ${o.round}` : ""}`;
   const outcome = out.result === "failure" ? `failed: ${out.reason ?? "unknown"}` : (out.status ?? out.result);
   const text =
     `[runner] ${role} for ${o.task} (attempt ${o.attempt}) finished: ${outcome}.` +

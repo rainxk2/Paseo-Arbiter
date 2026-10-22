@@ -8,8 +8,9 @@ user-invocable: false
 # Orchestration role protocol
 
 Your role, run directory, task id, brief path, and output path come from the dispatch. Read the
-brief first. Never invoke `grill-me` or `grilling` or ask the user questions. Only an Implementer
-whose dispatch explicitly enables it uses `ponytail`; Finder and Reviewers use no Ponytail skills.
+brief first. Never invoke `grill-me` or `grilling` or ask the user questions. Only a role whose
+dispatch explicitly says "Use ponytail" uses it (an Implementer, or a Reviewer while it fixes); the
+Finder uses no Ponytail skills.
 `i-have-adhd` is for the Orchestrator, not workers. Do not read the `orchestration` skill.
 
 Before working, write this exact stub to your dispatched output path:
@@ -43,18 +44,42 @@ checks, limitations, and any known failures. Stage only the task's changes.
 
 ## Reviewer and independent cross-reviewer
 
-You inspect the diff against the brief and never change code. Both reviewers independently verify
-the same commit. Do not read the other review, its evidence directory, its dispatch log, or any
-acceptance report. Separate sessions are not filesystem isolation or a promise of decorrelation
-when the same model is used.
+The two reviewers take turns on the task's worktree, one round each. Your brief names your round,
+the commit to review, and any notes earlier rounds or the Orchestrator left. Read those notes: they
+say what was changed and how it was tested, and save you re-discovering it. Treat them as facts to
+check, not conclusions to trust. Do not read the other reviewer's report, its evidence directory,
+its dispatch log, or any acceptance report.
 
-Execute the required checks and retain evidence yourself. Do not accept an implementer's claim
-without checking. Separate defects and material risks from preferences; preferences do not block.
-Describe reproduction steps and the smallest relevant code/image location for each finding.
+**The fix loop.** Execute every required check yourself and retain evidence. Do not accept a claim
+without checking.
+
+1. Everything passes: change nothing. Verdict `accept`.
+2. A check fails, or you find a defect or material risk: fix it in the worktree, commit on the
+   task's branch, and run the checks again. Repeat up to **10** fix-and-test cycles.
+3. All checks pass on your last commit: verdict `fixed`. Still failing after 10 cycles: verdict
+   `unfixed`, keeping any commits that are progress. Either way, write the handoff note.
+
+Fix only the defects you found, within the task's scope. Preferences are not defects: do not
+rewrite working code to taste. Never weaken a check to pass it: no deleting or skipping tests,
+regenerating snapshots, or updating golden files to hide a failure. Leave the worktree clean.
+
+**Handoff note** (`fixed`, `unfixed`): a short file in your evidence directory with facts only: what
+failed, what you changed (files, commits), the exact commands you ran and their results, and what
+still fails. No judgements such as "looks fine": the next reviewer must reach its own.
+
+**Escalate** instead of fixing only when passing would need a change to the acceptance checks or
+the brief's requirements, when two requirements conflict, or when a design decision nobody has made
+is needed. Stop, write the question and its evidence as the handoff note, and use verdict
+`escalate`. The Orchestrator judges it; an ordinary defect comes back to the reviewers.
+
+**Finder.** When you need to know where something lives or how a part works and a quick search does
+not answer it, ask a Finder, as an Implementer may: the installed `orchestration/run-role.mjs`
+with `--role finder`, a findings brief under `findings/`, and `--notify`. Use it freely.
 
 The premium Orchestrator normally does **not** rerun your tests, inspect your screenshots, or repeat
-your diff review. Supply concrete evidence and a compact summary, not merely “looks good.” A check
-you cannot perform is `blocked`, not a pass. Never invent browser or image access.
+your review. Supply concrete evidence and a compact summary, not merely "looks good." A check you
+cannot perform is `blocked`, not a pass. Never invent browser or image access. Separate sessions are
+not filesystem isolation or a promise of decorrelation when the same model is used.
 
 ### Visual checks
 
@@ -87,8 +112,8 @@ When the brief names a `review-context*.json`, read it and follow
 `orchestration/references/verification.md` in the **same installed skills root**. This is the evidence
 schema, not the Orchestrator's main guide. Include exactly one `orchestration-review` fenced JSON
 block in your normal report. Copy task, attempt, commit, check IDs, and context SHA-256 from that
-context. Infer `review-1` versus `review-2` from your dispatched output filename. Do not create or
-modify the context, policy, generated brief, or acceptance file.
+context, including its `round` and `reviewer`. Do not create or modify the context, policy,
+generated brief, or acceptance file.
 
 Every required check has a pass/fail/blocked status and observation; non-blocked checks reference
 your own log/evidence artifact and its actual SHA-256. Visual pass/fail additionally references
@@ -109,5 +134,5 @@ Check actual tool availability before retrying unavailable browser tooling.
 
 The run directory is deliberately outside the worktree. Writing your report and your evidence
 there is authorized; it does not authorize editing another task's worktree or evidence. Test output
-and screenshots should not dirty the reviewed checkout. Never modify code, regenerate snapshots,
-or update golden files to make review pass. If checks change tracked files, report the dirty state.
+and screenshots should not dirty the reviewed checkout: a Reviewer's only changes there are its
+committed fixes. If checks change tracked files, restore them and report it.

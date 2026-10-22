@@ -14,9 +14,11 @@ A run lives outside the checkout, e.g. `<Documents>/Orchestration/<repo>/run-001
 - Task `.worktree` contains the checkout path; `.workspace.json` is runner-owned launch/cleanup
   identity. Never fabricate or hand-edit it.
 - `result.md`, `review-1.md`, `review-2.md` and their `.done` sentinels. Attempt 2 uses `result-a2.md`,
-  `review-1-a2.md`, `review-2-a2.md`. Each attempt survives independently.
-- New task `verification.json`, generated `review-context[-aN].json`, `review-brief[-aN].md`,
-  `acceptance[-aN].json`, bounded `review-dispatch-N[-aN].log` tails and worker-owned evidence.
+  `review-1-a2.md`, `review-2-a2.md`. Each attempt survives independently. Review rounds after the
+  first two carry their number: `review-1-r3.md`, `review-2-a2-r4.md`.
+- New task `verification.json`, generated `review-context[-aN][-rN].json`,
+  `review-brief[-aN][-rN].md`, the `review-seals[-aN].json` ledger, `acceptance[-aN].json`,
+  Orchestrator `note-N.md` files, bounded `review-dispatch-N[-aN].log` tails and worker-owned evidence.
 - Optional `blocker.md`, `escalation-NNN.md`, and terminal `outcome.md`.
 
 The first Implementer call uses `--repo MAIN_REPO --worktree`; rework uses

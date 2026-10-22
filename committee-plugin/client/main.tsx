@@ -4,7 +4,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import {
+  MAX_HANDOFFS,
   MAX_ROUNDS,
+  MIN_HANDOFFS,
   MIN_ROUNDS,
   deleteChain,
   listArtifacts,
@@ -14,6 +16,7 @@ import {
   readProviderOptions,
   readSettings,
   writeCrossReview,
+  writeHandoffs,
   writeMaxRounds,
   writeSettings,
   writeWorkflowSkills,
@@ -929,9 +932,9 @@ function CrossReviewCard({
         {note ? <Text style={styles.danger}>{note}</Text> : null}
       </View>
       <Text style={styles.muted}>
-        On: every attempt needs the Reviewer and a fresh Cross-review to accept before it merges.
-        Off: the Reviewer alone decides, and the Cross-review slot is never launched. Applies from
-        the next review; an attempt already under review must be redone after a change.
+        On: the Reviewer and the Cross-review take turns. Each fixes what it finds and hands the
+        work to the other, and an attempt merges once both have passed the same commit. Off: the
+        Reviewer alone checks and fixes. Applies from the next attempt.
       </Text>
       <View style={styles.row}>
         <Pressable
@@ -947,6 +950,80 @@ function CrossReviewCard({
         >
           <Text style={styles.body1}>Cross-review: {value ? "on" : "off"}</Text>
         </Pressable>
+        <Text style={styles.muted}>roles.json</Text>
+      </View>
+    </View>
+  );
+}
+
+function HandoffCapCard({
+  value,
+  styles,
+  theme,
+  onSaved,
+}: {
+  value: number;
+  styles: Styles;
+  theme: PluginTheme;
+  onSaved: () => void;
+}) {
+  const write = useRpc(writeHandoffs);
+  const [draft, setDraft] = useState<number | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const cur = draft ?? value;
+  const dirty = draft !== null && draft !== value;
+
+  const save = useMutation({
+    mutationFn: () => write({ handoffs: cur }),
+    onSuccess: (res) => {
+      setNote(res.ok ? null : (res.error ?? "failed"));
+      if (res.ok) {
+        setDraft(null);
+        onSaved();
+      }
+    },
+    onError: (e) => setNote(String(e)),
+  });
+
+  const options = Array.from(
+    { length: MAX_HANDOFFS - MIN_HANDOFFS + 1 },
+    (_, i) => MIN_HANDOFFS + i,
+  );
+
+  return (
+    <View style={styles.card}>
+      <View style={styles.row}>
+        <Text style={styles.h2}>Review handoffs</Text>
+        <StatusPill
+          label={dirty ? "Not Applied" : "Applied"}
+          tone={dirty ? "bad" : "good"}
+          theme={theme}
+        />
+        {note ? <Text style={styles.danger}>{note}</Text> : null}
+      </View>
+      <Text style={styles.muted}>
+        How many times one attempt may pass between the two reviewers. Each reviewer tries up to 10
+        fixes before handing over. When the cap is used up, the Orchestrator starts a new attempt.
+        Worst case: 3 attempts × {cur + 1} review sessions each. Frozen per attempt.
+      </Text>
+      <View style={styles.row}>
+        {options.map((n) => (
+          <Pressable
+            key={n}
+            accessibilityRole="button"
+            accessibilityLabel={`Cap at ${n} handoffs`}
+            onPress={() => setDraft(n)}
+            style={[styles.tab, cur === n ? styles.tabOn : styles.ghost]}
+          >
+            <Text style={cur === n ? styles.tabTextOn : styles.ghostText}>{n}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <View style={styles.row}>
+        <Button label="Save" busy={save.isPending} onPress={() => save.mutate()} styles={styles} />
+        {dirty ? (
+          <Button label="Revert" ghost onPress={() => setDraft(null)} styles={styles} />
+        ) : null}
         <Text style={styles.muted}>roles.json</Text>
       </View>
     </View>
@@ -1140,12 +1217,20 @@ function Settings({
       ))}
 
       {group === "orchestration" && settings.data ? (
-        <CrossReviewCard
-          value={settings.data.crossReview}
-          styles={styles}
-          theme={theme}
-          onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
-        />
+        <>
+          <CrossReviewCard
+            value={settings.data.crossReview}
+            styles={styles}
+            theme={theme}
+            onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
+          />
+          <HandoffCapCard
+            value={settings.data.handoffs}
+            styles={styles}
+            theme={theme}
+            onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
+          />
+        </>
       ) : null}
 
       {group === "committee" && settings.data ? (

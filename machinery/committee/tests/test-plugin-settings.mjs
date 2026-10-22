@@ -46,7 +46,7 @@ const paseoHome = path.join(home, "paseo");
 mkdirSync(paseoHome);
 process.env.PASEO_HOME = paseoHome;
 
-const { fastCapabilityFromResponse, grillPreflightPrompt, readProviderCapabilitiesImpl, readProviderOptionsImpl, readSettingsImpl, startLoopImpl, writeCrossReviewImpl, writeMaxRoundsImpl, writeSettingsImpl, writeWorkflowSkillsImpl } = await import(
+const { fastCapabilityFromResponse, grillPreflightPrompt, readProviderCapabilitiesImpl, readProviderOptionsImpl, readSettingsImpl, startLoopImpl, writeCrossReviewImpl, writeHandoffsImpl, writeMaxRoundsImpl, writeSettingsImpl, writeWorkflowSkillsImpl } = await import(
   pathToFileURL(SERVER).href,
 );
 
@@ -215,6 +215,14 @@ try {
   eq(readSettingsImpl().crossReview, false, "the settings read reports it off");
   eq(writeCrossReviewImpl({ enabled: true }).ok, true, "cross-review can be switched back on");
   check(!Object.prototype.hasOwnProperty.call(readJson("roles").reviewer, "independentEnabled"), "on removes the key, the default");
+
+  eq(readSettingsImpl().handoffs, 5, "review handoffs read 5 by default");
+  eq(writeHandoffsImpl({ handoffs: 10 }).ok, true, "the handoff cap can be raised to 10");
+  eq(readJson("roles").reviewer.handoffs, 10, "it is stored in roles.json");
+  eq(readSettingsImpl().handoffs, 10, "and read back");
+  for (const handoffs of [0, 11, 2.5]) eq(writeHandoffsImpl({ handoffs }).ok, false, `a cap of ${handoffs} is refused`);
+  eq(readJson("roles").reviewer.handoffs, 10, "a refused cap leaves the stored one");
+  eq(writeHandoffsImpl({ handoffs: 5 }).ok, true, "the handoff cap can be set back to 5");
 
   const loopSlot = (mode) => ({ key: "orchestrator", provider: "codex", model: "luna", thinking: "high", mode, fast: false });
   const prompting = writeSettingsImpl(loopSlot("auto"));

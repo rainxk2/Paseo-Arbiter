@@ -1,4 +1,4 @@
-# Verification evidence contract (version 1)
+# Verification evidence contract (version 2)
 
 Read this only when dispatched to review with a `review-context[-aN].json`. The helper uses the
 existing `roles.json` reviewer and independent-reviewer profiles unchanged. In the operator's Luna
@@ -6,20 +6,27 @@ setup these are API sessions; the helper adds no model selection or paid visual-
 
 ## Worker output
 
-Keep the existing report filename (`review-1.md`, `review-2.md`, or attempt-suffixed variants).
-Write a compact summary, concrete defects/risks/preferences, and evidence links. Include exactly
-one fenced block tagged `orchestration-review`, containing valid JSON in this shape:
+Write the report file your dispatch names (`review-1.md`, `review-2-a2.md`, or a later round such
+as `review-1-r3.md`). Write a compact summary, what you found and fixed, and evidence links.
+Include exactly one fenced block tagged `orchestration-review`, containing valid JSON in this shape:
 
 ```orchestration-review
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "task": "t001",
   "attempt": 1,
+  "round": 1,
   "commit": "COPY_FULL_COMMIT_FROM_CONTEXT",
   "contextSha256": "COPY_CONTEXT_SHA256_FROM_CONTEXT",
   "reviewer": "review-1",
-  "verdict": "accept",
-  "summary": "All required checks passed; no blocking findings.",
+  "verdict": "fixed",
+  "fixCycles": 2,
+  "resultCommit": "FULL_SHA_OF_YOUR_LAST_FIX_COMMIT",
+  "handoff": {
+    "path": "tasks/t001/evidence-review-1-r1/handoff.md",
+    "sha256": "ACTUAL_HANDOFF_SHA256"
+  },
+  "summary": "The empty-list case threw; fixed in list.ts. All required checks pass on the fix.",
   "checks": [
     {
       "id": "COPY_CHECK_ID_FROM_CONTEXT",
@@ -45,13 +52,27 @@ one fenced block tagged `orchestration-review`, containing valid JSON in this sh
 }
 ```
 
-All placeholders must be replaced with actual values. Copy every check ID from the context exactly
-once. `reviewer` identifies the dispatched slot, not the provider/model: infer it from your output
-filename. Never read the other review or its evidence. Write artifacts under your own unique
-reviewer/attempt directory, relative to the run root. Paths escaping the run (including symlinks)
+All placeholders must be replaced with actual values. Copy `task`, `attempt`, `round`, `commit`,
+`reviewer`, and every check ID from the context exactly. `reviewer` identifies the slot, not the
+provider/model. Never read the other reviewer's report or evidence; read only the notes the brief
+lists. Write artifacts under your own unique reviewer/attempt/round directory, relative to the run
+root. Paths escaping the run (including symlinks)
 are refused. Do not store secrets or unrelated personal information in evidence.
 
-`verdict`: `accept`, `reject`, or `blocked`. Each check status: `pass`, `fail`, or `blocked`.
+`verdict`:
+
+- `accept`: every check passed on `commit` and you changed nothing. `fixCycles` is 0; no
+  `resultCommit` or `handoff`.
+- `fixed`: you committed fixes and every check passes on `resultCommit`, a descendant of `commit`.
+  `fixCycles` is 1-10. The checks and visual evidence describe `resultCommit`.
+- `unfixed`: after up to 10 cycles a check still fails. `resultCommit` is your last commit (or
+  `commit` if you kept nothing). The checks describe what still fails.
+- `escalate`: passing would need a different acceptance check or requirement, conflicting
+  requirements must be resolved, or a design decision is missing. `handoff` holds the question.
+- `blocked`: you could not perform a required check (tools, access, an app that will not start).
+
+`fixed`, `unfixed` and `escalate` require `handoff`: your note of facts for the next reviewer or the
+Orchestrator, with its actual SHA-256. Each check status: `pass`, `fail`, or `blocked`.
 Non-blocked checks need a nonempty evidence file and its actual SHA-256, not just a command you
 intend to run. Include commands, outputs, environment, and outcomes in those artifacts. A blocked
 check still needs an observation explaining what is missing.
@@ -60,13 +81,11 @@ Visual status: `pass`, `fail`, `blocked`, or `not-required`. Visual pass/fail ne
 actual PNG/JPEG/WebP/GIF artifact and per-image observations. `not-required` is allowed only when
 the context does not require visual inspection. Use `{"status":"not-required","images":[]}`.
 Unavailable browser/image capability must produce a blocked verdict, not a visual pass or waiver.
-An image inspection that discovers a real defect produces a reject verdict and visual fail.
+An image inspection that discovers a real defect is a visual fail: fix it like any other defect.
 
-Accept only if every check passed and required visual inspection passed. Reject for demonstrated
-defects/material risks. Block for missing access, incomplete evidence, or an unresolved requirement.
-A blocked required check or visual inspection takes precedence over a `reject` verdict in the
-final result: return `blocked`, not implementation `rework`, even when another review found a defect.
-Do not spend an implementation attempt fixing unavailable browser, image, or test access.
+`accept` and `fixed` need every check passed and required visual inspection passed. A blocked
+required check or visual inspection in an `unfixed` report makes the result `blocked`, not a
+handoff: do not spend fix cycles on unavailable browser, image, or test access.
 Keep the summary under 2,000 characters; the lead sees a bounded excerpt and artifact paths.
 
 ## Visual evidence quality
@@ -85,11 +104,13 @@ enforce filesystem isolation or eliminate correlated errors when both use Luna.
 
 ## Sealing and retries
 
-Write artifacts first, then the completed Markdown report, then `<report>.done` last. Do not edit
-any sealed report or another review's artifacts. The context and generated review brief are immutable
-within an attempt. Changed code, requirements, or policy require a new attempt and fresh reviews.
+Commit your fixes and leave the worktree clean, then write artifacts, then the completed Markdown
+report, then `<report>.done` last. Do not edit any sealed report or another review's artifacts. Each
+round's context and generated brief are immutable. Each round reviews exactly the commit the
+previous round left; any other commit (or a changed brief or policy) requires a new attempt.
 
-The helper owns `review-seals[-aN].json`, bound to the attempt and review context. It records each
+The helper owns `review-seals[-aN].json`, the attempt's ledger of rounds and Orchestrator notes,
+with the cross-review switch and handoff cap frozen at the attempt's start. It records each
 sealed report's SHA-256 when first observed, before validation or the next reviewer dispatch, and
 never replaces that hash on later evaluations. This includes rejected or invalid sealed reports.
 Do not create, edit, or delete this ledger. Both normal resume and `--check-only` compare current

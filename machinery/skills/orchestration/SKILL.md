@@ -25,11 +25,12 @@ Orchestrator: ignore its rules for this workflow. It reaches Implementers throug
 ## Keep the premium lead out of routine verification
 
 The Orchestrator owns task boundaries, dependencies, acceptance criteria, important exceptions,
-merges, and the final outcome. API workers inspect code, run tests, reproduce failures, and inspect
-images. The Orchestrator checks **whether the evidence covers the request**, not the work again.
+merges, and the final outcome. API workers inspect code, run tests, reproduce failures, fix what
+they find, and inspect images. The Orchestrator checks **whether the evidence covers the request**
+and runs the task's test commands once after the reviews pass (see Acceptance), not the work again.
 
-Do not routinely rerun tests, reopen diffs, inspect screenshots, browse the application, or re-read
-full worker transcripts after reviews. Do not personally act as a third reviewer. Open narrow
+Apart from that one test run, do not rerun tests, reopen diffs, inspect screenshots, browse the
+application, or re-read full worker transcripts after reviews. Do not personally act as a third reviewer. Open narrow
 supporting evidence only for a material ambiguity that a focused API follow-up cannot resolve.
 Missing evidence normally goes back to an API worker, not to the subscription lead to recreate.
 
@@ -45,8 +46,8 @@ The Arbiter and its decision process are unchanged.
 | Orchestrator | Read the request/verdict, define tasks and acceptance, read compact results, resolve exceptions, merge. Never edit product code. |
 | Finder | Answer scoped repository questions read-only; cite files and lines. Findings can go directly to an implementer. |
 | Implementer | Make one coherent change in its own worktree, run targeted checks, commit, and report. |
-| Two API reviewers | Independently inspect the same diff, execute required checks, and supply verifiable evidence. Include visual inspection when required. |
-| `review-task.mjs` | Launch both existing reviewer slots, validate sealed evidence and commit identity, return one compact result. No LLM, implementation, or merge. |
+| Two API reviewers | Take turns on the task's worktree: run the required checks, fix what fails (at most 10 fix-and-test cycles), commit, and hand the work to the other reviewer with a note of facts. Include visual inspection when required. |
+| `review-task.mjs` | Run the review rounds, alternating the two existing reviewer slots, validate sealed evidence and commit identity, return one compact result. No LLM or merge. |
 
 Workers are fresh per task/review. The lead never surveys the repository to discover where code
 lives: ask the Finder and use its findings. Read short summaries first, evidence on demand. Keep
@@ -84,14 +85,15 @@ Write `tasks/tNNN/verification.json` **before implementation**. It is the accept
   "frontend": true,
   "visualRequested": false,
   "checks": [
-    { "id": "targeted-tests", "description": "Run the relevant test command and record its exit status and output." },
+    { "id": "targeted-tests", "description": "Run the relevant test command and record its exit status and output.", "command": "npm test -- src/feature" },
     { "id": "requested-behavior", "description": "Verify the specific requested behavior and relevant non-regression constraints." }
   ]
 }
 ```
 
 Use the real full Git base SHA, not a branch name or the placeholder above. Replace the example
-checks with task-specific, checkable requirements. List exact structural/mask/coordinate checks for
+checks with task-specific, checkable requirements. Give every check that a shell command can settle
+its `command` (run from the worktree root): you run exactly these after the reviews pass. List exact structural/mask/coordinate checks for
 image pipelines when applicable; vision is not a replacement for deterministic checks.
 
 **Set `frontend: true` for frontend/UI or rendered game/map/asset work. Set `visualRequested: true`
@@ -119,20 +121,30 @@ you a Paseo message such as `[runner] implementer for t001 (attempt 1) finished:
 30`, repeated `--status` checks): they flood the run log the operator reads afterwards, and while
 one runs you cannot answer the operator's messages. If no message arrives and you need the state,
 run `node RUNNER --status` once. A worker's own permission requests are answered by the runner:
-an Implementer's request is approved unless it would damage the machine, and a destructive one
+a request from an Implementer or a fixing Reviewer is approved unless it would damage the machine, and a destructive one
 ends the role as `blocked_on_permission` for the operator.
 
 The checker reads the recorded `.worktree`, verifies a clean commit, binds the policy and brief to
-that commit, and invokes review-1 followed by the `--independent` review-2. It does not skip the
-second review merely because the first rejected the change. It reuses sealed current-attempt
-reports on resume; it never treats an unsealed report as complete. No premium lead turn is needed
-between the two review launches.
+it, and runs **review rounds** with no lead turn between them:
+
+1. Review-1 runs every check on the current commit. All pass: it changes nothing and accepts.
+2. Otherwise it fixes the defect in the worktree, commits, and tests again, at most 10 times. Then
+   it reports `fixed` (all checks pass on its commit) or `unfixed`, with a handoff note of facts.
+3. The work goes to review-2 (`--independent`), which does the same on the new commit, reading
+   only the earlier notes, never review-1's report. Then back to review-1, and so on.
+4. The attempt is `accepted` once both reviewers have passed the same commit: a reviewer that fixed
+   has passed its own fix, and the other must pass it without changes.
+
+The operator caps the handoffs per attempt (`reviewer.handoffs`, 1-10, default 5; the Review
+handoffs card in the Committee plugin). The checker freezes the cap and the cross-review switch
+when an attempt starts. It reuses sealed reports on resume and never treats an unsealed report as
+complete.
 
 The operator can switch the cross-review off (`reviewer.independentEnabled: false` in `roles.json`,
-the Cross-review card in the Committee plugin). The checker then launches review-1 only and
-accepts on it alone; its result says `"crossReview": false`. That is the operator's choice, not a
-gap: wherever this skill says "both reviews", read "the configured reviews". Never switch it
-yourself, and never skip review-2 while it is on.
+the Cross-review card). Review-1 then checks and fixes alone, its own passing commit is accepted,
+and an `unfixed` result is rework; the result says `"crossReview": false`. That is the operator's
+choice, not a gap: wherever this skill says "both reviews", read "the configured reviews". Never
+change either setting yourself.
 
 Both reviewers perform applicable visual checks inside their existing API sessions. They must
 inspect actual screenshots/images of the reviewed output, record observations and limitations,
@@ -141,11 +153,25 @@ cannot start, or missing screenshots means **blocked**, not visually approved.
 
 Read the checker's compact JSON and `acceptance[-aN].json` summary, not every report by default:
 
-- `accepted`: both reviewers accepted, all required checks and visual checks passed, and artifacts
-  match the reviewed task/attempt/commit. Check coverage against the original request, then proceed.
-- `rework`: a valid review rejects the change. Use the localized diagnosis to write the repair brief.
+- `accepted`: both reviewers passed the result's `commit`, all required checks and visual checks
+  passed, and artifacts match. Check coverage against the original request, then run your tests
+  (Acceptance below).
+- `escalate`: a reviewer stopped because passing seems to need a different acceptance check or
+  requirement, or a design decision nobody made. Read its `escalation` note and judge it yourself
+  (Rework and exceptions).
+- `rework`: the reviewers used the handoff cap without both passing one commit (`reason:
+  handoff_limit_reached`), or a lone reviewer could not fix it. Their `notes` are the diagnosis for a
+  new Implementer attempt.
 - `blocked`: evidence is missing, invalid, stale, incomplete, or a check cannot run. Route a focused
   API investigation or resolve the machinery problem. Never waive a required check to obtain a pass.
+
+To send finished reviews back for another round, write a short note in the task directory and rerun
+the checker with `--note tasks/tNNN/note-N.md` (same attempt and brief). The next round starts at
+review-1, both reviewers must pass again, and it counts as a handoff:
+
+```text
+node CHECKER --dir RUNDIR --run 1 --task t001 --brief tasks/t001/brief.md --note tasks/t001/note-1.md --notify
+```
 
 A file hash proves integrity, not semantic correctness or visual understanding. Two sessions using
 the same model may share blind spots. Preserve independent review and use stronger judgement only
@@ -153,8 +179,14 @@ when concrete ambiguity warrants it; do not silently change the billing arrangem
 
 ## Rework and exceptions
 
-Write a repair brief from the reviewer's diagnosis and evidence. Do not personally reproduce every
-failure or re-derive the code change. A claimed defect that cannot be reproduced gets a focused API
+**Escalations are yours to judge.** A reviewer may escalate only when passing would need a change to
+the acceptance checks or the brief's requirements, when requirements conflict, or when a design
+decision nobody has made is needed. Read its note. If it is real, take the escalation path below.
+If it is an ordinary defect after all, send it back with `--note` saying so; never let an escalation
+excuse a defect the reviewers could fix.
+
+A new Implementer attempt is for `rework`: write a repair brief from the reviewers' notes and
+evidence. Do not personally reproduce every failure or re-derive the code change. A claimed defect that cannot be reproduced gets a focused API
 investigation; the Orchestrator does not unilaterally override a rejection. A preference is not a
 blocking defect. Contradictory requirements need a decision, not endless testing.
 
@@ -166,9 +198,8 @@ node RUNNER --dir RUNDIR --run 1 --role implementer --task t001 --brief tasks/t0
 node CHECKER --dir RUNDIR --run 1 --task t001 --brief tasks/t001/rework-1.md --attempt 2
 ```
 
-Both reviews must pass on the new commit. Three attempts at the same defect is the brake: original
-implementation plus two reworks, never a blind fourth. This release automates the two-review stage,
-not the entire implement/fix loop; the Orchestrator still prepares bounded rework briefs.
+The new attempt gets its own review rounds and handoff cap. Three attempts at the same defect is the
+brake: original implementation plus two reworks, never a blind fourth.
 
 Escalate only a question that changes what to build: an unsettled design choice, conflicting
 requirements, or a contradicted premise. Missing facts go to Finder. Ordinary defects go to rework.
@@ -177,6 +208,12 @@ Library choice, naming, file placement, and other downstream choices are normall
 question twice in one chain. Write the single question and existing evidence to `escalation-NNN.md`.
 
 ## Acceptance, integration, merge, and cleanup
+
+**Your test run.** After `accepted`, run each check's `command` from `verification.json` yourself,
+in the recorded worktree, once. Run them in the background with output to a file in the task
+directory, and read only exit codes and the last lines of a failure. If one fails, write the
+command, exit code and failing lines to `note-N.md` and send the reviews back with `--note`; never
+fix code yourself. Checks with no `command` are covered by the reviewers' evidence.
 
 Immediately before merging, run the same checker with `--check-only`. This launches **no agents**
 and revalidates the current commit, clean worktree, sealed reports, policy, and artifacts. Require

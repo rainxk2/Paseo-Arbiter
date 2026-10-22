@@ -114,7 +114,8 @@ export function tasksMissingIndependentReview(rdir) {
     if (attempts.length === 0) continue;
     const last = Math.max(...attempts);
     const suffix = last > 1 ? `-a${last}` : "";
-    if (files.includes(`review-2${suffix}.md.done`)) continue;
+    // review-2 may have reviewed in any round of the attempt (review-2-a2-r4.md).
+    if (files.some((file) => file === `review-2${suffix}.md.done` || new RegExp(`^review-2${suffix}-r\\d+\\.md\\.done$`).test(file))) continue;
     // An attempt reviewed with the operator's cross-review switch off records that in its frozen
     // context; its single review is the protocol, not a gap.
     let crossReviewOff = false;
@@ -1470,9 +1471,11 @@ export function startOrchestration(a, { spawnChild = spawnDetachedSelf } = {}) {
   const inputs = writeRunInputs(rdir, { asked });
   if (!inputs.ok) return { result: "failure", reason: inputs.reason, message: inputs.detail };
   const log = path.join(rdir, "orchestrator-stage.log");
+  // The chat that ran /arbiter-loop, so the Orchestrator opens in that chat's workspace.
+  const caller = String(process.env.PASEO_AGENT_ID || "").trim();
   spawnChild(
     ["--orchestrate-stage", "--run-dir", rdir, "--run", String(rn), "--verdict", verdict, "--repo", repo,
-      "--project", a.project, "--asked-count", String(asked.length)],
+      "--project", a.project, "--asked-count", String(asked.length), ...(caller ? ["--caller-agent", caller] : [])],
     log,
   );
   return { status: "started", runDir: rdir, run: rn, log };
@@ -1497,11 +1500,18 @@ async function runOrchestrationStage(a) {
   const rn = Number(a.run);
   const askedCount = Number(a["asked-count"]) || 0;
   let placement = { cwd: rdir, progressDir: rdir, workspace: null };
-  try {
-    const placed = await resolveStageWorkspace({ repo: a.repo, title: `Orchestration - ${String(rn).padStart(3, "0")}` });
-    if (placed && placed.ok) placement = { cwd: a.repo, progressDir: rdir, workspace: placed.workspaceId };
-  } catch {
-    // Unplaced stages still run, in the run directory.
+  if (a["caller-agent"]) {
+    // Launched as the chat's child, the Orchestrator and the roles it launches open in the chat's
+    // own workspace instead of a new one at the repository. The bridge reads the caller from here.
+    process.env.PASEO_AGENT_ID = a["caller-agent"];
+    placement = { cwd: a.repo, progressDir: rdir, workspace: null };
+  } else {
+    try {
+      const placed = await resolveStageWorkspace({ repo: a.repo, title: `Orchestration - ${String(rn).padStart(3, "0")}` });
+      if (placed && placed.ok) placement = { cwd: a.repo, progressDir: rdir, workspace: placed.workspaceId };
+    } catch {
+      // Unplaced stages still run, in the run directory.
+    }
   }
   const res = await runDriver({
     prompt: orchestratorPrompt({
@@ -1562,7 +1572,7 @@ async function main() {
     return startOrchestration(a);
   }
   if (argv[0] === "--orchestrate-stage") {
-    const a = namedArgs(argv, ["--run-dir", "--run", "--verdict", "--repo", "--project", "--asked-count"]);
+    const a = namedArgs(argv, ["--run-dir", "--run", "--verdict", "--repo", "--project", "--asked-count"], ["--caller-agent"]);
     if (!a) fail("bad_argument", "--orchestrate-stage is started by --orchestrate");
     return runOrchestrationStage(a);
   }

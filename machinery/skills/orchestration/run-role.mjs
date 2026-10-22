@@ -56,6 +56,12 @@ async function launchFastAgent(options, dependencies) {
 }
 
 const ROLES = ["finder", "implementer", "reviewer"];
+const QUIET_NUDGE =
+  "[runner] Nothing has changed for 10 minutes. If your work is finished, write your result file and its" +
+  " .done sentinel now. If you are waiting on a command that is still running, reply in one line and keep waiting.";
+// Asks a role that has been idle and quiet whether it is done or waiting (see awaitCompletion).
+const askQuietRole = (agentId) =>
+  runPaseo(["send", agentId, "--no-wait", "--prompt", QUIET_NUDGE], { timeoutMs: 60000 });
 const STUB_MARKER = "<!-- orchestration role stub";
 const DEFAULT_TIMEOUT = null;
 
@@ -1649,6 +1655,10 @@ async function modeRun(o) {
       // a Reviewer fixing) is allowed unless it would damage the machine; a destructive one stays
       // pending and ends the role as blocked_on_permission.
       onPermission: o.role !== "finder" && resolvePendingPermissions ? (id) => resolvePendingPermissions(id) : null,
+      // Implementers and reviewers write and test in the task's worktree, not the run directory.
+      extraProgressDirs: o.role !== "finder" && readWorktree(o.dir, o.task) ? [readWorktree(o.dir, o.task)] : [],
+      // A long test run looks idle and writes nothing; ask once before giving up on the role.
+      nudge: askQuietRole,
     });
   }
   const status =

@@ -22,7 +22,9 @@ written. Do not edit sealed reports. End your turn without repeating the report 
 
 To wait for a long command (a test suite, a build), run it in the background and end your turn or
 keep working; the host tells you when it finishes. Never write `sleep`, poll or wait loops: they
-fill the log the operator reads and delay your result.
+fill the log the operator reads and delay your result. If the runner asks whether you are finished
+(after 10 quiet minutes), seal your result if you are done; otherwise answer in one line and keep
+waiting. An unanswered question ends your role without a result.
 
 ## Finder
 

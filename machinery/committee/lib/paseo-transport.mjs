@@ -1372,7 +1372,7 @@ export function outputState(file, stubMarker) {
 // The filesystem is the honest signal, and it is the one this whole design already trusts: work in
 // progress writes files. Idle plus nothing written for a long while is stuck; idle plus a directory
 // that keeps changing is an agent waiting on something that is still running.
-export function newestMtimeUnder(dir, depth = 4) {
+export function newestMtimeUnder(dir, depth = 4, skip = null) {
   let newest = 0;
   const walk = (d, left) => {
     let entries;
@@ -1384,7 +1384,7 @@ export function newestMtimeUnder(dir, depth = 4) {
     for (const e of entries) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) {
-        if (left > 0) walk(p, left - 1);
+        if (left > 0 && !(skip && skip.has(e.name))) walk(p, left - 1);
         continue;
       }
       try {
@@ -1399,15 +1399,21 @@ export function newestMtimeUnder(dir, depth = 4) {
   return newest;
 }
 
+// Folders that change on their own or are too large to walk on every poll; a worker's own edits
+// never live there.
+const PROGRESS_SKIP = new Set(["node_modules", ".git"]);
+
 // Tracks whether a directory has changed since the last check, so a caller can tell a stalled agent
-// from a waiting one without asking the agent.
-export function makeProgressWatcher(dir) {
-  let newest = newestMtimeUnder(dir);
+// from a waiting one without asking the agent. `extraDirs` (a worker's git worktree) count too.
+export function makeProgressWatcher(dir, extraDirs = []) {
+  const newestNow = () =>
+    Math.max(newestMtimeUnder(dir), ...extraDirs.map((d) => newestMtimeUnder(d, 4, PROGRESS_SKIP)));
+  let newest = newestNow();
   let changedAt = Date.now();
   return {
-    // Returns milliseconds since anything under the directory last changed.
+    // Returns milliseconds since anything under the directories last changed.
     sinceChange() {
-      const now = newestMtimeUnder(dir);
+      const now = newestNow();
       if (now > newest) {
         newest = now;
         changedAt = Date.now();
@@ -1466,6 +1472,15 @@ export async function awaitCompletion({
   // When set, a pending request is answered by this function instead of waiting out the grace
   // window; it returns { allowed, held } like resolvePendingPermissions.
   onPermission = null,
+  // A worker's git worktree: files it writes there count as progress like the run directory's.
+  extraProgressDirs = [],
+  // When set, an agent idle and quiet for graceMs is asked once (this sends the message) before it
+  // is given up on. Idle alone cannot tell a finished agent from one waiting on a long background
+  // command, and an idle agent cannot report on its own, so the runner asks. Any activity after
+  // the question (a reply, a turn, a written file) restarts the wait.
+  nudge = null,
+  graceMs = IDLE_GRACE_MS,
+  inspect = inspectAgent,
 }) {
   const settle = async (fallback = null) => {
     await sleep(2000); // a sentinel written moments before the turn ended
@@ -1476,12 +1491,16 @@ export async function awaitCompletion({
   };
   // Progress is measured where the worker writes, which is its output file's directory unless the
   // caller names a wider one.
-  const watcher = makeProgressWatcher(progressDir || path.dirname(file));
+  const watcher = makeProgressWatcher(progressDir || path.dirname(file), extraProgressDirs);
   let errors = 0;
   let permissionSince = null;
+  let lastActive = Date.now();
+  let askedAt = null;
   while (Date.now() < deadlineMs) {
     if (outputState(file, stubMarker) === "complete") return "complete";
-    const { status, error } = readAgentState(await inspectAgent(agentId));
+    const { status, error } = readAgentState(await inspect(agentId));
+    // Only a turn actually running is activity; an errored agent answering nothing is not.
+    if (status === "running" || status === "initializing") lastActive = Date.now();
     if (status === "permission") {
       let held = true;
       if (onPermission) {
@@ -1504,7 +1523,18 @@ export async function awaitCompletion({
     // Idle alone proves nothing: an agent that launched a background command and ended its turn to
     // wait for it is idle for the whole of that command. Only idle *and* nothing written for the
     // grace window means stuck.
-    if (status === "idle" && watcher.sinceChange() > IDLE_GRACE_MS) return settle();
+    const quietMs = Math.min(watcher.sinceChange(), Date.now() - lastActive);
+    if (status === "idle" && quietMs > graceMs) {
+      if (!nudge) return settle();
+      if (askedAt === null || lastActive > askedAt) {
+        askedAt = Date.now();
+        await Promise.resolve()
+          .then(() => nudge(agentId))
+          .catch(() => {});
+      } else if (Date.now() - askedAt > graceMs) {
+        return settle();
+      }
+    }
     if (error) {
       // A single failure can be a transient — the daemon busy, the command killed by its timeout.
       // Two in a row means the agent is genuinely unreachable, and waiting out the deadline for an

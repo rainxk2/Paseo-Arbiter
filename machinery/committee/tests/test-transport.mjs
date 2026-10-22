@@ -1662,6 +1662,63 @@ section("makeProgressWatcher — idle is not finished, so progress is measured o
   check(T.IDLE_GRACE_MS >= 5 * 60 * 1000, "the grace window is generous enough for a background round", `${T.IDLE_GRACE_MS}ms`);
   check(T.PERMISSION_GRACE_MS >= 15 * 1000, "the permission grace default is at least fifteen seconds", `${T.PERMISSION_GRACE_MS}ms`);
   eq(T.newestMtimeUnder(path.join(dir, "does-not-exist")), 0, "a missing directory is zero, not a throw");
+
+  // A worker's worktree counts too, except the folders that change on their own.
+  const worktree = path.join(dir, "worktree");
+  mkdirSync(path.join(worktree, "node_modules", "pkg"), { recursive: true });
+  mkdirSync(path.join(worktree, "src"), { recursive: true });
+  const both = T.makeProgressWatcher(path.join(dir, "round-1"), [worktree]);
+  await new Promise((r) => setTimeout(r, 120));
+  const quiet = both.sinceChange();
+  writeFileSync(path.join(worktree, "node_modules", "pkg", "cache.json"), "{}");
+  check(both.sinceChange() >= quiet, "a write under node_modules is not the worker's progress");
+  writeFileSync(path.join(worktree, "src", "fix.ts"), "fixed");
+  check(both.sinceChange() < 100, "a write in the worktree resets the clock");
+  rmSync(dir, { recursive: true, force: true });
+}
+
+section("awaitCompletion — a quiet idle agent is asked once before it is given up on");
+{
+  const dir = path.join(os.tmpdir(), "nudge-test");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "out.md");
+  const inspectAs = (statuses) => {
+    let i = 0;
+    return async () => JSON.stringify({ Status: statuses[Math.min(i++, statuses.length - 1)] });
+  };
+  const opts = () => ({ file, stubMarker: "<!-- stub", agentId: "a", deadlineMs: Date.now() + 5000, progressDir: dir, pollMs: 5, graceMs: 100 });
+
+  // Asked, and still nothing: given up after a second grace window, with exactly one question.
+  let asked = 0;
+  const silent = await T.awaitCompletion({ ...opts(), inspect: inspectAs(["idle"]), nudge: async () => { asked++; } });
+  eq(silent, "no_output", "an agent that never answers is given up on");
+  eq(asked, 1, "after exactly one question");
+
+  // Each question gets a short answering turn, then the agent waits again; after the second
+  // answer it finishes. It is never given up on.
+  asked = 0;
+  let answerPolls = 0;
+  const answering = await T.awaitCompletion({
+    ...opts(),
+    inspect: async () => {
+      if (answerPolls > 0) {
+        answerPolls--;
+        if (answerPolls === 0 && asked >= 2) {
+          writeFileSync(file, "# done\n");
+          writeFileSync(`${file}.done`, "");
+        }
+        return JSON.stringify({ Status: "running" });
+      }
+      return JSON.stringify({ Status: "idle" });
+    },
+    nudge: async () => { asked++; answerPolls = 3; },
+  });
+  eq(answering, "complete", "an agent that answers each question keeps being waited on");
+  eq(asked, 2, "and is asked again only after a new quiet window");
+
+  // Without a nudge function, idle and quiet settles as before.
+  eq(await T.awaitCompletion({ ...opts(), file: path.join(dir, "other.md"), inspect: inspectAs(["idle"]) }), "no_output", "no nudge keeps the old behavior");
   rmSync(dir, { recursive: true, force: true });
 }
 

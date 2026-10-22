@@ -381,6 +381,12 @@ describe("ProviderSnapshotManager public surface", () => {
       expect(base("claude-school")).toBe("claude");
       expect(base("codex-sub")).toBe("codex");
       expect(base("claude")).toBeUndefined();
+      // Clients that do not read baseProvider (the hosted web app) still draw the base's mark.
+      const svg = (id: string) => entries.find((entry) => entry.provider === id)?.iconSvg;
+      expect(svg("claude-school")).toContain("<svg");
+      expect(svg("codex-sub")).toContain("<svg");
+      expect(svg("codex-sub")).not.toBe(svg("claude-school"));
+      expect(svg("claude")).toBeUndefined();
     } finally {
       manager.destroy();
     }

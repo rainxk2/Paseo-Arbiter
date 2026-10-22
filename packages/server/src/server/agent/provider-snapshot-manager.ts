@@ -51,6 +51,7 @@ import {
 } from "./agent-configuration-validator.js";
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
+import { BUILTIN_PROVIDER_ICON_SVGS } from "./builtin-provider-icon-svgs.js";
 
 const DEFAULT_REFRESH_TIMEOUT_MS = 120_000;
 const MAX_REFRESH_TIMEOUT_MS = 2_147_483_647;
@@ -846,6 +847,8 @@ export class ProviderSnapshotManager {
       const custom =
         this.pluginProviders.has(provider) ||
         (!BUILTIN_PROVIDER_IDS.includes(provider) && !!overrides?.[provider]?.extends);
+      const base =
+        custom && !definition.iconSvg ? rootBaseProvider(provider, overrides) : undefined;
       providerStates.set(provider, {
         discoveryLimit: previous?.discoveryLimit ?? pLimit({ concurrency: 4, rejectOnClear: true }),
         initial: identifyEntry({
@@ -855,10 +858,8 @@ export class ProviderSnapshotManager {
           source: custom ? "custom" : "builtin",
           label: definition.label,
           description: definition.description,
-          iconSvg: definition.iconSvg,
-          ...(custom && !definition.iconSvg
-            ? { baseProvider: rootBaseProvider(provider, overrides) }
-            : {}),
+          iconSvg: definition.iconSvg ?? (base ? BUILTIN_PROVIDER_ICON_SVGS[base] : undefined),
+          ...(base ? { baseProvider: base } : {}),
           defaultModeId: definition.defaultModeId ?? null,
         }),
       });

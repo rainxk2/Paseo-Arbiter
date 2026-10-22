@@ -137,7 +137,8 @@ it, and runs **review rounds** with no lead turn between them:
 
 The operator caps the handoffs per attempt (`reviewer.handoffs`, 1-10, default 5; the Review
 handoffs card in the Committee plugin). The checker freezes the cap and the cross-review switch
-when an attempt starts. It reuses sealed reports on resume and never treats an unsealed report as
+when an attempt starts. A new attempt on a commit a reviewer left (an earlier attempt was blocked)
+starts with the other reviewer automatically; an Implementer's new commit starts at review-1. It reuses sealed reports on resume and never treats an unsealed report as
 complete.
 
 The operator can switch the cross-review off (`reviewer.independentEnabled: false` in `roles.json`,

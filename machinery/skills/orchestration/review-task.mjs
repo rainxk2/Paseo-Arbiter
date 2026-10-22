@@ -10,7 +10,7 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  existsSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
+  closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -20,7 +20,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const HASH = /^[a-f0-9]{64}$/;
 const MAX_REPORT_BYTES = 256 * 1024;
-const MAX_ARTIFACT_BYTES = 32 * 1024 * 1024;
+// Generous on purpose: an oversized log once voided a whole review round and the fix in it.
+// Artifacts are hashed in chunks, so their size never has to fit in memory.
+const MAX_ARTIFACT_BYTES = 2 * 1024 * 1024 * 1024;
 export const MAX_FIX_CYCLES = 10;
 export const DEFAULT_HANDOFFS = 5;
 export const MAX_HANDOFFS = 10;
@@ -123,14 +125,31 @@ function imageBytes(bytes) {
     (bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP');
 }
 
+// Hashes a file in 1 MiB chunks and returns the hash with the file's first bytes.
+function hashFile(file) {
+  const digest = createHash('sha256');
+  const chunk = Buffer.alloc(1024 * 1024);
+  let head = null;
+  const fd = openSync(file, 'r');
+  try {
+    for (let n; (n = readSync(fd, chunk, 0, chunk.length, null)) > 0;) {
+      head ??= Buffer.from(chunk.subarray(0, Math.min(n, 64)));
+      digest.update(chunk.subarray(0, n));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return { sha256: digest.digest('hex'), head: head ?? Buffer.alloc(0) };
+}
+
 function validateArtifact(root, artifact, image = false) {
   assert(artifact && HASH.test(artifact.sha256), 'artifact_hash_invalid');
   const file = localFile(root, artifact.path);
   const size = statSync(file).size;
   assert(size > 0 && size <= MAX_ARTIFACT_BYTES, 'artifact_size_invalid');
-  const bytes = readFileSync(file);
-  assert(hash(bytes) === artifact.sha256, 'artifact_hash_mismatch');
-  if (image) assert(imageBytes(bytes), 'visual_artifact_not_image');
+  const { sha256, head } = hashFile(file);
+  assert(sha256 === artifact.sha256, 'artifact_hash_mismatch');
+  if (image) assert(imageBytes(head), 'visual_artifact_not_image');
 }
 
 // Markdown remains the report and the existing .done file remains its completion boundary.
@@ -271,10 +290,37 @@ function roundBrief(t, context, contextFile) {
     'Seal your report only after its evidence is complete.\n';
 }
 
+// A new attempt starts with the reviewer that did not leave the current commit, so nobody
+// re-reviews their own fix only because an earlier attempt was blocked. The most recent sealed
+// round decides; its report is read only for the commit it left, never for acceptance.
+function firstReviewer(taskDir, attempt, head) {
+  for (let a = attempt - 1; a >= 1; a--) {
+    let ledger;
+    try {
+      ledger = json(path.join(taskDir, `review-seals${suffix(a)}.json`));
+    } catch {
+      continue;
+    }
+    const rounds = (Array.isArray(ledger?.events) ? ledger.events : []).filter((e) => e?.type === 'round').reverse();
+    for (const e of rounds) {
+      if (!['review-1', 'review-2'].includes(e.reviewer)) continue;
+      const report = roundFiles(taskDir, a, e.round, e.reviewer).report;
+      if (!sealed(report)) continue;
+      try {
+        return roundEnd(parseReport(readFileSync(report, 'utf8'))) === head ? other(e.reviewer) : 'review-1';
+      } catch {
+        return 'review-1';
+      }
+    }
+  }
+  return 'review-1';
+}
+
 function validateLedger(ledger, o) {
   assert(ledger && ledger.schemaVersion === 2 && ledger.task === o.task && ledger.attempt === o.attempt, 'review_seals_context_mismatch');
   assert(typeof ledger.crossReview === 'boolean' && Number.isInteger(ledger.handoffs) &&
-    ledger.handoffs >= 1 && ledger.handoffs <= MAX_HANDOFFS && Array.isArray(ledger.events), 'review_seals_context_mismatch');
+    ledger.handoffs >= 1 && ledger.handoffs <= MAX_HANDOFFS && Array.isArray(ledger.events) &&
+    [undefined, 'review-1', 'review-2'].includes(ledger.firstReviewer), 'review_seals_context_mismatch');
   let round = 0;
   for (const e of ledger.events) {
     if (e?.type === 'note') {
@@ -290,7 +336,7 @@ function validateLedger(ledger, o) {
 function evaluate(o, t, ledger, { pin, save }) {
   const required = ledger.crossReview ? ['review-1', 'review-2'] : ['review-1'];
   let passes = new Set();
-  let nextReviewer = 'review-1';
+  let nextReviewer = ledger.firstReviewer ?? 'review-1';
   let endCommit = null;
   let status = 'continue';
   let escalation = null;
@@ -425,12 +471,15 @@ export async function reviewTask(options, { runRole = dispatch } = {}) {
     if (existsSync(path.join(t.taskDir, `review-context${tag}.json`))) refuse('review_seals_missing_use_new_attempt');
     assert(!o.checkOnly, 'review_context_missing');
     assert(!['review-1', 'review-2'].some((n) => existsSync(path.join(t.taskDir, `${n}${tag}.md`))), 'legacy_reviews_require_new_attempt');
-    snapshot(t.repo, t.policy.baseCommit);
+    const head = snapshot(t.repo, t.policy.baseCommit).commit;
     const settings = reviewSettings();
+    const crossReview = o.crossReview ?? settings.crossReview;
+    const first = crossReview ? firstReviewer(t.taskDir, o.attempt, head) : 'review-1';
     ledger = {
       schemaVersion: 2, task: o.task, attempt: o.attempt, baseCommit: t.policy.baseCommit,
       briefSha256: t.briefSha256, policySha256: t.policySha256,
-      crossReview: o.crossReview ?? settings.crossReview, handoffs: o.handoffs ?? settings.handoffs, events: [],
+      crossReview, handoffs: o.handoffs ?? settings.handoffs,
+      ...(first === 'review-2' ? { firstReviewer: first } : {}), events: [],
     };
     validateLedger(ledger, o);
     writeFileSync(ledgerFile, JSON.stringify(ledger, null, 2) + '\n', { flag: 'wx' });

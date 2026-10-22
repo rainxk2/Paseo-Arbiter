@@ -75,7 +75,8 @@ are refused. Do not store secrets or unrelated personal information in evidence.
 Orchestrator, with its actual SHA-256. Each check status: `pass`, `fail`, or `blocked`.
 Non-blocked checks need a nonempty evidence file and its actual SHA-256, not just a command you
 intend to run. Include commands, outputs, environment, and outcomes in those artifacts. A blocked
-check still needs an observation explaining what is missing.
+check still needs an observation explaining what is missing. Any one artifact may be up to 2 GB,
+but prefer a readable summary (counts, first failures) over a raw multi-megabyte dump.
 
 Visual status: `pass`, `fail`, `blocked`, or `not-required`. Visual pass/fail needs at least one
 actual PNG/JPEG/WebP/GIF artifact and per-image observations. `not-required` is allowed only when

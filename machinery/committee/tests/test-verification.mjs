@@ -167,6 +167,37 @@ test('an unfixed problem is handed over, and the handoff cap ends in rework', as
   assert.equal(result.notes.length, 3);
 });
 
+test('a large evidence file (over the old 32 MB limit) does not void a round', async (t) => {
+  const f = fixture(t);
+  const result = await reviewTask(f.options, { runRole: fakeReviewer(f, (r, n, c, artifact) => {
+    if (n === 1) r.checks[0].evidence = artifact('big.log', Buffer.alloc(40 * 1024 * 1024, 97));
+  }) });
+  assert.equal(result.status, 'accepted', result.problems.join('\n'));
+});
+
+test('a new attempt starts with the reviewer that did not leave the current commit', async (t) => {
+  const f = fixture(t);
+  // Review-1 fixes, but its round is void (here: an empty summary), so the attempt is blocked.
+  const blocked = await reviewTask(f.options, { runRole: fakeReviewer(f, (r, n, c, artifact) => {
+    if (n === 1) { fix(f, r, artifact); r.summary = ''; }
+  }) });
+  assert.equal(blocked.status, 'blocked');
+  writeFileSync(path.join(f.taskDir, 'rereview-a2.md'), '# Re-review\n');
+  const calls = f.calls.length;
+  const result = await reviewTask({ ...f.options, attempt: 2, brief: 'tasks/t001/rereview-a2.md' }, { runRole: fakeReviewer(f) });
+  assert.equal(result.status, 'accepted');
+  assert.deepEqual(result.rounds.map((r) => r.reviewer), ['review-2', 'review-1']);
+  const first = f.calls[calls];
+  assert.equal(first.includes('--independent'), true);
+  assert.equal(first[first.indexOf('--round') + 1], '1');
+  assert.match(result.reports[0], /review-2-a2-r1\.md$/);
+  // A rework commit by the Implementer is nobody's review: the next attempt starts at review-1 again.
+  writeFileSync(path.join(f.repo, 'server.mjs'), 'export const value = 99;\n');
+  git(f.repo, 'add', '.'); git(f.repo, 'commit', '-qm', 'rework');
+  const again = await reviewTask({ ...f.options, attempt: 3, brief: 'tasks/t001/rereview-a2.md' }, { runRole: fakeReviewer(f) });
+  assert.deepEqual(again.rounds.map((r) => r.reviewer), ['review-1', 'review-2']);
+});
+
 test('cross-review switched off accepts on the first reviewer alone, frozen for the attempt', async (t) => {
   const f = fixture(t);
   const options = { ...f.options, crossReview: false };

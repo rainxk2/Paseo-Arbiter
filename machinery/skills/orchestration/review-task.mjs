@@ -350,6 +350,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (key === '--check-only') { o.checkOnly = true; continue; }
+    if (key === '--notify') { o.notify = true; continue; }
     assert(values.has(key) && nonempty(argv[i + 1]) && !argv[i + 1].startsWith('--'), `argument_invalid:${key}`);
     o[values.get(key)] = argv[++i];
   }
@@ -359,13 +360,29 @@ function parseArgs(argv) {
   return o;
 }
 
+// With --notify, tells the agent that launched this checker (PASEO_AGENT_ID) the reviews ended, so
+// it can wait for this message instead of polling. Same message shape as run-role.mjs --notify.
+export async function notifyReviewCaller(o, outcome, { run, env = process.env } = {}) {
+  if (!env.PASEO_AGENT_ID) return 'no_caller';
+  const send = run ?? (await import(pathToFileURL(path.join(env.COMMITTEE_HOME || path.join(homedir(), '.committee'), 'lib', 'paseo-transport.mjs')).href)).runPaseo;
+  const text = `[runner] reviews for ${o.task} (attempt ${o.attempt}) finished: ${outcome}.`;
+  const r = await send(['send', env.PASEO_AGENT_ID, '--behavior', 'steer', '--no-wait', '--prompt', text], { timeoutMs: 60000 });
+  return r.code === 0 ? 'sent' : `failed: ${String(r.err || r.out).trim().slice(0, 200)}`;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  let o = null;
+  let outcome = 'blocked';
   try {
-    const result = await reviewTask(parseArgs(process.argv.slice(2)));
+    o = parseArgs(process.argv.slice(2));
+    const result = await reviewTask(o);
+    outcome = result.status;
     process.stdout.write(JSON.stringify({ ...result, reviews: result.reviews.map((r) => ({ ...r, summary: r.summary.slice(0, 400) })), problems: result.problems.slice(0, 8) }, null, 2) + '\n');
     process.exitCode = result.status === 'accepted' ? 0 : 1;
   } catch (error) {
+    outcome = `blocked (${error.message})`;
     process.stdout.write(JSON.stringify({ status: 'blocked', reason: error.message }) + '\n');
     process.exitCode = 1;
   }
+  if (o?.notify) await notifyReviewCaller(o, outcome).catch(() => {});
 }

@@ -19,6 +19,10 @@ Before working, write this exact stub to your dispatched output path:
 Replace the stub with the completed report. Create `<output>.done` **last**, after all evidence is
 written. Do not edit sealed reports. End your turn without repeating the report in chat.
 
+To wait for a long command (a test suite, a build), run it in the background and end your turn or
+keep working; the host tells you when it finishes. Never write `sleep`, poll or wait loops: they
+fill the log the operator reads and delay your result.
+
 ## Finder
 
 Locate only what the brief asks. Never change code. Cite exact files and lines, state missing facts,

@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { TEST_ROOTS } from './test-roots.mjs';
 
 const MODULE = path.join(TEST_ROOTS.skills, 'orchestration', 'review-task.mjs');
-const { visualRequirement, validatePolicy, parseReport, reviewArguments, reviewTask, crossReviewEnabled } = await import(pathToFileURL(MODULE));
+const { visualRequirement, validatePolicy, parseReport, reviewArguments, reviewTask, crossReviewEnabled, notifyReviewCaller } = await import(pathToFileURL(MODULE));
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -116,6 +116,16 @@ test('cross-review switched off accepts on the first reviewer alone', async (t) 
   assert.equal((await reviewTask({ ...options, checkOnly: true }, { runRole: async () => assert.fail('unexpected dispatch') })).status, 'accepted');
   // Turning it back on mid-attempt changes the frozen context, so the attempt must be redone.
   await assert.rejects(reviewTask({ ...f.options, checkOnly: true }, { runRole: async () => 0 }), /attempt_context_changed/);
+});
+
+test('--notify tells the launching agent the reviews ended', async () => {
+  const sent = [];
+  const run = async (args) => { sent.push(args); return { code: 0, out: '', err: '' }; };
+  const o = { task: 't001', attempt: 2 };
+  assert.equal(await notifyReviewCaller(o, 'accepted', { run, env: {} }), 'no_caller');
+  assert.equal(await notifyReviewCaller(o, 'accepted', { run, env: { PASEO_AGENT_ID: 'orch-1' } }), 'sent');
+  assert.deepEqual(sent[0].slice(0, 5), ['send', 'orch-1', '--behavior', 'steer', '--no-wait']);
+  assert.match(sent[0].at(-1), /reviews for t001 \(attempt 2\) finished: accepted\./);
 });
 
 test('a missing or unreadable roles.json keeps cross-review on', (t) => {

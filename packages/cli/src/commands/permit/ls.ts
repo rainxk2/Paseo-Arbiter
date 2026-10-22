@@ -11,6 +11,8 @@ export interface PermissionListItem {
   agentShortId: string;
   name: string;
   description: string;
+  /** Fork: the tool input (e.g. the shell command), so scripts can judge a request. JSON output only. */
+  input: AgentPermissionRequest["input"] | null;
 }
 
 /** Schema for permit ls output */
@@ -35,6 +37,7 @@ function toListItem(
     agentShortId: agent.id.slice(0, 7),
     name: permission.name,
     description: permission.description ?? "-",
+    input: permission.input ?? null,
   };
 }
 

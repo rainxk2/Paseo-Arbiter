@@ -107,10 +107,20 @@ Use the same installed skills root, normally `~/.claude/skills` or `~/.codex/ski
 Do not call provider CLIs or import model SDKs directly.
 
 ```text
-node RUNNER --dir RUNDIR --run 1 --role finder --task f001 --brief findings/f001.brief.md
-node RUNNER --dir RUNDIR --run 1 --role implementer --task t001 --brief tasks/t001/brief.md --repo MAIN_REPO --worktree
-node CHECKER --dir RUNDIR --run 1 --task t001 --brief tasks/t001/brief.md
+node RUNNER --dir RUNDIR --run 1 --role finder --task f001 --brief findings/f001.brief.md --notify
+node RUNNER --dir RUNDIR --run 1 --role implementer --task t001 --brief tasks/t001/brief.md --repo MAIN_REPO --worktree --notify
+node CHECKER --dir RUNDIR --run 1 --task t001 --brief tasks/t001/brief.md --notify
 ```
+
+**Waiting.** Start each `RUNNER` and `CHECKER` command in the background with `--notify`, then end
+your turn (or start other independent work). When the role or the reviews end, the script sends
+you a Paseo message such as `[runner] implementer for t001 (attempt 1) finished: complete. Output:
+...`; that message starts your next turn. **Never write sleep, poll or wait loops** (`while`, `sleep
+30`, repeated `--status` checks): they flood the run log the operator reads afterwards, and while
+one runs you cannot answer the operator's messages. If no message arrives and you need the state,
+run `node RUNNER --status` once. A worker's own permission requests are answered by the runner:
+an Implementer's request is approved unless it would damage the machine, and a destructive one
+ends the role as `blocked_on_permission` for the operator.
 
 The checker reads the recorded `.worktree`, verifies a clean commit, binds the policy and brief to
 that commit, and invokes review-1 followed by the `--independent` review-2. It does not skip the

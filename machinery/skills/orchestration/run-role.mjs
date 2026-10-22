@@ -42,6 +42,7 @@ const {
   lastJsonObject, inspectAgent, readAgentState, findAgentByLabels, outputState, awaitCompletion,
   parseDuration, staggerSameProvider, assertFastMode,
   awaitMemoryHeadroom, deleteAgent, exportAgentTranscript, newestMtimeUnder, IDLE_GRACE_MS,
+  resolvePendingPermissions,
 } = T;
 
 async function launchFastAgent(options, dependencies) {
@@ -1621,7 +1622,16 @@ async function modeRun(o) {
   // A background launch returns an id before the role has finished. Await the role's sealed output
   // and keep the launch timeout separate from the working-time deadline below.
   if (stateOf(out) !== "complete" && agentId) {
-    completionState = await awaitCompletion({ file: out, stubMarker: STUB_MARKER, agentId, deadlineMs, progressDir: o.dir });
+    completionState = await awaitCompletion({
+      file: out,
+      stubMarker: STUB_MARKER,
+      agentId,
+      deadlineMs,
+      progressDir: o.dir,
+      // The operator's standing approval: an Implementer's request is allowed unless it would damage
+      // the machine; a destructive one stays pending and ends the role as blocked_on_permission.
+      onPermission: o.role === "implementer" && resolvePendingPermissions ? (id) => resolvePendingPermissions(id) : null,
+    });
   }
   const status =
     stateOf(out) === "complete" ? "complete" : stateOf(out) === "stub" ? "stub_only" : "no_output";
@@ -2139,6 +2149,7 @@ function parseArgs(argv) {
     else if (a === "--status") o.mode = "status";
     else if (a === "--cleanup-task") o.mode = "cleanup";
     else if (a === "--archive") o.archive = true;
+    else if (a === "--notify") o.notify = true;
     else fail("bad_argument", `Unknown argument: ${a}`);
   }
   return o;
@@ -2198,8 +2209,25 @@ async function main() {
   if (!o.brief) fail("bad_argument", "--brief <path relative to RUNDIR> is required.");
 
   const out = await modeRun(o);
+  if (o.notify) out.notified = await notifyCaller(o, out);
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");
   process.exit(out.result === "failure" ? 1 : 0);
+}
+
+/**
+ * With --notify, tells the agent that launched this runner (PASEO_AGENT_ID) that the role ended, so
+ * it can end its turn instead of polling. Steers a running turn; starts one on an idle agent.
+ */
+async function notifyCaller(o, out, { run = runPaseo, env = process.env } = {}) {
+  const target = env.PASEO_AGENT_ID;
+  if (!target) return "no_caller";
+  const role = `${o.role}${o.independent ? " (cross-review)" : ""}`;
+  const outcome = out.result === "failure" ? `failed: ${out.reason ?? "unknown"}` : (out.status ?? out.result);
+  const text =
+    `[runner] ${role} for ${o.task} (attempt ${o.attempt}) finished: ${outcome}.` +
+    (out.output ? ` Output: ${out.output}` : "");
+  const r = await run(["send", target, "--behavior", "steer", "--no-wait", "--prompt", text], { timeoutMs: 60000 });
+  return r.code === 0 ? "sent" : `failed: ${String(r.err || r.out).trim().slice(0, 200)}`;
 }
 
 main().catch((e) => fail("internal_error", String(e && e.stack ? e.stack : e)));

@@ -1302,6 +1302,47 @@ export function assertReapPolicy(value, field = "reap") {
 // uses a non-interactive mode; if an agent reaches `permission` anyway, the shared grace window turns
 // it into the named `blocked_on_permission` failure instead of waiting indefinitely.
 
+// The operator's rule for a runner that may answer a worker's permission request itself: approve
+// anything except a command that would damage the machine. These patterns name that damage; a
+// request that matches one is left pending for a human.
+const DESTRUCTIVE_PATTERNS = [
+  /\brm\s+-[a-z]*(?:rf|fr)[a-z]*\s+(?:--\s+)?["']?(?:\/|~|\$HOME|[A-Za-z]:[\\/]?)(?:\*|\s|$|["'])/i,
+  /\b(?:mkfs|fdisk|diskpart|bcdedit|vssadmin\s+delete|cipher\s+\/w)\b/i,
+  /\bformat\s+[A-Za-z]:/i,
+  /\bdd\b[^|;&]*\bof=\/dev\//i,
+  /Remove-Item\b[^|;&]*-Recurse[^|;&]*\s["']?(?:[A-Za-z]:\\?["']?(?:\s|$)|\$env:(?:USERPROFILE|SystemRoot|windir|ProgramFiles)|[A-Za-z]:\\(?:Windows|Program Files|Users\\[^\\\s"']+)\\?["']?(?:\s|$))/i,
+  /\b(?:rd|rmdir)\s+\/s\b[^|;&]*\s["']?(?:[A-Za-z]:\\?["']?(?:\s|$)|%(?:USERPROFILE|SystemRoot|windir)%)/i,
+  /\bdel\s+[^|;&]*\/s\b[^|;&]*\s["']?[A-Za-z]:\\?\*?["']?(?:\s|$)/i,
+  /\breg(?:\.exe)?\s+delete\s+HK(?:LM|EY_LOCAL_MACHINE|CR|EY_CLASSES_ROOT)\b/i,
+  /\b(?:shutdown(?:\.exe)?\s+\/[srp]|Stop-Computer|Restart-Computer)\b/i,
+];
+
+export function isDestructiveRequest(text) {
+  return DESTRUCTIVE_PATTERNS.some((pattern) => pattern.test(String(text)));
+}
+
+/**
+ * Answers an agent's pending permission requests: allows each one that is not destructive and
+ * leaves the destructive ones pending. Returns what it did so the caller can report it.
+ */
+export async function resolvePendingPermissions(agentId, { run = runPaseo } = {}) {
+  const listed = await run(["permit", "ls", "--json"], { timeoutMs: 30000 });
+  const items = (parseJsonArray(listed.out) ?? []).filter((item) => item && item.agentId === agentId);
+  const allowed = [];
+  const held = [];
+  for (const item of items) {
+    const text = `${item.name ?? ""} ${item.description ?? ""} ${JSON.stringify(item.input ?? {})}`;
+    if (isDestructiveRequest(text)) {
+      held.push({ id: item.id, name: item.name, description: item.description });
+      continue;
+    }
+    const r = await run(["permit", "allow", agentId, item.id], { timeoutMs: 30000 });
+    if (r.code === 0) allowed.push({ id: item.id, name: item.name });
+    else held.push({ id: item.id, name: item.name, description: item.description, allowFailed: true });
+  }
+  return { allowed, held };
+}
+
 // ---------------------------------------------------------------- completion
 
 // Completion is read from the filesystem, never from a launcher's report. A worker is finished when
@@ -1422,6 +1463,9 @@ export async function awaitCompletion({
   progressDir,
   pollMs = 3000,
   permissionGraceMs = PERMISSION_GRACE_MS,
+  // When set, a pending request is answered by this function instead of waiting out the grace
+  // window; it returns { allowed, held } like resolvePendingPermissions.
+  onPermission = null,
 }) {
   const settle = async (fallback = null) => {
     await sleep(2000); // a sentinel written moments before the turn ended
@@ -1439,6 +1483,19 @@ export async function awaitCompletion({
     if (outputState(file, stubMarker) === "complete") return "complete";
     const { status, error } = readAgentState(await inspectAgent(agentId));
     if (status === "permission") {
+      let held = true;
+      if (onPermission) {
+        try {
+          held = (await onPermission(agentId)).held.length > 0;
+        } catch {
+          held = true;
+        }
+      }
+      if (!held) {
+        permissionSince = null;
+        await sleep(pollMs);
+        continue;
+      }
       if (permissionSince === null) permissionSince = Date.now();
       if (Date.now() - permissionSince >= permissionGraceMs) return settle("blocked_on_permission");
     } else {

@@ -698,6 +698,32 @@ section("committee — the Arbiter guide states the enforced cap, the convergenc
 
 // ---------------------------------------------------------------- orchestration: role prompt
 
+section("orchestration — --notify tells the launching agent the role ended");
+{
+  const notifyCaller = new Function(
+    "runPaseo",
+    "process",
+    `${lift(src("orchestration/run-role.mjs"), "notifyCaller")}; return notifyCaller;`,
+  )(null, { env: {} });
+  const sent = [];
+  const run = async (args) => {
+    sent.push(args);
+    return { code: 0, out: "", err: "" };
+  };
+  const o = { role: "implementer", task: "t006", attempt: 1 };
+  eq(await notifyCaller(o, { result: "success", status: "complete", output: "R/tasks/t006/result.md" }, { run, env: {} }),
+    "no_caller", "a runner nobody launched has no one to tell");
+  eq(await notifyCaller(o, { result: "success", status: "complete", output: "R/tasks/t006/result.md" }, { run, env: { PASEO_AGENT_ID: "orch-1" } }),
+    "sent", "the launching agent is told");
+  const args = sent[0] || [];
+  check(args[0] === "send" && args[1] === "orch-1" && args.includes("steer") && args.includes("--no-wait"),
+    "it steers the caller without waiting", args.join(" "));
+  check(/implementer for t006 \(attempt 1\) finished: complete\. Output: R\/tasks\/t006\/result\.md/.test(args.at(-1)),
+    "the message names the role, task, outcome and output", args.at(-1));
+  await notifyCaller(o, { result: "failure", reason: "blocked_on_permission" }, { run, env: { PASEO_AGENT_ID: "orch-1" } });
+  check(/failed: blocked_on_permission/.test(sent[1]?.at(-1) ?? ""), "a failure names its reason", sent[1]?.at(-1));
+}
+
 section("orchestration — each role is told where its work is");
 {
   const s = src("orchestration/run-role.mjs");

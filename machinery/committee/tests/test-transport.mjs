@@ -2237,11 +2237,6 @@ section("D6 — a grant is charged once, not twice: what freemem already shows i
   rmSync(file, { force: true });
 }
 
-// ---------------------------------------------------------------- report
-
-console.log(
-  `\n${failures === 0 ? `all ${checks} transport checks passed` : `${failures} of ${checks} check(s) failed`}`,
-);
 // ---------------------------------------------------------------- provider families
 
 section("provider families — an extends provider is the same provider");
@@ -2259,6 +2254,106 @@ section("provider families — an extends provider is the same provider");
   check(typeof T.readPaseoProviders("D:\nowhere") === "object", "a missing config reads as no providers, never a throw");
 }
 
+section("permission policy — approve unless it would damage the machine");
+{
+  for (const cmd of [
+    "rm -rf /",
+    "rm -rf ~",
+    'rm -fr "C:/"',
+    "Remove-Item -Recurse -Force C:\\",
+    "Remove-Item -Recurse -Force $env:USERPROFILE",
+    "rd /s /q C:\\",
+    "del /f /s /q C:\\*",
+    "format D:",
+    "diskpart",
+    "reg delete HKLM\\Software\\Foo /f",
+    "shutdown /s /t 0",
+    "dd if=/dev/zero of=/dev/sda",
+  ]) {
+    check(T.isDestructiveRequest(cmd), `destructive: ${cmd}`);
+  }
+  for (const cmd of [
+    "rm -rf node_modules",
+    "rm -rf ./dist build",
+    "Remove-Item -Recurse -Force .\\out",
+    "git checkout -- data/catalog.json",
+    "npm test",
+    'Edit {"file_path":"C:\\\\Users\\\\me\\\\repo\\\\.git\\\\info\\\\exclude"}',
+  ]) {
+    check(!T.isDestructiveRequest(cmd), `not destructive: ${cmd}`);
+  }
+
+  const calls = [];
+  const fakeRun = async (args) => {
+    calls.push(args.join(" "));
+    if (args[0] === "permit" && args[1] === "ls") {
+      return {
+        code: 0,
+        err: "",
+        out: JSON.stringify([
+          { id: "safe1", agentId: "A", name: "Bash", description: "Run tests", input: { command: "npm test" } },
+          { id: "bad1", agentId: "A", name: "Bash", description: "Wipe", input: { command: "rm -rf /" } },
+          { id: "other", agentId: "B", name: "Bash", description: "x", input: { command: "ls" } },
+        ]),
+      };
+    }
+    return { code: 0, out: "", err: "" };
+  };
+  const decision = await T.resolvePendingPermissions("A", { run: fakeRun });
+  eq(JSON.stringify(decision.allowed.map((a) => a.id)), '["safe1"]', "a safe request of that agent is allowed");
+  eq(JSON.stringify(decision.held.map((h) => h.id)), '["bad1"]', "a destructive request stays pending");
+  check(!calls.some((c) => c.includes("bad1") || c.includes(" B ")), "nothing is allowed for the destructive request or another agent");
+
+  const fake = makeFakePaseo();
+  const dir = path.join(fake.dir, "auto-permit");
+  mkdirSync(dir, { recursive: true });
+  try {
+    await withEnvironment(
+      {
+        PASEO_CLI: fake.cli,
+        FAKE_PASEO_MODE: "fast",
+        FAKE_PASEO_STATE: path.join(dir, "state"),
+        FAKE_PASEO_INSPECT_SEQUENCE: "permission,permission,permission,permission",
+        FAKE_PASEO_COMPLETE_FILE: undefined,
+      },
+      async () => {
+        const file = path.join(dir, "out.md");
+        let answered = 0;
+        const timer = setTimeout(() => {
+          writeFileSync(file, "# done\n");
+          writeFileSync(`${file}.done`, "");
+        }, 600);
+        try {
+          const state = await T.awaitCompletion({
+            file,
+            stubMarker: "<!-- stub",
+            agentId: "fake-agent",
+            deadlineMs: Date.now() + 5000,
+            progressDir: dir,
+            pollMs: 5,
+            permissionGraceMs: 100,
+            onPermission: async () => {
+              answered++;
+              return { allowed: [{ id: "x" }], held: [] };
+            },
+          });
+          eq(state, "complete", "an answered permission never becomes blocked_on_permission");
+          check(answered > 0, "the permission handler was asked");
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+    );
+  } finally {
+    fake.cleanup?.();
+  }
+}
+
+// ---------------------------------------------------------------- report
+
+console.log(
+  `\n${failures === 0 ? `all ${checks} transport checks passed` : `${failures} of ${checks} check(s) failed`}`,
+);
 console.log(
   "\nFixtures were captured with: paseo run --json / paseo inspect <id> --json /" +
     " paseo ls --json. Recapture them if the CLI output changes.",

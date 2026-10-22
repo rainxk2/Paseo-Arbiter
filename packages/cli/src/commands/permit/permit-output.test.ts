@@ -27,6 +27,20 @@ describe("permit ls output", () => {
     expect(listed.map((item) => item.id)).toEqual([writeRequest.id, editRequest.id]);
     expect(render(result, { quiet: true }).split("\n")).toEqual([writeRequest.id, editRequest.id]);
   });
+
+  it("includes each request's tool input in JSON so a runner can judge it", () => {
+    const bash = {
+      ...permissionRequest("permission-bash"),
+      name: "Bash",
+      input: { command: "npm test" },
+    };
+    const result = listPendingPermissions([
+      { ...agent, pendingPermissions: [bash] } as AgentSnapshotPayload,
+    ]);
+
+    const listed = JSON.parse(render(result, { format: "json" })) as Array<{ input: unknown }>;
+    expect(listed[0]?.input).toEqual({ command: "npm test" });
+  });
 });
 
 describe("permit allow and deny output", () => {

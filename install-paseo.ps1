@@ -5,7 +5,7 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq 'Core') {
 }
 
 $repo = 'rainxk2/Paseo-Arbiter'
-$tag = 'v0.12.0-arbiter.2'
+$tag = 'v0.12.0-arbiter.3'
 $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($arch -ne 'x64') { throw "This release only includes a Windows x64 installer; detected $arch." }
 $asset = "Paseo-Setup-0.12.0-$arch.exe"

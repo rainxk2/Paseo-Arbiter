@@ -83,6 +83,19 @@ you have not verified.
 
 ## What not to move
 
+Share the repository and its installer with other users. Each computer generates its own Paseo
+identity on first launch. Keep `~/.paseo/` and Paseo's desktop client data on their original machine;
+they include pairing identity, remembered connections, configuration, and conversations. Never
+bundle `server-id`, `daemon-keypair.json`, or `cli-client-id` with the source or an installer.
+
+Installing or updating Arbiter preserves an existing Paseo identity. If you already copied a
+Paseo home, reinstalling Arbiter will keep those copied files too. If the same phone connection
+switches between two computers, compare **Settings → your host → Overview → Full status** on
+each computer: hostname and server ID identify the host you are viewing. For matching server
+IDs, also compare the public key in `daemon-keypair.json` privately; do not share its secret key.
+Stop ongoing work before repairing that computer's identity and pair the phone again afterwards.
+Clear an explicitly configured `PASEO_HOST` when setting up a separate local machine.
+
 `~/.committee/pins/`, `spawn-marks/`, `problems/` are runtime state of the source machine. Judgement
 and run directories under `Documents/Committee/` and `Documents/Orchestration/` are history; copy
 them if you want the record, they are not needed to run. `committee-plugin/node_modules` is

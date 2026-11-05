@@ -5,7 +5,7 @@
 // source by name and evaluated. That is deliberate: it tests the shipped text rather than a copy,
 // so a change to the runner is a change to what is tested here.
 
-import { copyFileSync, readFileSync, readdirSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, appendFileSync } from "node:fs";
+import { copyFileSync, readFileSync, readdirSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, appendFileSync, symlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import os from "node:os";
@@ -966,7 +966,7 @@ section("committee — scoped labels, five dead generations, and truthful stop o
 
   const seatLabels = new Function(`const path = arguments[0]; ${lift(s, "seatLabels")}; return seatLabels;`)(path);
   same(
-    seatLabels("C:\\repo\\judgement-001", "j001", 2, "c1"),
+    seatLabels(path.join(path.sep, "repo", "judgement-001"), "j001", 2, "c1"),
     ["repo=repo", "judgement=j001", "round=2", "seat=c1"],
     "committee recovery labels include repository scope",
   );
@@ -1048,7 +1048,7 @@ section("committee — scoped labels, five dead generations, and truthful stop o
     path,
   );
   same(
-    await modeStopRound({ dir: "C:\\repo\\judgement-001", judgement: 1, round: 1, seat: "c1" }),
+    await modeStopRound({ dir: path.join(path.sep, "repo", "judgement-001"), judgement: 1, round: 1, seat: "c1" }),
     {
       result: "success",
       judgement: 1,
@@ -1114,7 +1114,7 @@ section("committee — scoped labels, five dead generations, and truthful stop o
   const pin = { agents: {}, reservations: {} };
   for (let generation = 1; generation <= 5; generation++) {
     same(
-      await guardSeat({ dir: "C:\\repo\\judgement-001", judgement: 1, round: 1, seat: "c1", pin }),
+      await guardSeat({ dir: path.join(path.sep, "repo", "judgement-001"), judgement: 1, round: 1, seat: "c1", pin }),
       null,
       `committee generation ${generation} proceeds after a dead prior generation`,
     );
@@ -1129,25 +1129,25 @@ section("committee — scoped labels, five dead generations, and truthful stop o
   );
   candidates[candidates.length - 1].status = "running";
   same(
-    await guardSeat({ dir: "C:\\repo\\judgement-001", judgement: 1, round: 1, seat: "c1", pin }),
+    await guardSeat({ dir: path.join(path.sep, "repo", "judgement-001"), judgement: 1, round: 1, seat: "c1", pin }),
     { status: "alreadyRunning", agentId: "ag-dead-5", detail: "running" },
     "committee guard refuses a running candidate and names its id",
   );
   candidates[candidates.length - 1].status = "future-status";
   same(
-    await guardSeat({ dir: "C:\\repo\\judgement-001", judgement: 1, round: 1, seat: "c1", pin }),
+    await guardSeat({ dir: path.join(path.sep, "repo", "judgement-001"), judgement: 1, round: 1, seat: "c1", pin }),
     { status: "alreadyRunning", agentId: "ag-dead-5", detail: "future-status" },
     "committee guard fails closed for an unknown candidate status",
   );
   sweepMode = "ambiguous";
   same(
-    await guardSeat({ dir: "C:\\repo\\judgement-001", judgement: 1, round: 1, seat: "c1", pin }),
+    await guardSeat({ dir: path.join(path.sep, "repo", "judgement-001"), judgement: 1, round: 1, seat: "c1", pin }),
     { status: "alreadyRunning", agentId: "ag-live", detail: "future-status" },
     "committee guard resolves an ambiguous sweep to its one live candidate",
   );
   sweepMode = "ambiguous-two";
   same(
-    await guardSeat({ dir: "C:\\repo\\judgement-001", judgement: 1, round: 1, seat: "c1", pin }),
+    await guardSeat({ dir: path.join(path.sep, "repo", "judgement-001"), judgement: 1, round: 1, seat: "c1", pin }),
     { status: "alreadyRunning", detail: "ambiguous" },
     "committee guard refuses multiple live ambiguous candidates",
   );
@@ -1493,13 +1493,23 @@ section("orchestration ??liveness shell guard, workspace warnings, and launch pa
     },
     (value) => value,
   );
+  // A percent only expands through the Windows .cmd shim; elsewhere no shell reads it.
+  const percentUnsafe = process.platform === "win32";
   const unsafe = await inspectLiveness("agent_%TEMP%");
-  eq(unsafe.error, "argument_contains_percent", "percent-bearing agent id is refused by the liveness guard");
-  eq(inspectCalls, 0, "the unsafe id is refused before any inspect CLI call");
+  if (percentUnsafe) {
+    eq(unsafe.error, "argument_contains_percent", "percent-bearing agent id is refused by the liveness guard");
+    eq(inspectCalls, 0, "the unsafe id is refused before any inspect CLI call");
+  } else {
+    eq(unsafe.status, "running", "percent-bearing agent id reaches inspect where no shell expands it");
+    eq(inspectCalls, 1, "the percent-bearing id reached the inspect stub");
+  }
   check(JSON.stringify(inspectedArgs) === JSON.stringify(["paseo.cmd", "inspect", "agent_%TEMP%", "--json"]), "liveness guards the exact inspect vector");
+  const newline = await inspectLiveness("agent\nid");
+  eq(newline.error, "argument_contains_newline", "newline-bearing agent id is refused by the liveness guard on every platform");
+  const callsBeforeSafe = inspectCalls;
   const safe = await inspectLiveness("agent-safe");
   eq(safe.status, "running", "a shell-safe agent id reaches inspect");
-  eq(inspectCalls, 1, "only the safe id reached the inspect stub");
+  eq(inspectCalls, callsBeforeSafe + 1, "only the safe id reached the inspect stub");
 
   const cleanupOutput = new Function(`${lift(s, "cleanupOutput")}; return cleanupOutput;`)();
   const warned = cleanupOutput({ workspaceId: "wks", cwd: "C:\\wt", branch: "b", agentIds: ["a"], unresolved: "preamble_id_mismatch" }, "t001", "cleaned");
@@ -3342,8 +3352,16 @@ section("arbiter-loop — the repository workspace a stage launches into");
   eq(unparsable.reason, "workspace_create_unparsable", "a creation whose output carries no workspace id is refused");
   const noRepo = await DRIVER.resolveStageWorkspace({ repo: "", title: "run 001", run: async () => { throw new Error("must not be called"); } });
   eq(noRepo.reason, "repo_missing", "no repository, no CLI call");
-  const unsafe = await DRIVER.resolveStageWorkspace({ repo: "C:\\bad%repo", title: "Orchestration - 001", run: async () => { throw new Error("must not be called"); } });
+  const unsafe = await DRIVER.resolveStageWorkspace({ repo: "/bad\nrepo", title: "Orchestration - 001", run: async () => { throw new Error("must not be called"); } });
   eq(unsafe.reason, "repo_unsafe", "a repository path the command line cannot carry never reaches the CLI");
+  if (process.platform === "win32") {
+    const percent = await DRIVER.resolveStageWorkspace({ repo: "C:\\bad%repo", title: "Orchestration - 001", run: async () => { throw new Error("must not be called"); } });
+    eq(percent.reason, "repo_unsafe", "a percent-bearing repository path never reaches the Windows CLI");
+  } else {
+    let percentCalls = 0;
+    await DRIVER.resolveStageWorkspace({ repo: "/good%repo", title: "Orchestration - 001", run: async () => { percentCalls++; return { code: 1, out: "", err: "stub" }; } });
+    eq(percentCalls, 1, "a percent-bearing repository path reaches the CLI where no shell expands it");
+  }
 }
 
 // ---------------------------------------------------------------- orchestration: task workspace titles, keep-mode cleanup, review audit
@@ -3779,7 +3797,7 @@ section("orchestration — one agent reaped, and what refuses to reap");
 
   const order = [];
   const reaped = await make({
-    exportTranscript: async () => { order.push("logs"); return { status: "exported", file: "D:\\t\\agent-implementer.log" }; },
+    exportTranscript: async () => { order.push("logs"); return { status: "exported", file: path.join(path.sep, "t", "agent-implementer.log") }; },
     deleteOne: async () => { order.push("delete"); return { status: "deleted" }; },
   })(marker, args);
   eq(reaped.status, "deleted", "an idle agent is deleted");
@@ -4507,6 +4525,31 @@ section("D7 — a wait for memory cannot cost a runner its launch reservation");
   eq(lost.result, "failure", "  it fails");
   eq(lost.reason, "reservation_lost", "  by name");
   check(/100000 ms/.test(lost.detail), "  saying how long the wait was that cost it the claim", lost.detail);
+}
+
+// ---------------------------------------------------------------- entry points reached through a symlink
+
+section("entry points still run when reached through a symlinked directory");
+{
+  // macOS's /tmp and /var are symlinks, so a guard comparing argv[1] to import.meta.url without
+  // resolving both sides exits 0 with no output.
+  const linkRoot = mkdtempSync(path.join(os.tmpdir(), "entry-link-"));
+  try {
+    const skillsLink = path.join(linkRoot, "skills");
+    const libLink = path.join(linkRoot, "lib");
+    symlinkSync(SKILLS, skillsLink, "junction");
+    symlinkSync(path.dirname(TEST_ROOTS.transport), libLink, "junction");
+    for (const [label, entry, marker] of [
+      ["loop-run", path.join(skillsLink, "arbiter-loop", "loop-run.mjs"), "bad_argument"],
+      ["review-task", path.join(skillsLink, "orchestration", "review-task.mjs"), "argument_required"],
+      ["fast-launch-entry", path.join(libLink, "fast-launch-entry.mjs"), "fast_payload_argv_invalid"],
+    ]) {
+      const ran = spawnSync(process.execPath, [entry], { encoding: "utf8", input: "" });
+      check(`${ran.stdout}${ran.stderr}`.includes(marker), `${label} runs its CLI through a symlink`, ran.status === 0 ? "exited 0 without running" : "");
+    }
+  } finally {
+    rmSync(linkRoot, { recursive: true, force: true });
+  }
 }
 
 console.log(`\n${failures === 0 ? `all ${checks} runner checks passed` : `${failures} of ${checks} check(s) failed`}`);

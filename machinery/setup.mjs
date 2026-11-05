@@ -942,7 +942,8 @@ async function main(argv = process.argv.slice(2)) {
       "Setup finished. Open Committee in Paseo to review every role before the first chain."));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Node resolves symlinks in import.meta.url but not in argv[1]; macOS's /tmp and /var are symlinks.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   main().catch((error) => {
     console.error(`${say("설치 실패", "Setup failed")}: ${error.message}`);
     process.exitCode = 1;

@@ -2077,7 +2077,8 @@ async function finish(chainLog, status, message, links, reason = null) {
 }
 
 // Only run the CLI when this file is the entry point, not when a test imports runChain.
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+// Node resolves symlinks in import.meta.url but not in argv[1]; macOS's /tmp and /var are symlinks.
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
   main()
     .then((out) => {
       process.stdout.write(JSON.stringify(out, null, 2) + "\n");

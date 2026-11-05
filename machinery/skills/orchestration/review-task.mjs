@@ -597,7 +597,8 @@ export async function notifyReviewCaller(o, outcome, { run, env = process.env } 
   return r.code === 0 ? 'sent' : `failed: ${String(r.err || r.out).trim().slice(0, 200)}`;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+// Node resolves symlinks in import.meta.url but not in argv[1]; macOS's /tmp and /var are symlinks.
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
   let o = null;
   let outcome = 'blocked';
   try {

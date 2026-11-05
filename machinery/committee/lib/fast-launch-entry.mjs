@@ -6,7 +6,7 @@
 // entrypoint, not by the ordinary committee process, and imports the installed CLI internals only
 // after the runtime has been selected.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { FAST_LAUNCH_ERROR, encodeBridgeFailure } from "./fast-launch-protocol.mjs";
@@ -695,7 +695,8 @@ export async function main(argv = process.argv.slice(2), dependencies) {
 
 function isDirectEntry() {
   try {
-    return process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+    // Node resolves symlinks in import.meta.url but not in argv[1]; macOS's /tmp and /var are symlinks.
+    return process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
   } catch {
     return false;
   }

@@ -26,10 +26,9 @@ status pages in Paseo.
 
 ## Requirements
 
-- Windows x64: `setup.cmd` installs this repository's custom Paseo 0.12.0 build. On ARM64,
-  macOS, or Linux,
-  install Paseo 0.12.0 separately before running `setup.sh`; this repository currently ships
-  a prebuilt Windows installer.
+- Windows x64: `setup.cmd` installs this repository's custom Paseo 0.12.0 build. macOS:
+  `setup.sh` does the same; the build is ad-hoc signed, not notarized. On Windows ARM64 or Linux,
+  install Paseo 0.12.0 separately before running `setup.sh`.
 - Node.js 24+. The Windows launcher tries to install or upgrade it through `winget`; the macOS
   launcher tries Homebrew when present. On other systems, install it before running setup.
 - Logged-in provider CLIs for the providers you select. Committee can use two seats from one
@@ -51,8 +50,8 @@ configuration choice, so verify account access with a short run before assigning
 
 Download or clone this repository. On Windows, double-click `setup.cmd`; it installs Node.js if
 needed, downloads and verifies the custom Paseo installer, closes the old desktop app, installs
-and restarts Paseo, then runs the Arbiter setup. On macOS/Linux, install Paseo separately and run
-`sh setup.sh`. The launchers check Node.js first; Windows uses `winget` and macOS uses Homebrew
+and restarts Paseo, then runs the Arbiter setup. On macOS, `sh setup.sh` does the same. On Linux,
+install Paseo separately and run `sh setup.sh`. The launchers check Node.js first; Windows uses `winget` and macOS uses Homebrew
 when available. To check the Arbiter setup without reinstalling Paseo, use Node directly:
 
 ```text

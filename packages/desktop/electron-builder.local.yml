@@ -5,3 +5,10 @@ win:
     - target: nsis
       arch:
         - x64
+# No Apple Developer account: ad-hoc signed, so install-paseo.sh clears the quarantine flag.
+mac:
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+  target:
+    - dmg

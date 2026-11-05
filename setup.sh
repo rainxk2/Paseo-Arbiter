@@ -13,4 +13,10 @@ if ! node_ready; then
     exit 1
   fi
 fi
+if [ "$(uname -s)" = Darwin ]; then
+  case " $* " in
+    *" --check "*|*" --configure-only "*|*" --help "*) ;;
+    *) sh ./install-paseo.sh || { echo "Paseo installation failed. No agent settings were changed." >&2; exit 1; } ;;
+  esac
+fi
 exec node machinery/setup.mjs "$@"

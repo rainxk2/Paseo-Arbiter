@@ -6,7 +6,7 @@
 그대로 사용할 수 있습니다. 그 버튼으로 공식 업데이트를 설치하면 커스텀 빌드가 교체되므로
 `setup.cmd`를 다시 실행하세요. 이어서 **의존성 갱신 → 검사 → Runner 설치 → 계정·역할
 선택 → 플러그인 설치**가 진행됩니다. 저장소가 비공개이므로 GitHub 접근 권한이 필요하고,
-처음에는 GitHub 로그인 화면이 열릴 수 있습니다. Windows ARM64와 macOS/Linux는 Paseo를 별도로 설치하고
+처음에는 GitHub 로그인 화면이 열릴 수 있습니다. macOS는 `sh setup.sh`가 커스텀 Paseo까지 설치합니다. Windows ARM64와 Linux는 Paseo를 별도로 설치하고
 `sh setup.sh`를 실행합니다. Windows에서는 Node.js가 없거나 24보다
 오래됐을 때 `winget`으로 설치·갱신도 시도합니다. macOS는 Homebrew가 있으면 같은
 작업을 시도합니다. 기존 설치를 업데이트하는 방법은 맨 아래에 있습니다.
@@ -15,8 +15,8 @@
 ## 1. 처음 실행 전 사람이 할 일
 
 1. Windows x64에서는 Paseo를 미리 설치할 필요가 없습니다. `setup.cmd`가 저장소의
-   커스텀 0.12.0 설치 파일을 받고 설치·실행합니다. macOS/Linux에서는 Paseo 0.12.0을
-   먼저 설치하고 열어 두세요. Desktop이 자체 데몬을 실행합니다. 오래된 버전에서
+   커스텀 0.12.0 설치 파일을 받고 설치·실행합니다. macOS도 `setup.sh`가 같은 일을 합니다.
+   Linux에서는 Paseo 0.12.0을 먼저 설치하고 열어 두세요. Desktop이 자체 데몬을 실행합니다. 오래된 버전에서
    Runner만 설치하려면 `node machinery/setup.mjs --skip-plugin`을 사용하세요.
 2. 사용할 제공자 계정에 로그인하세요. 두 Codex 계정을 쓸 경우 스크립트가 Codex CLI가
    없으면 npm으로 설치하고, 기본 ChatGPT 브라우저 로그인과 별도 API 키 로그인을

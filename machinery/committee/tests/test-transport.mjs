@@ -394,6 +394,9 @@ section("resolvePaseoRuntime ??every derived runtime piece has a named refusal")
   try {
     const runtime = T.resolvePaseoRuntime({ cliPath: layout.cli, platform: "win32" });
     eq(runtime.exe, layout.exe, "runtime derives Paseo.exe from paseo.cmd");
+    const macRoot = path.join(path.sep, "Applications", "Paseo.app", "Contents");
+    const mac = T.resolvePaseoRuntime({ cliPath: path.join(macRoot, "Resources", "bin", "paseo"), platform: "darwin", existsSync: () => true });
+    eq(path.relative(macRoot, mac.exe), path.join("Frameworks", "Paseo Helper.app", "Contents", "MacOS", "Paseo Helper"), "on macOS the bridge runs through the Helper, like the bundled CLI");
     eq(runtime.runner, layout.runner, "runtime derives the unpacked node entrypoint runner");
     eq(runtime.cliRoot, layout.asar, "runtime derives app.asar as the CLI root");
     eq(runtime.daemonTarget, path.join(layout.asar, "node_modules", "@getpaseo", "cli", "dist", "utils", "daemon-target.js"), "runtime pins the 0.9.1 CLI target selector");

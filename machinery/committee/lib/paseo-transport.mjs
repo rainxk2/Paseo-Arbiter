@@ -106,7 +106,8 @@ export function resolvePaseoRuntime(input = {}) {
   const exe = platform === "win32"
     ? path.join(installRoot, "Paseo.exe")
     : platform === "darwin"
-      ? path.join(path.dirname(resources), "MacOS", "Paseo")
+      // The Helper, as the bundled CLI does: the main executable would start with app UI behavior.
+      ? path.join(path.dirname(resources), "Frameworks", "Paseo Helper.app", "Contents", "MacOS", "Paseo Helper")
       : path.join(installRoot, "Paseo");
   const asar = path.join(resources, "app.asar");
   const runner = path.join(resources, "app.asar.unpacked", "dist", "daemon", "node-entrypoint-runner.js");

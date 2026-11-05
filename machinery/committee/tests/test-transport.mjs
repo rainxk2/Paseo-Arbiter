@@ -1730,6 +1730,26 @@ section("awaitCompletion — a quiet idle agent is asked once before it is given
 // Every reading is injected. The night this guard was written for is reproduced here as two
 // numbers — 0.8 GB free of 15.92 — rather than as pressure, so the check that matters runs on any
 // machine, at any memory level, in microseconds.
+section("availableMemoryBytes — macOS counts reclaimable pages, as Windows availability does");
+{
+  const sample = [
+    "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+    "Pages free:                                     4900.",
+    "Pages active:                                 115380.",
+    "Pages inactive:                               114162.",
+    "Pages speculative:                               311.",
+    "Pages wired down:                              96886.",
+    "Pages purgeable:                                4284.",
+  ].join("\n");
+  const sampleBytes = (4900 + 114162 + 311 + 4284) * 16384;
+  eq(T.parseVmStatAvailableBytes(sample), sampleBytes, "free, inactive, speculative and purgeable pages count; active and wired do not");
+  eq(T.parseVmStatAvailableBytes("garbage"), null, "unreadable vm_stat output is not a reading");
+  eq(T.parseVmStatAvailableBytes(sample.replace(/Pages purgeable.*/, "")), null, "a missing page class is not a reading");
+  eq(T.availableMemoryBytes({ platform: "darwin", readVmStat: () => sample }), sampleBytes, "macOS reads vm_stat");
+  eq(T.availableMemoryBytes({ platform: "win32", readVmStat: () => { throw new Error("must not be called"); } }) > 0, true, "other platforms never call vm_stat");
+  eq(T.availableMemoryBytes({ platform: "darwin", readVmStat: () => { throw new Error("no vm_stat"); } }) > 0, true, "a failed vm_stat falls back instead of throwing");
+}
+
 section("assertMemoryHeadroom — the freeze reproduced as numbers");
 {
   const GB = 1024 * 1024 * 1024;

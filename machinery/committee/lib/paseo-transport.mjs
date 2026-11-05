@@ -7,7 +7,7 @@
 // Imported by absolute path from `~/.committee/lib/`, so a skill installed into several provider
 // homes still shares exactly one copy.
 
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { freemem, homedir, totalmem } from "node:os";
 import path from "node:path";
@@ -461,7 +461,36 @@ export async function staggerSameProvider(provider, { ms = SPAWN_STAGGER_MS } = 
 // Measured here: freemem 7134 MB against `\Memory\Available MBytes` 7071, while `\Memory\Free &
 // Zero Page List` was 1429. A brake built on the free list would refuse launches on a healthy
 // machine holding 5.5 GB of reclaimable cache, and it is availability the incident was measured in.
+//
+// On macOS `os.freemem()` IS the free list: 72 MB measured on an 8 GB Mac with 1.9 GB reclaimable.
+// There, availability is read from vm_stat: free, inactive, speculative and purgeable pages.
 const MB = 1024 * 1024;
+
+/** The bytes vm_stat reports as free or reclaimable, or null when the text cannot be read. */
+export function parseVmStatAvailableBytes(text) {
+  const pageSize = Number(/page size of (\d+) bytes/.exec(text)?.[1]);
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return null;
+  let pages = 0;
+  for (const name of ["free", "inactive", "speculative", "purgeable"]) {
+    const count = Number(new RegExp(`^Pages ${name}:\\s+(\\d+)\\.`, "m").exec(text)?.[1]);
+    if (!Number.isFinite(count)) return null;
+    pages += count;
+  }
+  return pages * pageSize;
+}
+
+/** What the brake compares against its floor. A failed macOS reading falls back to the free list, which only refuses more. */
+export function availableMemoryBytes({
+  platform = process.platform,
+  readVmStat = () => execFileSync("/usr/bin/vm_stat", { encoding: "utf8", timeout: 5000 }),
+} = {}) {
+  if (platform !== "darwin") return freemem();
+  try {
+    return parseVmStatAvailableBytes(readVmStat()) ?? freemem();
+  } catch {
+    return freemem();
+  }
+}
 
 // The floor is what must still be free AFTER the launch under consideration.
 //
@@ -860,7 +889,7 @@ export function assertMemoryHeadroom({
   if (limits.state === "off") {
     return { ok: true, state: "off", skipped: true, provider: provider || null, freeMb: null, reserveMb: 0, requiredMb: 0 };
   }
-  const free = Number.isFinite(freeBytes) ? freeBytes : freemem();
+  const free = Number.isFinite(freeBytes) ? freeBytes : availableMemoryBytes();
   const total = Number.isFinite(totalBytes) ? totalBytes : totalmem();
   const freeMb = Math.floor(free / MB);
   const totalMb = Math.floor(total / MB);
@@ -946,7 +975,7 @@ export async function awaitMemoryHeadroom({
   attempts,
   pollMs,
   onBlocked = null,
-  read = () => ({ freeBytes: freemem(), totalBytes: totalmem() }),
+  read = () => ({ freeBytes: availableMemoryBytes(), totalBytes: totalmem() }),
   inFlight = readInFlightMb,
   grant = noteLaunchGranted,
   sleepFn = sleep,

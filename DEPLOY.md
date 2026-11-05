@@ -7,12 +7,12 @@ identical (md5) across all mirrors at that moment, apart from the gap noted belo
 
 ## Map: repo → live
 
-| Repo path | Live path(s) |
-| --------- | ------------ |
-| `machinery/committee/lib/*.mjs` (all four: transport plus `fast-launch-entry.mjs`, `paseo-fast-launch.mjs`, and `fast-launch-protocol.mjs`) | `~/.committee/lib/*.mjs` (transport plus the three fast-launch files) |
-| `machinery/committee/tests/**` | `~/.committee/tests/**` |
-| `machinery/committee/config/{seats,roles,loop}.json` (+ `.example`, `.expensive` variants) | Seeded under `~/.committee/` only when absent, unless `--no-configs` is set; existing live settings are preserved |
-| `machinery/skills/<name>/**` | `~/.claude/skills/<name>/**`, `~/.codex/skills/<name>/**`, `~/.agents/skills/<name>/**` — **all three mirrors** |
+| Repo path                                                                                                                                   | Live path(s)                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `machinery/committee/lib/*.mjs` (all four: transport plus `fast-launch-entry.mjs`, `paseo-fast-launch.mjs`, and `fast-launch-protocol.mjs`) | `~/.committee/lib/*.mjs` (transport plus the three fast-launch files)                                                                                          |
+| `machinery/committee/tests/**`                                                                                                              | `~/.committee/tests/**`                                                                                                                                        |
+| `machinery/committee/config/{seats,roles,loop}.json` (+ `.example`, `.expensive` variants)                                                  | Seeded under `~/.committee/` only when absent, unless `--no-configs` is set, which installs only the `.example` variants; existing live settings are preserved |
+| `machinery/skills/<name>/**`                                                                                                                | `~/.claude/skills/<name>/**`, `~/.codex/skills/<name>/**`, `~/.agents/skills/<name>/**` — **all three mirrors**                                                |
 
 Deployment must install every selected skill to **all three** mirrors, creating any missing skill
 directory. (`~/.agents/skills/committee-member/` was absent at assembly on 2026-08-25; it has
@@ -61,15 +61,15 @@ without writing. See [README.md](README.md) for first-time setup and MIGRATE.md 
   default and the `.example`/`.expensive` variants; they flow live only on a fresh machine that has
   no `~/.committee` yet, unless `--no-configs` was selected, and even then file-by-file, never over
   an existing file. The md5 rule
-  above deliberately does not apply to this row: these files are *expected* to differ.
+  above deliberately does not apply to this row: these files are _expected_ to differ.
 - **`~/.committee/limits.json` is operator state and is not part of that row.** It is the memory
   brake's optional override file — `{"memory": {"minFreeMb": 3072, "minFreePct": 15, "reserveMb":
-  {"claude": 768, "codex": 512}, "enabled": true}}` — and **absent is the intended normal state**,
+{"claude": 768, "codex": 512}, "enabled": true}}` — and **absent is the intended normal state**,
   because the defaults compiled into the transport are themselves the guard. Nothing seeds it, no
   deploy writes it, and `install.mjs` does not know about it. It is a separate file rather than a
   key in the config row because memory is one machine-level fact shared by all three runners, and
   because it answers a different question from the row: the row says who runs, this says what the
-  machine can carry. It is also the surface that takes effect on a *running* machine — a runner is
+  machine can carry. It is also the surface that takes effect on a _running_ machine — a runner is
   a grandchild of the Paseo daemon and inherits the environment the daemon started with, so the
   `COMMITTEE_*` variables reach a hand-run runner but not one the daemon spawned, and the machinery
   may never restart the daemon.
@@ -79,6 +79,7 @@ without writing. See [README.md](README.md) for first-time setup and MIGRATE.md 
   `node machinery/install.mjs --sync-configs` restores them after backing up the old live files under
   `~/.committee/config-backup/`. Transfer these files privately only after checking that provider
   IDs refer to the same account types on both machines. A plain install never overwrites live settings.
+
 - **Deploy skills before tests.** The new tests exercise functions lifted out of the new runners;
   run against an old runner they crash rather than fail (`lift(...)` finds nothing and throws), so
   a tests-first partial deploy leaves the live gate red and unreadable. Skills-first is the safe

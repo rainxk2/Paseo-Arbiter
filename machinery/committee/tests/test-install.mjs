@@ -452,6 +452,9 @@ try {
   assertSkillMirrors(home, ponytailSkills, [".claude", ".codex", ".agents"], true);
   assert.equal(existsSync(skill("orchestration")), false);
   assert.equal(existsSync(path.join(home, ".committee", "seats.json")), false);
+  // A code-only install still carries the examples the skills name and the deployed tests read.
+  assert.ok(existsSync(path.join(home, ".committee", "seats.example.json")));
+  assert.equal(existsSync(path.join(home, ".committee", "roles.example.json")), false);
 
   rmSync(skill("i-have-adhd"));
   const orchestration = run("--modules", "orchestration", "--no-configs");
@@ -461,6 +464,8 @@ try {
   assert.ok(existsSync(skill("orchestration-role")));
   assertSkillMirrors(home, ponytailSkills, [".claude", ".codex", ".agents"], true);
   assert.equal(existsSync(skill("arbiter-loop")), false);
+  assert.ok(existsSync(path.join(home, ".committee", "roles.example.json")));
+  assert.equal(existsSync(path.join(home, ".committee", "roles.json")), false);
 
   const loop = run("--modules", "loop", "--no-configs");
   assert.equal(loop.status, 0, loop.stdout + loop.stderr);

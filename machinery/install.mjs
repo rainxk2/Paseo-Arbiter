@@ -16,7 +16,8 @@
 //   --home <dir>      install under <dir> instead of the user's home (for tests and dry installs).
 //   --modules LIST    install selected modules; loop includes committee and orchestration.
 //                     Omit for all three modules.
-//   --no-configs      install code only; configure seats/roles/loop in the plugin on this machine.
+//   --no-configs      install code and example configs only; configure seats/roles/loop in the
+//                     plugin on this machine.
 //   --with-configs D  seed configs from directory D (an export of another machine's ~/.committee)
 //                     instead of the tracked copies — still only where a file is absent.
 //   --force-configs   with --with-configs: overwrite existing configs. Never the default.
@@ -257,6 +258,16 @@ console.log(NO_CONFIGS ? "4) configs skipped (--no-configs)" :
 if (!NO_CONFIGS && !existsSync(CONFIG_SOURCE)) {
   console.error(`  config source does not exist: ${CONFIG_SOURCE}`);
   process.exit(2);
+}
+// Examples are documentation, not settings: the skills and the deployed tests read them, so a
+// code-only install still needs them.
+if (NO_CONFIGS) {
+  for (const name of [
+    ...(MODULES.has("committee") ? ["seats.example.json"] : []),
+    ...(MODULES.has("orchestration") ? ["roles.example.json"] : []),
+  ]) {
+    place(path.join(CONFIG_SOURCE, name), path.join(HOME, ".committee", name), `.committee/${name}`);
+  }
 }
 for (const name of NO_CONFIGS ? [] : readdirSync(CONFIG_SOURCE).filter((n) =>
   /^(seats|roles|loop)(\.[a-z]+)?\.json$/.test(n) && LIVE_CONFIGS.some((live) => n.startsWith(live.slice(0, -5) + ".")))) {

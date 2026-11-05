@@ -39,24 +39,31 @@ if [ -z "$dmg" ]; then
   esac
   asset="Paseo-$version-$arch.dmg"
   expected=$(awk -v name="$asset" '$2 == name { print tolower($1) }' installer.sha256)
-  [ -n "$expected" ] || { echo "Missing SHA-256 checksum for $asset in installer.sha256" >&2; exit 1; }
+  if [ -n "$expected" ]; then
+    if ! command -v gh >/dev/null 2>&1; then
+      command -v brew >/dev/null 2>&1 || {
+        echo 'GitHub CLI is required. Install it from https://cli.github.com/ and retry.' >&2
+        exit 1
+      }
+      brew install gh
+    fi
+    if ! gh auth status --hostname github.com >/dev/null 2>&1; then
+      echo 'Sign in to GitHub to download the installer from this private repository.'
+      gh auth login --hostname github.com --git-protocol https --web
+    fi
 
-  if ! command -v gh >/dev/null 2>&1; then
-    command -v brew >/dev/null 2>&1 || {
-      echo 'GitHub CLI is required. Install it from https://cli.github.com/ and retry.' >&2
-      exit 1
-    }
-    brew install gh
+    gh release download "$tag" --repo "$repo" --pattern "$asset" --dir "$work"
+    dmg="$work/$asset"
+    actual=$(shasum -a 256 "$dmg" | awk '{ print $1 }')
+    [ "$actual" = "$expected" ] || { echo "Installer checksum mismatch for $asset." >&2; exit 1; }
+  else
+    # shortcut: no macOS build is published yet, so build this checkout; drop once a release has one.
+    echo "No published macOS build. Building Paseo from this checkout; this can take a while."
+    ONNXRUNTIME_NODE_INSTALL=skip npm ci
+    ONNXRUNTIME_NODE_INSTALL=skip CSC_IDENTITY_AUTO_DISCOVERY=false NODE_OPTIONS=--max-old-space-size=8192 \
+      npm run build:desktop -- --publish never --mac "--$arch" --config electron-builder.local.yml
+    dmg="packages/desktop/release/$asset"
   fi
-  if ! gh auth status --hostname github.com >/dev/null 2>&1; then
-    echo 'Sign in to GitHub to download the installer from this private repository.'
-    gh auth login --hostname github.com --git-protocol https --web
-  fi
-
-  gh release download "$tag" --repo "$repo" --pattern "$asset" --dir "$work"
-  dmg="$work/$asset"
-  actual=$(shasum -a 256 "$dmg" | awk '{ print $1 }')
-  [ "$actual" = "$expected" ] || { echo "Installer checksum mismatch for $asset." >&2; exit 1; }
 fi
 
 # Paseo keeps its daemon running while the window is closed, and installing over a running bundle

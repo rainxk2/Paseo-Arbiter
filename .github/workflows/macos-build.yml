@@ -14,8 +14,6 @@ on:
         options:
           - arm64
           - x64
-  push:
-    branches: [feat/macos-support]
 
 permissions:
   contents: read

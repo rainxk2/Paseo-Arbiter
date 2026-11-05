@@ -1,0 +1,87 @@
+name: macOS build
+
+# Builds the custom Paseo for macOS, then proves it on a real Mac: installs it the way setup.sh does,
+# runs its CLI and the launch bridge's self-check, and runs the Arbiter tests. The dmg is kept as a
+# workflow artifact; publishing it to a release is a separate, manual step.
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Mac to build for"
+        required: true
+        default: "arm64"
+        type: choice
+        options:
+          - arm64
+          - x64
+  push:
+    branches: [feat/macos-support]
+
+permissions:
+  contents: read
+
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+
+jobs:
+  build:
+    runs-on: ${{ (github.event.inputs.arch || 'arm64') == 'x64' && 'macos-15-intel' || 'macos-14' }}
+    timeout-minutes: 90
+    env:
+      ARCH: ${{ github.event.inputs.arch || 'arm64' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: node scripts/npm-retry.mjs ci
+
+      - name: Build the app
+        env:
+          EP_GH_IGNORE_TIME: true
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          # Starts the packaged app once before packaging finishes.
+          PASEO_DESKTOP_SMOKE: "1"
+          PASEO_DESKTOP_SMOKE_ARTIFACT_DIR: ${{ runner.temp }}/desktop-smoke
+          # Metro's workers run out of heap on the generated validator with the default size.
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: npm run build:desktop -- --publish never --mac "--$ARCH" --config electron-builder.local.yml
+
+      - name: Keep the disk image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: paseo-macos-${{ env.ARCH }}
+          path: packages/desktop/release/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Keep smoke diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-smoke-${{ env.ARCH }}
+          path: ${{ runner.temp }}/desktop-smoke
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Install the way setup.sh does
+        run: |
+          sh install-paseo.sh --no-launch --dmg "$(ls packages/desktop/release/*.dmg)"
+          codesign --verify --deep --strict /Applications/Paseo.app
+          /Applications/Paseo.app/Contents/Resources/bin/paseo --version
+
+      - name: Check the launch bridge against the installed app
+        run: |
+          node --input-type=module -e "
+            const { checkFastBridge } = await import('$PWD/machinery/committee/lib/paseo-fast-launch.mjs');
+            const result = await checkFastBridge();
+            console.log(JSON.stringify(result));
+            if (!result.ok) process.exit(1);
+          "
+
+      - name: Run the Arbiter tests
+        run: node machinery/committee/tests/run-all.mjs

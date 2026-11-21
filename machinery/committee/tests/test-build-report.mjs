@@ -11,12 +11,14 @@ import { TEST_ROOTS } from "./test-roots.mjs";
 
 const script = path.join(TEST_ROOTS.skills, "orchestration", "build-report.mjs");
 const run = mkdtempSync(path.join(os.tmpdir(), "build-report-test-"));
+// A scene drawn the way the operator does not want it: straight lines (roughness 0) and Helvetica
+// (font 2). The build must turn both back into the hand-drawn look.
 const base = {
   angle: 0, strokeColor: "#1e1e1e", backgroundColor: "transparent", fillStyle: "solid", strokeWidth: 2,
-  strokeStyle: "solid", roughness: 1, opacity: 100, groupIds: [], frameId: null, index: null, roundness: null,
+  strokeStyle: "solid", roughness: 0, opacity: 100, groupIds: [], frameId: null, index: null, roundness: null,
   seed: 7, version: 1, versionNonce: 7, isDeleted: false, boundElements: null, updated: 1, link: null, locked: false,
 };
-const label = { ...base, type: "text", fontSize: 20, fontFamily: 5, textAlign: "center", verticalAlign: "middle", autoResize: true, lineHeight: 1.25 };
+const label = { ...base, type: "text", fontSize: 20, fontFamily: 2, textAlign: "center", verticalAlign: "middle", autoResize: true, lineHeight: 1.25 };
 const scene = {
   type: "excalidraw",
   version: 2,
@@ -48,7 +50,7 @@ const pngSize = (f) => {
 };
 
 try {
-  const built = spawnSync(process.execPath, [script, run, "--video", "2=demo.webm"], { encoding: "utf8" });
+  const built = spawnSync(process.execPath, [script, run, "--pr", "12", "--video", "2=demo.webm", "--pr", "3"], { encoding: "utf8" });
   if (built.status === 2) {
     assert.equal(readFileSync(html, "utf8"), page, "a report that could not be built leaves its working files");
     assert.ok(!existsSync(out), "  and writes nothing");
@@ -57,11 +59,12 @@ try {
     assert.equal(built.status, 0, built.stderr);
     assert.deepEqual(
       readdirSync(out).sort(),
-      ["report.pdf", "report_1.png", "report_2.png", "report_3.png", "vreport_2.webm"],
-      "one picture per task and one for the diagram, no picture for the title, the PDF, and the video for part 2",
+      ["report-pr_3_12.pdf", "report_1.png", "report_2.png", "report_3.png", "vreport_2.webm"],
+      "one picture per task and one for the diagram, no picture for the title, the PDF named after its pull requests smallest first, and the video for part 2",
     );
-    const pdf = readFileSync(path.join(out, "report.pdf")).toString("latin1");
+    const pdf = readFileSync(path.join(out, "report-pr_3_12.pdf")).toString("latin1");
     assert.ok(pdf.startsWith("%PDF-"), "the PDF is a PDF");
+    assert.ok(pdf.includes("Excalifont"), "the diagram's text is in the handwriting font even though the scene asked for Helvetica");
     assert.equal((pdf.match(/\/Type\s*\/Page[^s]/g) || []).length, 3, "the PDF has one page per part");
     // Pictures are 2 device pixels per CSS pixel; a PDF page is 0.75pt per CSS pixel.
     const boxes = [...pdf.matchAll(/\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]/g)].map((m) => [Number(m[1]), Number(m[2])]);
@@ -72,6 +75,11 @@ try {
     });
     assert.equal(readFileSync(path.join(out, "vreport_2.webm"), "utf8"), "not really a video", "the video is copied as given");
     assert.ok(!existsSync(html) && !existsSync(sceneFile), "the two working files are removed");
+
+    writeFileSync(sceneFile, JSON.stringify(scene));
+    writeFileSync(html, page);
+    assert.equal(spawnSync(process.execPath, [script, run]).status, 0, "a rebuild without pull requests succeeds");
+    assert.deepEqual(readdirSync(out).filter((n) => n.endsWith(".pdf")), ["report.pdf"], "  and replaces the named PDF with report.pdf");
 
     writeFileSync(sceneFile, JSON.stringify(scene));
     writeFileSync(html, page.replace("shot.png", "gone.png"));

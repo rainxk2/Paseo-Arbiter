@@ -1452,7 +1452,10 @@ export function readAgentState(text) {
   const o = parseJsonObject(text);
   if (!o) return { status: null, error: "unparsable" };
   if (o.error) return { status: null, error: String(o.error.code || o.error.message || "error") };
-  const s = o.Status || o.status;
+  // Paseo 0.12.0 keeps Status "running" while a request waits and lists it under PendingPermissions;
+  // callers only know the status, so a waiting request is reported as "permission".
+  const pending = o.PendingPermissions || o.pendingPermissions;
+  const s = Array.isArray(pending) && pending.length > 0 ? "permission" : o.Status || o.status;
   return typeof s === "string" ? { status: s, error: null } : { status: null, error: "no_status" };
 }
 

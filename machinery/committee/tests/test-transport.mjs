@@ -603,6 +603,12 @@ section("readAgentState — the three ways a status can be absent");
   eq(missing.error, "INSPECT_FAILED", "  and names why");
   eq(T.readAgentState("").error, "unparsable", "unparsable output is distinguished from an error object");
   eq(T.readAgentState('{"Name":"x"}').error, "no_status", "an object without Status is distinguished too");
+  eq(
+    T.readAgentState('{"Status":"running","PendingPermissions":[{"id":"p1","tool":"Bash"}]}').status,
+    "permission",
+    "a running agent with a waiting request reports permission",
+  );
+  eq(T.readAgentState('{"Status":"running","PendingPermissions":[]}').status, "running", "  and an empty list changes nothing");
 }
 
 // ---------------------------------------------------------------- inspectAgent

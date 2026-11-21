@@ -29,8 +29,8 @@ merges, and the final outcome. API workers inspect code, run tests, reproduce fa
 they find, and inspect images. The Orchestrator checks **whether the evidence covers the request**
 and runs the task's test commands once after the reviews pass (see Acceptance), not the work again.
 
-Apart from that one test run, do not rerun tests, reopen diffs, inspect screenshots, browse the
-application, or re-read full worker transcripts after reviews. Do not personally act as a third reviewer. Open narrow
+Apart from that one test run and the final report's pictures, do not rerun tests, reopen diffs,
+inspect screenshots, browse the application, or re-read full worker transcripts after reviews. Do not personally act as a third reviewer. Open narrow
 supporting evidence only for a material ambiguity that a focused API follow-up cannot resolve.
 Missing evidence normally goes back to an API worker, not to the subscription lead to recreate.
 
@@ -72,6 +72,11 @@ Split independent work into tasks; overlapping changes must be sequenced. One ta
 and one worktree, named by the existing runner as `rNNN-tNNN`. Write `tasks/tNNN/brief.md` with a
 short Title Case heading, goal, known relevant paths, constraints, and a concrete definition of done.
 Carry context, not micromanaged implementation instructions. Unknown paths call for a Finder query.
+
+Run independent tasks in parallel whenever possible to shorten the run: dispatch their Implementers,
+and later their reviews, at the same time instead of one after another. Memory is the limit: when
+the runner refuses a launch with `memory_low`, wait for running work to finish or launch fewer at
+once. Overlapping tasks are still sequenced, never parallel.
 
 Permit and require targeted implementer self-tests before handoff. They are not independent
 approval. Do not request repeated broad self-audits. Require a committed, clean worktree before review.
@@ -123,6 +128,20 @@ one runs you cannot answer the operator's messages. If no message arrives and yo
 run `node RUNNER --status` once. A worker's own permission requests are answered by the runner:
 a request from an Implementer or a fixing Reviewer is approved unless it would damage the machine, and a destructive one
 ends the role as `blocked_on_permission` for the operator.
+
+**Safety check every 10 minutes.** The runner can miss a waiting request, so you are the backup.
+Before the first dispatch, create one heartbeat and record its id in `decisions.md`:
+
+```text
+paseo heartbeat create --cron "*/10 * * * *" --expires-in 24h --name "orchestration check" "Orchestration safety check: do the 10-minute check from the orchestration skill, then end your turn."
+```
+
+Each time it fires, run `paseo permit ls --json` once. For every request from an Implementer or
+Reviewer this run launched, run `paseo permit allow AGENT_ID REQUEST_ID` unless the command would
+damage the machine; leave a destructive one pending and tell the operator. If a role should have
+ended and no runner message came, run `node RUNNER --status` once. Then end your turn: one check
+per beat, never a loop. Delete the heartbeat (`paseo heartbeat delete ID`) before writing
+`outcome.md`.
 
 The checker reads the recorded `.worktree`, verifies a clean commit, binds the policy and brief to
 it, and runs **review rounds** with no lead turn between them:
@@ -240,6 +259,61 @@ Default cleanup keeps the branch, worktree, and workspace. Do not add `--archive
 operator request. Do not edit `.workspace.json`. Preserve unresolved worktrees as evidence.
 For cleanup failures, lifecycle details, and terminal-file formats, read
 [operations.md](references/operations.md) **only when needed**. Do not load it as startup context.
+
+**Final report.** Every run, whatever its status, ends with three things in the run directory:
+`outcome.md`, `report/report.pdf`, and `report/report_1.png`, `report_2.png`, and so on (one picture
+per task in order, then the diagram; the PDF has the same parts, one per page). A task may also get
+a video, `report/vreport_N` (see Video below). Before `outcome.md`, build the report yourself. Do not hand it to a
+worker: you know the whole run. Write it in the language the operator speaks in this run (Korean
+operator, Korean report; English operator, English report). A Korean report is written in 음슴체,
+short note endings such as "구매함", "유지됨", "추가했음", never "~습니다" or "~해요". This is the one time you open evidence
+pictures, and only the ones you put in the report. Write two working files in the run directory:
+
+- `report.html`: the page the PDF and the pictures are made from. One `<section>` per task saying
+  what was asked, what changed and the result, with the one to three pictures from that task's
+  existing evidence that show it best (relative paths, no new screenshots, evidence files
+  untouched). After the last task, an empty `<div id="diagram"></div>`: the diagram comes last.
+  No title, opening or closing: only the task sections and the diagram are kept. The operator gets
+  no HTML, so put everything in the sections themselves: no link to the diagram or to any file in
+  the run directory.
+  Look at each picture, then give it a circle around the thing to look at, in the colour that
+  stands out most against that picture, and a one-line caption saying what the circle shows. Draw
+  the circle as an overlay, never into the image:
+
+  ```html
+  <div style="position:relative;display:inline-block">
+    <img src="tasks/t001/evidence/shot.png" style="display:block;max-width:100%">
+    <div style="position:absolute;left:62%;top:40%;width:14%;aspect-ratio:1;transform:translate(-50%,-50%);border:4px solid #ff00ff;border-radius:50%"></div>
+  </div>
+  ```
+
+  `left` and `top` are the circle's centre in percent of the picture's width and height; `width`
+  is its diameter in percent of the picture's width.
+- `report.excalidraw`: one diagram explaining the whole run, what was built and how the parts
+  connect, made with the builder described in `~/.claude/skills/excalidraw/SKILL.md`.
+
+Then build the report with the adjacent `build-report.mjs`, one command, never by hand. It needs a
+connection and Edge or Chrome:
+
+```text
+node BUILD RUNDIR
+```
+
+It draws the diagram into the page, writes `report/report.pdf` and the numbered pictures, and
+removes the two working files. Link `report/report.pdf` from `outcome.md`. A report that fails does
+not change the run's status: say so in `outcome.md` and finish.
+
+**Video.** A video is optional. Ask for one when the operator requested video, or when you judge
+that watching the thing work will help the operator understand what was made (interaction,
+movement, animation, sound). Say so in the task's brief: the Reviewer records a short screen
+recording (webm or mp4) of the finished behaviour into its evidence directory. It is extra
+evidence, never a required check, so a recording that cannot be made does not block acceptance.
+Give each recording to the build with the number of its task's part, and it lands in
+`report/vreport_N` beside `report_N.png`:
+
+```text
+node BUILD RUNDIR --video 2=tasks/t002/evidence-review-1-a1/demo.webm
+```
 
 Write exactly one `outcome.md`. Its first line after the title is bare `status: shipped`,
 `status: escalated`, `status: failed-procedural`, or `status: stopped`. Shipped means reviewed,

@@ -1952,6 +1952,27 @@ section("the in-flight ledger — what freemem cannot see yet");
 // ---------------------------------------------------------------- runtime reclamation
 
 section("deleteAgent — the only operation that frees a runtime, and its two traps");
+section("archiveAgent — a finished role leaves the active list, best effort");
+{
+  const id = "04b20d64-1111-2222-3333-444455556666";
+  let vector = null;
+  const archived = await T.archiveAgent(id, {
+    run: async (args) => { vector = args; return { code: 0, out: JSON.stringify({ agentId: id, status: "archived", archivedAt: "2026-11-29T00:00:00.000Z" }), err: "" }; },
+  });
+  eq(archived.status, "archived", "an archive the CLI confirms is archived");
+  eq(JSON.stringify(vector), JSON.stringify(["archive", id, "--force", "--json"]), "  forced, because a role seals its output before its last turn ends");
+  for (const err of [
+    JSON.stringify({ error: { code: "AGENT_ALREADY_ARCHIVED", message: "Agent 04b20d6 is already archived" } }),
+    JSON.stringify({ error: { code: "AGENT_NOT_FOUND", message: "Agent not found: 04b20d64" } }),
+  ]) {
+    eq((await T.archiveAgent(id, { run: async () => ({ code: 1, out: "", err }) })).status, "already", "an agent already archived or gone counts as done");
+  }
+  eq((await T.archiveAgent(id, { run: async () => ({ code: 1, out: "", err: "daemon unreachable" }) })).status, "error", "any other failure is named");
+  let calls = 0;
+  eq((await T.archiveAgent("--all", { run: async () => { calls += 1; return {}; } })).reason, "not_an_agent_id", "a flag never reaches the CLI as an id");
+  eq(calls, 0, "  and spends no CLI call");
+}
+
 {
   const ok = { code: 0, out: JSON.stringify({ deletedCount: 1, agentIds: ["04b20d64-1111-2222-3333-444455556666"] }), err: "" };
   let vector = null;

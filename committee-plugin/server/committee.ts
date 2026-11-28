@@ -275,7 +275,7 @@ const SLOTS = [
     file: "roles",
     objectKey: "reviewer",
     prefix: "independent",
-    label: "Cross-review",
+    label: "Cross-Reviewer",
     note: "A fresh Reviewer session checks the same change and is told not to read the first review. The same provider and model are allowed.",
   },
   {

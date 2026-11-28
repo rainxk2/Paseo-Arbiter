@@ -204,7 +204,11 @@ async function build() {
     proc.kill();
     await sleep(300);
     rmSync(page, { force: true });
-    rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    // The browser's helper processes can hold the temp profile for a while after it is killed; a
+    // leftover temp folder is harmless, so it must not fail a report that was already written.
+    try {
+      rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {}
   }
 }
 

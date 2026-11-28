@@ -41,7 +41,7 @@ const {
   resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
   lastJsonObject, inspectAgent, readAgentState, findAgentByLabels, outputState, awaitCompletion,
   parseDuration, staggerSameProvider, assertFastMode,
-  awaitMemoryHeadroom, deleteAgent, exportAgentTranscript, newestMtimeUnder, IDLE_GRACE_MS,
+  awaitMemoryHeadroom, deleteAgent, archiveAgent, exportAgentTranscript, newestMtimeUnder, IDLE_GRACE_MS,
   resolvePendingPermissions,
 } = T;
 
@@ -1328,7 +1328,8 @@ async function modeRun(o) {
   if (o.role === "reviewer" && o.round !== undefined) dispatchLabels.push(`round=${o.round}`);
   const nonce = randomUUID();
   const launchLabels = [...dispatchLabels, `nonce=${nonce}`];
-  const roleTitle = o.role.charAt(0).toUpperCase() + o.role.slice(1);
+  // The second reviewer is the Cross-Reviewer, so the operator can tell the two apart in Paseo.
+  const roleTitle = o.role === "reviewer" && o.independent ? "Cross-Reviewer" : o.role.charAt(0).toUpperCase() + o.role.slice(1);
   const titleAttempt = attemptSuffix(o.attempt).replace(/^-a/, " A").toUpperCase();
   const titleRound = o.role === "reviewer" && o.round !== undefined ? ` R${o.round}` : "";
   const title = `Orchestration ${runLabel.toUpperCase()} ${roleTitle} ${String(o.task).toUpperCase()}${titleAttempt}${titleRound}`;
@@ -1694,6 +1695,9 @@ async function modeRun(o) {
     });
   }
 
+  // A role whose output is sealed is finished: archive it so finished workers do not pile up in
+  // Paseo. Failed roles stay visible for the operator. Best effort; it never changes the result.
+  const archived = status === "complete" && agentId && archiveAgent ? (await archiveAgent(agentId).catch(() => null))?.status : null;
   return withReworkWarning({
     result: status === "complete" ? "success" : "failure",
     role: o.role,
@@ -1703,6 +1707,7 @@ async function modeRun(o) {
     agentId,
     provider,
     ...(blocked ? { blocker: blockerFile } : {}),
+    ...(archived ? { archived } : {}),
   });
 }
 

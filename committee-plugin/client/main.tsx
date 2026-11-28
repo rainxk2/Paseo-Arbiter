@@ -1162,9 +1162,9 @@ function Settings({
 
   // The Arbiter is the chat that types /committee or /arbiter-loop; its loop.json slot only matters
   // to a detached driver started by hand, so it is not offered here.
-  const slots = (settings.data?.slots ?? []).filter(
-    (s) => s.group === group && s.key !== "arbiter",
-  );
+  const slots = (settings.data?.slots ?? [])
+    .filter((s) => s.group === group && s.key !== "arbiter")
+    .sort((a, b) => slotOrder(a.key) - slotOrder(b.key));
   const providers = (cat.data?.providers ?? []) as ProviderInfo[];
 
   return (
@@ -1233,6 +1233,12 @@ function Settings({
     </View>
   );
 }
+// The Orchestration tab lists its roles in the operator's order; any other slot keeps its place.
+const SLOT_ORDER = ["orchestrator", "implementer", "reviewer", "reviewer.independent", "finder"];
+const slotOrder = (key: string) => {
+  const i = SLOT_ORDER.indexOf(key);
+  return i === -1 ? SLOT_ORDER.length : i;
+};
 // ---------------------------------------------------------------- surface
 
 export function MainSurface({ theme, layout }: PluginSurfaceProps) {

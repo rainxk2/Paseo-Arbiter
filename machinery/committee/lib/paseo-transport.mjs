@@ -1160,6 +1160,32 @@ export async function deleteAgent(agentId, { timeoutMs = REAP_TIMEOUT_MS, run = 
 }
 
 /**
+ * Archives a finished agent so it leaves Paseo's active list; its timeline and its worktree stay
+ * (only Paseo's separate autoArchive mode removes a worktree). `--force` because a role seals its
+ * output before its last turn ends. Best effort: never throws, and an agent that is already
+ * archived or gone counts as done.
+ *
+ * Returns `{ status: "archived" | "already" | "error", agentId, ... }`.
+ */
+export async function archiveAgent(agentId, { timeoutMs = REAP_TIMEOUT_MS, run = runPaseo } = {}) {
+  const id = typeof agentId === "string" ? agentId.trim() : "";
+  if (!isReapableAgentId(id)) {
+    return { status: "error", reason: "not_an_agent_id", agentId: id ? id.slice(0, 60) : null };
+  }
+  const result = await run(["archive", id, "--force", "--json"], { timeoutMs });
+  const text = `${(result && result.out) || ""}\n${(result && result.err) || ""}`;
+  if (result && (result.timedOut === true || result.reason === "launch_timeout")) {
+    return { status: "error", reason: "launch_timeout", agentId: id };
+  }
+  if (/\bAGENT_ALREADY_ARCHIVED\b|already archived|\bAGENT_NOT_FOUND\b|agent not found/i.test(text)) {
+    return { status: "already", agentId: id };
+  }
+  const payload = parseJsonObject(result && result.out ? result.out : "");
+  if (result && result.code === 0 && payload && payload.status === "archived") return { status: "archived", agentId: id };
+  return { status: "error", reason: "archive_failed", agentId: id, code: result && result.code, err: ((result && result.err) || "").slice(0, 400) };
+}
+
+/**
  * Writes an agent's timeline to a file BEFORE anything deletes it.
  *
  * `paseo logs` prints a curated human transcript on stdout. Capture that text without requesting

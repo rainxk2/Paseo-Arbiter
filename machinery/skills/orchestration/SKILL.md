@@ -120,7 +120,9 @@ you a Paseo message such as `[runner] implementer for t001 (attempt 1) finished:
 one runs you cannot answer the operator's messages. If no message arrives and you need the state,
 run `node RUNNER --status` once. A worker's own permission requests are answered by the runner:
 a request from an Implementer or a fixing Reviewer is approved unless it would damage the machine, and a destructive one
-ends the role as `blocked_on_permission` for the operator.
+ends the role as `blocked_on_permission` for the operator. A role that finishes with a sealed
+result is archived by the runner (its worktree stays), so finished workers leave Paseo's active
+list; a failed role stays visible for the operator. Archive nothing yourself.
 
 **Safety check every 10 minutes.** The runner can miss a waiting request, so you are the backup.
 Before the first dispatch, create one heartbeat and record its id in `decisions.md`:

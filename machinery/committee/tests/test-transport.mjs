@@ -1226,7 +1226,6 @@ section("fast-off launches through the bridge — the fast_mode_not_requested ga
     );
     eq(result.agentId, "ordinary-agent", "a fast-off launch goes through the bridge");
     eq(payload && payload.fast, false, "the payload records fast as explicitly off");
-    eq(payload && payload.env && payload.env.PONYTAIL_DEFAULT_MODE, "off", "launched agents start with the Ponytail hook off");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1030,7 +1030,7 @@ function HandoffCapCard({
   );
 }
 
-type WorkflowSkills = { grillMe: boolean; ponytail: boolean; iHaveAdhd: boolean };
+type WorkflowSkills = { grillMe: boolean; iHaveAdhd: boolean };
 type Workflow = "committee" | "orchestration" | "loop";
 
 function WorkflowSkillsCard({
@@ -1053,11 +1053,7 @@ function WorkflowSkillsCard({
   const [note, setNote] = useState<string | null>(null);
   const cur = draft ?? value;
   const keys: (keyof WorkflowSkills)[] =
-    workflow === "committee"
-      ? ["grillMe", "iHaveAdhd"]
-      : workflow === "orchestration"
-        ? ["ponytail", "iHaveAdhd"]
-        : ["grillMe", "ponytail", "iHaveAdhd"];
+    workflow === "orchestration" ? ["iHaveAdhd"] : ["grillMe", "iHaveAdhd"];
   const dirty = draft !== null && keys.some((key) => cur[key] !== value[key]);
   const save = useMutation({
     mutationFn: () => write({ workflow, ...cur }),
@@ -1075,10 +1071,10 @@ function WorkflowSkillsCard({
     workflow === "committee"
       ? "Grill-me asks questions before D1 only. i-have-adhd shapes the Arbiter's replies to you; C1 and C2 keep identical blind inputs."
       : workflow === "orchestration"
-        ? "i-have-adhd shapes the Orchestrator's replies to you. Ponytail guides Implementers' code only. Grill-me belongs to the Committee Arbiter."
-        : "Grill-me opens an attended first Committee Arbiter; after you confirm its interview, the chain continues without questions. i-have-adhd applies to Arbiter and Orchestrator; Ponytail only to Implementers.";
+        ? "i-have-adhd shapes the Orchestrator's replies to you. Grill-me belongs to the Committee Arbiter."
+        : "Grill-me opens an attended first Committee Arbiter; after you confirm its interview, the chain continues without questions. i-have-adhd applies to Arbiter and Orchestrator.";
   const skillLabel = (key: keyof WorkflowSkills) =>
-    key === "grillMe" ? "Grill-me" : key === "ponytail" ? "Ponytail" : "i-have-adhd";
+    key === "grillMe" ? "Grill-me" : "i-have-adhd";
   return (
     <View style={styles.card}>
       <View style={styles.row}>
@@ -1115,18 +1111,6 @@ function WorkflowSkillsCard({
           </Pressable>
         </View>
       ))}
-      <Text style={styles.muted}>
-        Ask{" "}
-        {workflow === "committee"
-          ? "the Arbiter"
-          : workflow === "orchestration"
-            ? "the Orchestrator"
-            : "the Arbiter or Orchestrator"}{" "}
-        in chat for ponytail-review, ponytail-audit, ponytail-debt, ponytail-gain, or ponytail-help.
-        {workflow === "committee"
-          ? ""
-          : " The Ponytail switch applies only the base coding skill to Implementers."}
-      </Text>
       <Text style={styles.muted}>
         Requires the corresponding skill to be installed on this host.
       </Text>

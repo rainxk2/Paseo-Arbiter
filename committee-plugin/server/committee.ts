@@ -306,11 +306,11 @@ const validHandoffs = (value: unknown): value is number =>
   Number.isInteger(value) && (value as number) >= MIN_HANDOFFS && (value as number) <= MAX_HANDOFFS;
 const WORKFLOWS = ["committee", "orchestration", "loop"] as const;
 type Workflow = (typeof WORKFLOWS)[number];
-type WorkflowSkills = { grillMe: boolean; ponytail: boolean; iHaveAdhd: boolean };
+type WorkflowSkills = { grillMe: boolean; iHaveAdhd: boolean };
 const DEFAULT_WORKFLOW_SKILLS = (): Record<Workflow, WorkflowSkills> => ({
-  committee: { grillMe: false, ponytail: false, iHaveAdhd: false },
-  orchestration: { grillMe: false, ponytail: false, iHaveAdhd: false },
-  loop: { grillMe: false, ponytail: false, iHaveAdhd: false },
+  committee: { grillMe: false, iHaveAdhd: false },
+  orchestration: { grillMe: false, iHaveAdhd: false },
+  loop: { grillMe: false, iHaveAdhd: false },
 });
 
 function workflowSkillsFrom(doc: Record<string, any>, errors: string[]) {
@@ -328,12 +328,8 @@ function workflowSkillsFrom(doc: Record<string, any>, errors: string[]) {
       errors.push(`loop.json workflowSkills.${workflow} must be an object`);
       continue;
     }
-    for (const key of ["grillMe", "ponytail", "iHaveAdhd"] as const) {
-      if (
-        (workflow === "committee" && key === "ponytail") ||
-        (workflow === "orchestration" && key === "grillMe")
-      )
-        continue;
+    for (const key of ["grillMe", "iHaveAdhd"] as const) {
+      if (workflow === "orchestration" && key === "grillMe") continue;
       if (item[key] === undefined) continue;
       if (typeof item[key] !== "boolean")
         errors.push(`loop.json workflowSkills.${workflow}.${key} must be a boolean`);
@@ -444,13 +440,11 @@ export function readSettingsImpl() {
 export function writeWorkflowSkillsImpl(input: {
   workflow: Workflow;
   grillMe: boolean;
-  ponytail: boolean;
   iHaveAdhd: boolean;
 }) {
   if (
     !WORKFLOWS.includes(input.workflow) ||
     typeof input.grillMe !== "boolean" ||
-    typeof input.ponytail !== "boolean" ||
     typeof input.iHaveAdhd !== "boolean"
   ) {
     return { ok: false, error: "invalid workflow skill preference" };
@@ -481,7 +475,6 @@ export function writeWorkflowSkillsImpl(input: {
   doc.workflowSkills ||= {};
   doc.workflowSkills[input.workflow] = {
     grillMe: input.workflow === "orchestration" ? false : input.grillMe,
-    ponytail: input.workflow === "committee" ? false : input.ponytail,
     iHaveAdhd: input.iHaveAdhd,
   };
   mkdirSync(path.dirname(p), { recursive: true });
@@ -1109,7 +1102,6 @@ export function grillPreflightPrompt(input: {
     input.iHaveAdhd
       ? "Read and follow the installed i-have-adhd/SKILL.md for your replies to the user as Arbiter. Do not pass it to Committee members, Finders, Implementers, or Reviewers; the driver configures future Orchestrators separately."
       : "Do not use i-have-adhd for this Arbiter conversation.",
-    "Do not auto-use the base ponytail skill as Arbiter. Honor an explicit user request for a named ponytail-* skill within the analysis-only Arbiter role and never pass it to C1 or C2. Only Implementers receive Ponytail automatically later.",
   ].join(" ");
 }
 

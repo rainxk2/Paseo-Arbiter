@@ -158,31 +158,19 @@ and trust decision stay with each user.
 
 Committee installs `grill-me` and `grilling` from
 [Matt Pocock's skills](https://github.com/mattpocock/skills). Every module installs
-[`i-have-adhd`](https://github.com/ayghri/i-have-adhd) and six standalone skills from
-[`Ponytail`](https://github.com/DietrichGebert/ponytail): `ponytail`, `ponytail-review`,
-`ponytail-audit`, `ponytail-debt`, `ponytail-gain`, and `ponytail-help`. These are pinned in
-`skills-lock.json` with their MIT licenses. The Committee, Orchestration, and Start tabs have
+[`i-have-adhd`](https://github.com/ayghri/i-have-adhd). These are pinned in
+`skills-lock.json` with their licenses. The Committee, Orchestration, and Start tabs have
 separate switches, off by default, saved locally in `~/.committee/loop.json`. Committee offers
-Grill-me and i-have-adhd; Orchestration offers Ponytail and i-have-adhd; Start offers all three.
+Grill-me and i-have-adhd; Orchestration offers i-have-adhd; Start offers both.
 Grill-me runs only with a Committee Arbiter, before its first judgement. When enabled for a loop
 that begins with Committee, the Start tab opens an attended Arbiter agent for the interview; after
 the user confirms it, the chain continues unattended. A loop started from a plan skips the
 interview because it has no opening Committee judgement. Orchestrators and later Committee
 judgements never ask questions.
-i-have-adhd changes only the user-facing Arbiter and Orchestrator responses. Ponytail guides only
-Implementers' code decisions, including Implementers in an Arbiter Loop; it does not shape replies.
-Committee C1/C2, Orchestration Finder, and Reviewers receive neither skill. Direct CLI launches
+i-have-adhd changes only the user-facing Arbiter and Orchestrator responses. Committee C1/C2 and
+all Orchestration workers receive neither skill. Direct CLI launches
 that begin with a Committee judgement and have Grill-me enabled must finish an attended interview
 first and pass `--preflight-complete`; otherwise the driver refuses to start.
-
-The Ponytail switch applies the base `ponytail` skill to Implementers. When explicitly asked, a
-Committee Arbiter or Orchestration Orchestrator can use `ponytail-review` (current changes),
-`ponytail-audit` (whole repository), `ponytail-debt` (`ponytail:` comment ledger), or
-`ponytail-gain` (published benchmark card); `ponytail-help` lists them. These named, one-shot
-skills do not turn on the base skill. There is no separate `ponytail-refactor` skill;
-refactoring is a use case for base Ponytail. Setup installs skill files only, without upstream
-plugin hooks or auto-update. The included `ponytail-help` card is adapted to this setup;
-`skills-lock.json` records both its upstream and local hashes.
 
 Paseo Remote Control belongs to each machine's own daemon. This repository does not contain
 pairing keys or connected-host settings, and its installer does not copy `~/.paseo` from another

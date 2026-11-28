@@ -58,10 +58,6 @@ export function createFastLaunchPayload(options, runtime, entryPath) {
   }
   return {
     ...options,
-    // The Ponytail plugin's session hook would switch every launched Claude agent into lazy mode,
-    // members and reviewers included. Implementers still get it from their prompt when the
-    // workflow toggle asks for it; an explicit env value from the caller wins.
-    env: { PONYTAIL_DEFAULT_MODE: "off", ...(options?.env ?? {}) },
     initialPrompt: prompt,
     runtime: {
       asar: runtime.asar ?? runtime.cliRoot,

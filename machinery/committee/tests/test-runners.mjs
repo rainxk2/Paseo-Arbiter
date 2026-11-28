@@ -800,17 +800,13 @@ section("orchestration — each role is told where its work is");
     });
     check(p.length <= PROMPT_BUDGET, `${role}: prompt fits its command-line budget (${p.length}/${PROMPT_BUDGET})`);
   }
-  const ponytailPrompt = rolePrompt({ ...longBase, role: "implementer", ponytail: true });
-  check(ponytailPrompt.includes("Use ponytail while implementing"), "Ponytail reaches the Implementer when enabled");
-  check(ponytailPrompt.includes("Ask no user questions"), "Ponytail never opens a late interview");
-  check(ponytailPrompt.length <= PROMPT_BUDGET + 40,
-    `opt-in Ponytail prompt stays bounded (${ponytailPrompt.length}/${PROMPT_BUDGET + 40})`);
+  check(["implementer", "reviewer", "finder"].every((role) => !/ponytail/i.test(rolePrompt({ ...base, role }))),
+    "no role prompt mentions Ponytail");
 
   check(!/commit your change/i.test(rolePrompt({ ...base, role: "finder" })), "the read-only finder is not");
   // A reviewer fixes what it finds, so it commits its fix and is never told its work is read-only.
   const reviewer = rolePrompt({ ...base, role: "reviewer", worktree: "C:\\wt\\lively-otter" });
   check(/commit each fix/i.test(reviewer) && !/read-only work/i.test(reviewer), "the reviewer may fix and commits each fix");
-  check(rolePrompt({ ...base, role: "reviewer", ponytail: true }).includes("Use ponytail when you fix"), "Ponytail reaches a fixing reviewer when enabled");
 }
 
 // ---------------------------------------------------------------- orchestration: launch marker paths and liveness
@@ -1970,43 +1966,33 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
   check(workflowSkillsError({ workflowSkills: { committee: { iHaveAdhd: "yes" } } })?.reason === "loop_config_skills_invalid",
     "invalid ADHD preference is refused");
   check(workflowSkillsError({ workflowSkills: { committee: { ponytail: "old-value" } } }) === null,
-    "legacy Committee Ponytail preference is ignored");
+    "a leftover Ponytail key in loop.json is ignored");
   check(workflowSkillsError({ workflowSkills: { orchestration: { grillMe: "old-value" } } }) === null,
     "legacy Orchestration Grill-me preference is ignored");
   const selectedSkills = stageSkills({ workflowSkills: {
-    committee: { ponytail: true, grillMe: false },
-    orchestration: { ponytail: false, grillMe: false },
-    loop: { ponytail: true, iHaveAdhd: true, grillMe: false },
+    committee: { grillMe: false },
+    orchestration: { grillMe: false },
+    loop: { iHaveAdhd: true, grillMe: false },
   } }, "committee");
-  check(selectedSkills.ponytail === false, "Committee ignores both legacy and Loop Ponytail switches");
   check(selectedSkills.iHaveAdhd === true, "Loop ADHD switch reaches the Arbiter");
-  check(stageSkills({ workflowSkills: { committee: { ponytail: true } } }, "orchestration").ponytail === false,
-    "Committee skill switch does not leak into Orchestration");
   const arbiterSkillsPrompt = arbiterPrompt({ dir: "D", n: 1, problemFile: "P", repo: "R", optionalSkills: selectedSkills });
-  check(arbiterSkillsPrompt.includes("No auto-Ponytail") &&
-    arbiterSkillsPrompt.includes("explicit ponytail-* OK for you, never C1/C2"),
-    "Arbiter does not auto-use Ponytail but understands explicit named requests");
+  check(!/ponytail/i.test(arbiterSkillsPrompt), "the Arbiter prompt does not mention Ponytail");
   check(arbiterSkillsPrompt.includes("Read and follow the installed i-have-adhd/SKILL.md"),
     "ADHD guidance reaches only the Arbiter prompt");
   const orchestrationSkills = stageSkills({ workflowSkills: {
     orchestration: { ponytail: true, iHaveAdhd: true, grillMe: true },
   } }, "orchestration");
   check(!("grillMe" in orchestrationSkills), "Orchestration stage skills never include Grill-me");
+  check(!("ponytail" in orchestrationSkills), "a leftover Ponytail switch does not reach Orchestration");
   const orchestratorSkillsPrompt = orchestratorPrompt({
     dir: "D", runNo: 1, repo: "R", verdictFile: "V", optionalSkills: orchestrationSkills,
   });
-  check(orchestratorSkillsPrompt.includes("No auto-Ponytail for you") &&
-    orchestratorSkillsPrompt.includes("explicit ponytail-* OK") &&
-    orchestratorSkillsPrompt.includes("Pass --ponytail to every Implementer"),
-    "Orchestrator honors explicit named requests while auto-Ponytail reaches only Implementers");
+  check(!/ponytail/i.test(orchestratorSkillsPrompt), "the Orchestrator prompt does not mention Ponytail");
   check(orchestratorSkillsPrompt.includes("fresh --independent cross-review session") &&
     !orchestratorSkillsPrompt.includes("cross-review from another provider"),
     "Loop Orchestrator receives the fresh-session review rule without a provider-family gate");
   check(orchestratorSkillsPrompt.includes("Read and follow the installed i-have-adhd/SKILL.md"),
     "ADHD guidance reaches only the Orchestrator prompt");
-  check(orchestratorPrompt({ dir: "D", runNo: 1, repo: "R", verdictFile: "V", optionalSkills: { ponytail: false } })
-    .includes("Ponytail off for Implementers; explicit ponytail-* OK for you"),
-    "disabled Ponytail stays off for Orchestration");
 
   // Fixed, realistic, machine-independent paths in the layout the driver actually creates:
   // judgements under <Documents>\Committee\<project> and runs under <Documents>\Orchestration\<project>.
@@ -2139,7 +2125,7 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
     planCopy: PLAN_COPY,
     askedFile: ASKED_FILE,
     askedCount: 8,
-    optionalSkills: { iHaveAdhd: true, ponytail: true },
+    optionalSkills: { iHaveAdhd: true },
   }).length;
   check(
     arbiterPlanFirst <= ARBITER_PROMPT_BUDGET,
@@ -2155,7 +2141,7 @@ section("loop — each stage prompt fits its own budget, and the brake costs a p
   );
   check(
     orchestratorSkillsBraked <= ORCHESTRATOR_SKILLS_BRAKE_BUDGET,
-    `an ADHD/Ponytail orchestration prompt fits its budget (${orchestratorSkillsBraked}/${ORCHESTRATOR_SKILLS_BRAKE_BUDGET})`,
+    `an ADHD orchestration prompt fits its budget (${orchestratorSkillsBraked}/${ORCHESTRATOR_SKILLS_BRAKE_BUDGET})`,
   );
   check(
     orchestratorPlanStart <= ORCHESTRATOR_PLAN_BUDGET,

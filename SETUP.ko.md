@@ -214,12 +214,11 @@ paseo provider models codex-api --thinking
 보여야 합니다.
 
 **Optional skills**에서 Committee는 `Grill-me`와 `i-have-adhd`, Orchestration은
-`Ponytail`과 `i-have-adhd`, **Start**는 세 가지를 켜고 `Save`할 수 있습니다.
+`i-have-adhd`, **Start**는 두 가지를 켜고 `Save`할 수 있습니다.
 **Start** 탭의 스위치는
 Arbiter Loop용입니다. 기본값은 모두 꺼짐이고, 설정은 이 컴퓨터의
 `~/.committee/loop.json`에 저장됩니다. Committee 설치에는 `Grill-me`와 그 의존 스킬
-`grilling`이 포함되며, 모든 모듈에는 `i-have-adhd`와 Ponytail 스킬 6개(`ponytail`,
-`ponytail-review`, `ponytail-audit`, `ponytail-debt`, `ponytail-gain`, `ponytail-help`)가
+`grilling`이 포함되며, 모든 모듈에는 `i-have-adhd`가
 설치됩니다. 출처와 고정된 버전은
 `skills-lock.json`, 라이선스는 각 스킬 폴더의 `LICENSE`에 있습니다.
 
@@ -231,23 +230,11 @@ Loop는 문답을 건너뜁니다. Orchestrator는 Grill-me를 실행하지 않�
 그 에이전트에서 질문에 답하고 합의가 끝났다고 확인하면 첫 Committee 판단을 마치고
 무인 Loop로 넘깁니다. 이후 Committee 재개나 Orchestration 단계는 더 이상 질문하지
 않고 필요한 가정을 기록하며 진행합니다. `i-have-adhd`는 사용자와 직접 대화하는
-Committee Arbiter와 Orchestration Orchestrator에게만 적용됩니다. `Ponytail`은
-Orchestration Implementer의 코드 선택에만 적용되며, Loop 안의 Implementer도 포함합니다.
-대화 스타일에는 적용되지 않습니다.
-Committee C1/C2와 Orchestration Finder·Reviewer에게는 두 스킬을 전달하지 않습니다.
+Committee Arbiter와 Orchestration Orchestrator에게만 적용됩니다.
+Committee C1/C2와 Orchestration 작업자에게는 두 스킬을 전달하지 않습니다.
 Driver를 CLI에서 Committee 판단으로 직접 시작할 때 Grill-me가 켜져 있다면 먼저 대화에서 문답을
 끝내고 `--preflight-complete`를 전달하세요. 문답이 끝나지 않은 무인 실행은
 `grill_me_preflight_required`로 거부됩니다.
-
-Ponytail 스위치는 기본 `ponytail`을 Implementer에게만 적용합니다. 사용자에게 직접 응답하는
-Committee Arbiter나 Orchestration Orchestrator에게 `ponytail-review`(변경분),
-`ponytail-audit`(저장소 전체), `ponytail-debt`(`ponytail:` 주석 목록),
-`ponytail-gain`(공개 벤치마크 카드)을 이름으로 직접 요청할 수 있습니다.
-`ponytail-help`는 목록 안내용입니다. 이 단발성 스킬을 요청해도 기본 Ponytail이 자동으로
-켜지지 않습니다. 별도 `ponytail-refactor` 스킬은 없고, 리팩터링은 기본 Ponytail의 적용
-사례입니다. 설치 스크립트는 스킬 파일만 설치하고 공식 플러그인의 훅은 설치하지 않습니다.
-포함된 `ponytail-help` 안내는 이 방식에 맞게 조정했고, 원본과 조정본 해시를
-`skills-lock.json`에 기록했습니다. 모든 세션에 자동 적용하는 훅과 자동 업데이트는 없습니다.
 
 자동 설정을 건너뛰었거나 카드를 바꾸고 싶을 때만 다음 순서로 직접 설정하세요.
 

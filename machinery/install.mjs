@@ -58,10 +58,8 @@ if (MODULES.has("loop")) {
   MODULES.add("committee");
   MODULES.add("orchestration");
 }
-const PONYTAIL_SKILLS = ["ponytail", "ponytail-review", "ponytail-audit", "ponytail-debt", "ponytail-gain", "ponytail-help"];
 const SKILLS = new Set([
   "i-have-adhd",
-  ...PONYTAIL_SKILLS,
   ...(MODULES.has("committee") ? ["committee", "committee-member", "grill-me", "grilling"] : []),
   ...(MODULES.has("orchestration") ? ["orchestration", "orchestration-role"] : []),
   ...(MODULES.has("loop") ? ["arbiter-loop"] : []),

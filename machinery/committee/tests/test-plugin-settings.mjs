@@ -140,20 +140,19 @@ try {
 
   eq(readSettingsImpl().workflowSkills.committee.grillMe, false, "absent Committee skill preference defaults off");
   eq(readSettingsImpl().workflowSkills.committee.iHaveAdhd, false, "absent i-have-adhd preference defaults off");
-  eq(writeWorkflowSkillsImpl({ workflow: "committee", grillMe: true, ponytail: true, iHaveAdhd: true }).ok, true,
+  eq(writeWorkflowSkillsImpl({ workflow: "committee", grillMe: true, iHaveAdhd: true }).ok, true,
     "Committee skill preferences save");
-  eq(writeWorkflowSkillsImpl({ workflow: "orchestration", grillMe: true, ponytail: true, iHaveAdhd: true }).ok, true,
+  eq(writeWorkflowSkillsImpl({ workflow: "orchestration", grillMe: true, iHaveAdhd: true }).ok, true,
     "Orchestration skill preferences save independently");
-  eq(writeWorkflowSkillsImpl({ workflow: "loop", grillMe: true, ponytail: true, iHaveAdhd: true }).ok, true,
+  eq(writeWorkflowSkillsImpl({ workflow: "loop", grillMe: true, iHaveAdhd: true }).ok, true,
     "Loop skill preferences save independently");
   const skillDoc = readJson("loop");
   eq(skillDoc.arbiter.model, "opus", "skill preference save preserves the Arbiter model");
   eq(skillDoc.orchestrator.model, "luna", "skill preference save preserves the Orchestrator model");
-  eq(skillDoc.workflowSkills.committee.ponytail, false, "Committee Ponytail is forced off on write");
   eq(skillDoc.workflowSkills.orchestration.grillMe, false, "Orchestration Grill-me is forced off on write");
+  check(!JSON.stringify(skillDoc.workflowSkills).includes("ponytail"), "no Ponytail switch is written");
   eq(readSettingsImpl().workflowSkills.committee.iHaveAdhd, true, "saved Committee i-have-adhd reads back");
   eq(readSettingsImpl().workflowSkills.orchestration.iHaveAdhd, true, "saved Orchestration i-have-adhd reads back");
-  eq(readSettingsImpl().workflowSkills.orchestration.ponytail, true, "saved Orchestration preference reads back");
   skillDoc.workflowSkills.orchestration.grillMe = true;
   writeJson("loop", skillDoc);
   eq(readSettingsImpl().workflowSkills.orchestration.grillMe, false, "legacy Orchestration Grill-me is ignored on read");
@@ -166,14 +165,15 @@ try {
   writeJson("loop", skillDoc);
   eq(readSettingsImpl().workflowSkills.loop.grillMe, true, "saved Loop preference reads back");
   eq(readSettingsImpl().workflowSkills.loop.iHaveAdhd, true, "saved Loop i-have-adhd reads back");
-  eq(writeWorkflowSkillsImpl({ workflow: "loop", grillMe: "yes", ponytail: false, iHaveAdhd: false }).ok, false,
+  eq(writeWorkflowSkillsImpl({ workflow: "loop", grillMe: "yes", iHaveAdhd: false }).ok, false,
     "non-boolean skill preference is refused");
   eq(readJson("loop").workflowSkills.loop.grillMe, true, "refused preference does not change the file");
-  eq(writeWorkflowSkillsImpl({ workflow: "loop", grillMe: true, ponytail: false, iHaveAdhd: "yes" }).ok, false,
+  eq(writeWorkflowSkillsImpl({ workflow: "loop", grillMe: true, iHaveAdhd: "yes" }).ok, false,
     "non-boolean i-have-adhd preference is refused");
-  skillDoc.workflowSkills.committee.ponytail = true;
+  skillDoc.workflowSkills.orchestration.ponytail = true;
   writeJson("loop", skillDoc);
-  eq(readSettingsImpl().workflowSkills.committee.ponytail, false, "legacy Committee Ponytail is ignored on read");
+  check(!("ponytail" in readSettingsImpl().workflowSkills.orchestration), "a leftover Ponytail switch is ignored on read");
+  delete skillDoc.workflowSkills.orchestration.ponytail;
   skillDoc.workflowSkills.committee.grillMe = "true";
   writeJson("loop", skillDoc);
   eq(readSettingsImpl().workflowSkills.committee.grillMe, false, "malformed stored preference reads as off");
@@ -344,8 +344,7 @@ try {
   has(preflightCalls[0].prompt, "do not call request_user_input_async", "preflight avoids Paseo question-tool permission requests");
   has(preflightCalls[0].prompt, "do not ask the user any further question", "no questions carry into the chain");
   has(preflightCalls[0].prompt, "Read and follow the installed i-have-adhd/SKILL.md", "preflight Arbiter receives i-have-adhd");
-  has(preflightCalls[0].prompt, "Do not auto-use the base ponytail skill as Arbiter", "preflight Arbiter does not auto-use Ponytail");
-  has(preflightCalls[0].prompt, "Honor an explicit user request for a named ponytail-* skill", "preflight Arbiter recognizes explicit Ponytail requests");
+  check(!/ponytail/i.test(preflightCalls[0].prompt), "the preflight Arbiter prompt does not mention Ponytail");
   const failedPreflight = await startLoopImpl({
     problem: "A feature needs a decision before it can be implemented safely.",
     repo: home,

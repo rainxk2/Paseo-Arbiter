@@ -8,9 +8,7 @@ user-invocable: false
 # Orchestration role protocol
 
 Your role, run directory, task id, brief path, and output path come from the dispatch. Read the
-brief first. Never invoke `grill-me` or `grilling` or ask the user questions. Only a role whose
-dispatch explicitly says "Use ponytail" uses it (an Implementer, or a Reviewer while it fixes); the
-Finder uses no Ponytail skills.
+brief first. Never invoke `grill-me` or `grilling` or ask the user questions.
 `i-have-adhd` is for the Orchestrator, not workers. Do not read the `orchestration` skill.
 
 Before working, write this exact stub to your dispatched output path:

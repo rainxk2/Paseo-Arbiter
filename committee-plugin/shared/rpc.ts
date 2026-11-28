@@ -123,7 +123,6 @@ export const WORKFLOW_KEYS = ["committee", "orchestration", "loop"] as const;
 export type WorkflowKey = (typeof WORKFLOW_KEYS)[number];
 const WorkflowSkillsSchema = z.object({
   grillMe: z.boolean(),
-  ponytail: z.boolean(),
   iHaveAdhd: z.boolean(),
 });
 
@@ -166,7 +165,6 @@ export const writeWorkflowSkills = defineRpc({
   input: z.object({
     workflow: z.enum(WORKFLOW_KEYS),
     grillMe: z.boolean(),
-    ponytail: z.boolean(),
     iHaveAdhd: z.boolean(),
   }),
   output: z.object({ ok: z.boolean(), error: z.string().nullable() }),

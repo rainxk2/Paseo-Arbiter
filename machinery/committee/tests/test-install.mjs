@@ -17,6 +17,7 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const installer = path.join(repo, "machinery", "install.mjs");
 const { selectedModules, buildSettings, apiProfile, ensureApiHomeConfig, configureIsolatedCodexHome, paseoPluginSupported, probeApiModel, verifyApiModels, runCodex } = await import(pathToFileURL(path.join(repo, "machinery", "setup.mjs")).href);
 const home = mkdtempSync(path.join(tmpdir(), "arbiter-install-"));
+// Ponytail was removed; the installer must never put these back.
 const ponytailSkills = ["ponytail", "ponytail-review", "ponytail-audit", "ponytail-debt", "ponytail-gain", "ponytail-help"];
 const skill = (name) => path.join(home, ".codex", "skills", name, "SKILL.md");
 const assertSkillMirrors = (targetHome, names, mirrors, installed) => {
@@ -39,24 +40,17 @@ const run = (...args) => runAt(home, ...args);
 
 try {
   const locked = JSON.parse(readFileSync(path.join(repo, "skills-lock.json"), "utf8")).skills;
-  const ponytailLicense = readFileSync(path.join(repo, "machinery", "skills", "ponytail", "LICENSE"));
-  for (const name of ["grill-me", "grilling", "i-have-adhd", ...ponytailSkills]) {
+  for (const name of ["grill-me", "grilling", "i-have-adhd"]) {
     const file = path.join(repo, "machinery", "skills", name, "SKILL.md");
     // Git may check out CRLF on Windows; the lock records normalized LF content.
     assert.equal(createHash("sha256").update(readFileSync(file, "utf8").replace(/\r\n/g, "\n")).digest("hex"),
       locked[name].computedHash);
-    const license = path.join(repo, "machinery", "skills", name, "LICENSE");
-    assert.ok(existsSync(license));
-    if (ponytailSkills.includes(name)) {
-      assert.equal(locked[name].source, locked.ponytail.source);
-      assert.equal(locked[name].sourceType, "github");
-      assert.equal(locked[name].skillPath, `skills/${name}/SKILL.md`);
-      assert.deepEqual(readFileSync(license), ponytailLicense);
-    }
+    assert.ok(existsSync(path.join(repo, "machinery", "skills", name, "LICENSE")));
   }
-  assert.match(locked["ponytail-help"].upstreamHash, /^[a-f0-9]{64}$/);
-  assert.notEqual(locked["ponytail-help"].upstreamHash, locked["ponytail-help"].computedHash);
-  assert.match(locked["ponytail-help"].localAdaptation, /Skills-only Arbiter install/);
+  for (const name of ponytailSkills) {
+    assert.ok(!locked[name], `${name} is not in the skills lock`);
+    assert.ok(!existsSync(path.join(repo, "machinery", "skills", name)), `${name} is not shipped`);
+  }
   const primary = { provider: "codex", model: "gpt-6-sol", thinking: "high", mode: "full-access" };
   const independent = { ...primary };
   const modules = selectedModules("loop");
@@ -229,7 +223,7 @@ try {
   assert.equal(readdirSync(path.join(isolatedPaseoHome, "config-backup")).length, 1);
   const mirroredSubscription = runAt(isolatedUserHome, "--modules", "loop", "--no-configs");
   assert.equal(mirroredSubscription.status, 0, mirroredSubscription.stdout + mirroredSubscription.stderr);
-  assertSkillMirrors(isolatedUserHome, ponytailSkills, [".codex-paseo-sub"], true);
+  assertSkillMirrors(isolatedUserHome, ponytailSkills, [".codex-paseo-sub"], false);
   assert.ok(existsSync(path.join(subscriptionHome, "skills", "arbiter-loop", "SKILL.md")));
   assert.equal(readFileSync(rolesFile, "utf8"), rolesContent);
   assert.equal(readFileSync(path.join(isolatedApiHome, "auth.json"), "utf8"), apiAuth,
@@ -434,13 +428,13 @@ try {
   assert.equal(orchestrationOnly.status, 0, orchestrationOnly.stdout + orchestrationOnly.stderr);
   assert.equal(existsSync(path.join(orchestrationOnlyHome, ".codex", "skills", "grill-me", "SKILL.md")), false);
   assert.equal(existsSync(path.join(orchestrationOnlyHome, ".codex", "skills", "grilling", "SKILL.md")), false);
-  assertSkillMirrors(orchestrationOnlyHome, ponytailSkills, orchestrationMirrors, true);
+  assertSkillMirrors(orchestrationOnlyHome, ponytailSkills, orchestrationMirrors, false);
   assert.ok(existsSync(path.join(orchestrationOnlyHome, ".codex", "skills", "i-have-adhd", "SKILL.md")));
 
   const loopOnlyHome = path.join(home, "loop-only");
   const loopOnly = runAt(loopOnlyHome, "--modules", "loop", "--no-configs");
   assert.equal(loopOnly.status, 0, loopOnly.stdout + loopOnly.stderr);
-  assertSkillMirrors(loopOnlyHome, ponytailSkills, [".claude", ".codex", ".agents"], true);
+  assertSkillMirrors(loopOnlyHome, ponytailSkills, [".claude", ".codex", ".agents"], false);
 
   const committee = run("--modules", "committee", "--no-configs");
   assert.equal(committee.status, 0, committee.stdout + committee.stderr);
@@ -449,7 +443,7 @@ try {
   assert.ok(existsSync(skill("grill-me")));
   assert.ok(existsSync(skill("grilling")));
   assert.ok(existsSync(skill("i-have-adhd")));
-  assertSkillMirrors(home, ponytailSkills, [".claude", ".codex", ".agents"], true);
+  assertSkillMirrors(home, ponytailSkills, [".claude", ".codex", ".agents"], false);
   assert.equal(existsSync(skill("orchestration")), false);
   assert.equal(existsSync(path.join(home, ".committee", "seats.json")), false);
 
@@ -459,7 +453,7 @@ try {
   assert.ok(existsSync(skill("i-have-adhd")));
   assert.ok(existsSync(skill("orchestration")));
   assert.ok(existsSync(skill("orchestration-role")));
-  assertSkillMirrors(home, ponytailSkills, [".claude", ".codex", ".agents"], true);
+  assertSkillMirrors(home, ponytailSkills, [".claude", ".codex", ".agents"], false);
   assert.equal(existsSync(skill("arbiter-loop")), false);
 
   const loop = run("--modules", "loop", "--no-configs");

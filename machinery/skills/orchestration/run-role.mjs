@@ -40,7 +40,7 @@ const T = await import(pathToFileURL(LIB).href);
 const {
   resolvePaseo, runPaseo, assertShellSafe, assertPromptSane, isPathShellSafe,
   lastJsonObject, inspectAgent, readAgentState, findAgentByLabels, outputState, awaitCompletion,
-  parseDuration, staggerSameProvider, assertFastMode,
+  staggerSameProvider, assertFastMode,
   awaitMemoryHeadroom, deleteAgent, archiveAgent, exportAgentTranscript, newestMtimeUnder, IDLE_GRACE_MS,
   resolvePendingPermissions,
 } = T;
@@ -63,7 +63,6 @@ const QUIET_NUDGE =
 const askQuietRole = (agentId) =>
   runPaseo(["send", agentId, "--no-wait", "--prompt", QUIET_NUDGE], { timeoutMs: 60000 });
 const STUB_MARKER = "<!-- orchestration role stub";
-const DEFAULT_TIMEOUT = null;
 
 // Every role can finish its own output; provider permissions are observed through the agent state.
 // The worker writes its sealed output directly, and this runner waits on that file.
@@ -1450,7 +1449,8 @@ async function modeRun(o) {
       detail: `the launch reservation was taken over while waiting ${headroom.waitedMs || 0} ms for memory; no agent was created`,
     });
   }
-  const deadlineMs = o.timeout === null ? Infinity : Date.now() + parseDuration(o.timeout);
+  // A role has no working-time limit: the runner waits until its output is sealed.
+  const deadlineMs = Infinity;
 
   // Every role launches through the payload-file bridge: the prompt never crosses a shell or a
   // command line, and `fast` rides the payload as a feature flag rather than choosing a path. A
@@ -1659,19 +1659,6 @@ async function modeRun(o) {
     return withReworkWarning({
       result: "failure",
       reason: "blocked_on_permission",
-      role: o.role,
-      task: o.task,
-      status,
-      output: out,
-      agentId,
-      provider,
-      ...(blocked ? { blocker: blockerFile } : {}),
-    });
-  }
-  if (status !== "complete" && completionState === "timeout") {
-    return withReworkWarning({
-      result: "failure",
-      reason: "timeout",
       role: o.role,
       task: o.task,
       status,
@@ -2149,7 +2136,7 @@ function fail(reason, message) {
 }
 
 function parseArgs(argv) {
-  const o = { timeout: DEFAULT_TIMEOUT, attempt: 1 };
+  const o = { attempt: 1 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const take = () => argv[++i];
@@ -2159,7 +2146,6 @@ function parseArgs(argv) {
     else if (a === "--task") o.task = take();
     else if (a === "--brief") o.brief = take();
     else if (a === "--repo") o.repo = take();
-    else if (a === "--timeout") o.timeout = take();
     else if (a === "--worktree") o.worktree = true;
     else if (a === "--independent") o.independent = true;
     else if (a === "--attempt") o.attempt = Number(take());

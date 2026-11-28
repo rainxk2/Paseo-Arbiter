@@ -478,11 +478,11 @@ test('CLI rejects missing and unknown arguments', () => {
   }
 });
 
-test('runner arguments preserve timeout and contain no billing or model override', () => {
+test('runner arguments carry no time limit and no billing or model override', () => {
   const args = reviewArguments({ dir: '/tmp/run', run: 1, task: 't001', attempt: 2, timeout: '5m' }, 'tasks/t001/review-brief-a2.md', true);
   assert.equal(args.includes('--independent'), true);
   assert.equal(args.includes('--round'), false);
-  assert.equal(args[args.indexOf('--timeout') + 1], '5m');
+  assert.equal(args.includes('--timeout'), false);
   assert.equal(args.includes('--provider'), false); assert.equal(args.includes('--model'), false);
   const later = reviewArguments({ dir: '/tmp/run', run: 1, task: 't001', attempt: 1 }, 'b.md', false, 3);
   assert.equal(later[later.indexOf('--round') + 1], '3');

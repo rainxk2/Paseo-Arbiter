@@ -3079,14 +3079,14 @@ section("loop — the judgement deadline scales with the round cap, and an expli
     true, "an attended interview can explicitly hand off to the autonomous driver");
 
   const role = src("orchestration/run-role.mjs");
-  check(/const DEFAULT_TIMEOUT = null;/.test(role), "standalone roles have no default time limit");
-  const parseRoleArgs = new Function("DEFAULT_TIMEOUT", "fail", `${lift(role, "parseArgs")}; return parseArgs;`)(
-    null, (reason) => { throw new Error(reason); },
+  const parseRoleArgs = new Function("fail", `${lift(role, "parseArgs")}; return parseArgs;`)(
+    (reason) => { throw new Error(reason); },
   );
-  eq(parseRoleArgs([]).timeout, null, "standalone Orchestration roles have no default working-time limit");
-  eq(parseRoleArgs(["--timeout", "2h"]).timeout, "2h", "an explicit role limit remains available");
-  check(/const deadlineMs = o\.timeout === null \? Infinity : Date\.now\(\) \+ parseDuration\(o\.timeout\);/.test(lift(role, "modeRun")),
-    "role completion receives an unbounded deadline when no timeout was requested");
+  eq(parseRoleArgs([]).timeout, undefined, "Orchestration roles have no working-time limit");
+  let refused = null;
+  try { parseRoleArgs(["--timeout", "2h"]); } catch (e) { refused = e.message; }
+  eq(refused, "bad_argument", "there is no option to give a role a time limit");
+  check(/const deadlineMs = Infinity;/.test(lift(role, "modeRun")), "role completion always receives an unbounded deadline");
 
   const resolveSource = [
     "const JUDGEMENT_MINUTES_PER_ROUND = 20;",

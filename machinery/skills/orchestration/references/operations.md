@@ -37,9 +37,8 @@ active; do not remove `.done` and rewrite history. An incomplete/unsealed dispat
 before a retry. Keep the same base/policy and correct brief unless requirements genuinely changed.
 The three-implementation-attempt brake is not permission for unlimited reviewer retries.
 
-There is no default working-time limit for Finder/Implementer/Reviewers. An explicit `--timeout`
-is forwarded to the existing role runner. A timeout is not proof the underlying agent stopped;
-inspect output and agent liveness before resuming. This change does not add daemon-level cancellation.
+There is no working-time limit for Finder/Implementer/Reviewers, and no option to set one: the
+runner waits until the role's output is sealed. This change does not add daemon-level cancellation.
 Memory/permission/idle guards and runtime reaping remain owned by `run-role.mjs` and its transport.
 
 `memory_low` is not a retry signal: wait for existing work to finish or reduce concurrency.

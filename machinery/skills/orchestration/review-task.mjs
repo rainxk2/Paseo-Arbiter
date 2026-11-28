@@ -431,7 +431,6 @@ export function reviewArguments(o, brief, independent = false, round = independe
     '--task', o.task, '--brief', brief, '--attempt', String(o.attempt),
     ...(independent ? ['--independent'] : []),
     ...(round !== (independent ? 2 : 1) ? ['--round', String(round)] : []),
-    ...(o.timeout ? ['--timeout', o.timeout] : []),
   ];
 }
 
@@ -573,7 +572,7 @@ export async function reviewTask(options, { runRole = dispatch } = {}) {
 
 function parseArgs(argv) {
   const o = {};
-  const values = new Map([['--dir', 'dir'], ['--run', 'run'], ['--task', 'task'], ['--brief', 'brief'], ['--attempt', 'attempt'], ['--timeout', 'timeout'], ['--note', 'note']]);
+  const values = new Map([['--dir', 'dir'], ['--run', 'run'], ['--task', 'task'], ['--brief', 'brief'], ['--attempt', 'attempt'], ['--note', 'note']]);
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (key === '--check-only') { o.checkOnly = true; continue; }

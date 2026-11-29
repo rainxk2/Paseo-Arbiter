@@ -39,6 +39,7 @@ import type {
   PluginSidebarItemContribution,
   PluginWorkspacePanelContribution,
   PluginWorkspaceRowBadgeItemContribution,
+  PluginProjectSettingsSectionContribution,
 } from "./types";
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
@@ -159,6 +160,7 @@ export function runPluginClientBundle(
     sidebarItems: { header: [], footer: [] },
     legacySidebarItems: [],
     workspaceRowBadgeItems: [],
+    projectSettingsSections: [],
     filePanels: [],
     composerItems: [],
     newWorkspaceItems: [],
@@ -366,6 +368,23 @@ export function runPluginClientBundle(
         collector.workspaceRowBadgeItems,
         { id: itemId, title, icon, Component: contribution.Component },
         () => workspaceRowItemIds.delete(itemId),
+      );
+    },
+    // FORK(arbiter): a section on the Project settings screen.
+    addProjectSettingsSection(contribution: PluginProjectSettingsSectionContribution) {
+      const sectionId = requireId(contribution.id, "project settings section id");
+      const sections = collector.projectSettingsSections ?? [];
+      if (sections.some((section) => section.id === sectionId))
+        throw new Error(`Duplicate project settings section: ${sectionId}`);
+      const title = normalizePluginText(contribution.title);
+      if (!title) throw new Error(`Project settings section ${sectionId} has no title`);
+      if (!isComponentType(contribution.Component)) {
+        throw new Error(`Project settings section ${sectionId} is not a component`);
+      }
+      return register(
+        sections,
+        { id: sectionId, title, Component: contribution.Component },
+        () => undefined,
       );
     },
     // COMPAT(pluginSidebarAliases): added in v0.11.0, remove after 2027-03-29
@@ -686,6 +705,7 @@ export function runPluginClientBundle(
     sidebarItems: collector.sidebarItems,
     legacySidebarItems: collector.legacySidebarItems,
     workspaceRowBadgeItems: collector.workspaceRowBadgeItems,
+    projectSettingsSections: collector.projectSettingsSections,
     filePanels: collector.filePanels,
     composerItems: collector.composerItems,
     newWorkspaceItems: collector.newWorkspaceItems,

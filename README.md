@@ -20,6 +20,23 @@ Fork changes to Paseo itself:
   workspace.
 - Claude models have no **Fast** toggle, because Claude Fast needs paid usage credits. Codex Fast
   is unchanged.
+- Plugins can add a section to a project's settings screen (`addProjectSettingsSection`). The
+  project memory below uses it.
+
+## Project memory
+
+`memory-plugin` gives each repo one memory that every agent reads: its goal, where each part lives
+and how to reach it (Map, with Access inside), the decisions made and the work in progress. The file
+is `Documents\.arbiter-memory\<repo>\memory.md`, outside the repo.
+
+- Every Paseo chat that opens in the repo, or in one of its worktrees, starts with the memory.
+- Edit it in Paseo: right-click the project in the sidebar, **Open project settings**, **Memory**.
+  Ongoing work is read-only there. A change an agent made during an unattended run that replaced an
+  earlier entry shows as a flag with **Keep new** and **Put old back**.
+- The Orchestrator, the Arbiter and the coordinator write it through the `project-memory` skill in
+  [rainxk2/Skills](https://github.com/rainxk2/Skills), which also tells Committee and Orchestration
+  agents where it is. The rules of the file live in that skill; `memory-plugin/server/memory.ts`
+  repeats them.
 
 The original Paseo introduction is in [PASEO-UPSTREAM.md](PASEO-UPSTREAM.md). 한국어 설치
 안내는 [SETUP.ko.md](SETUP.ko.md)에 있습니다.
@@ -37,6 +54,8 @@ Download or clone this repository, then double-click `setup.cmd`. It:
 It installs no skills and writes nothing under `~/.committee`. Your Paseo accounts and settings
 stay as they are. Because this repository is private, the app download needs GitHub access: the
 script installs GitHub CLI if needed and opens its sign-in once.
+
+`setup.cmd` then installs the Project Memory plugin (`memory-plugin/setup.mjs`).
 
 To reinstall only the app, run
 `powershell -NoProfile -ExecutionPolicy Bypass -File .\install-paseo.ps1`. To rebuild and reload

@@ -238,6 +238,10 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   /** Play a base64-encoded audio file on this client; resolves when playback ends. */
   playAudio(source: { base64: string; mimeType: string }): Promise<void>;
   addSettingsScreen(contribution: PluginSettingsScreenContribution<PluginText>): PluginCleanup;
+  // FORK(arbiter)
+  addProjectSettingsSection(
+    contribution: PluginProjectSettingsSectionContribution<PluginText>,
+  ): PluginCleanup;
   addScreen(contribution: PluginScreenContribution<PluginText>): PluginCleanup;
   addSidebarView(contribution: PluginSidebarViewContribution<PluginText>): PluginCleanup;
   addSidebarHeaderItem(contribution: PluginSidebarItemContribution<PluginText>): PluginCleanup;
@@ -302,6 +306,20 @@ export interface PluginAgentPanelContribution<
   Text extends PluginText = string,
 > extends PluginWorkspacePanelBase<Text> {
   Component: ComponentType<PluginAgentPanelProps>;
+}
+
+// FORK(arbiter): a plugin section on the Project settings screen (the Arbiter project memory).
+export interface PluginProjectSettingsSectionProps extends PluginHostProps {
+  projectId: string;
+  /** The project's main checkout on this host. */
+  repoRoot: string;
+}
+
+/** A section at the end of a project's settings screen, for every project on the plugin's host. */
+export interface PluginProjectSettingsSectionContribution<Text extends PluginText = string> {
+  id: string;
+  title: Text;
+  Component: ComponentType<PluginProjectSettingsSectionProps>;
 }
 
 export interface PluginSettingsScreenContribution<Text extends PluginText = string> {

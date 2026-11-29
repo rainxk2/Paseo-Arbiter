@@ -34,6 +34,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { SettingsDetailHeader } from "@/components/settings";
 import { settingsStyles } from "@/styles/settings";
 import { useProjects } from "@/hooks/use-projects";
+import { PluginProjectSettingsSections } from "@/plugins/project-settings-sections";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
 import { useProjectIcons } from "@/projects/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
@@ -319,6 +320,13 @@ function ProjectSettingsBody({
         isHostGone,
         onBackToProjects,
       })}
+
+      {/* FORK(arbiter): plugin sections, such as the project memory. */}
+      <PluginProjectSettingsSections
+        serverId={selectedHost.serverId}
+        projectId={selectedHost.projectId}
+        repoRoot={selectedHost.repoRoot}
+      />
     </View>
   );
 }

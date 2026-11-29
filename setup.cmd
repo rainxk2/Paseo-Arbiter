@@ -29,6 +29,10 @@ if not defined skip_app (
 )
 node "%~dp0committee-plugin\setup.mjs" %*
 set "setup_exit=%errorlevel%"
+if not "%setup_exit%"=="0" goto finish
+node "%~dp0memory-plugin\setup.mjs" %*
+set "setup_exit=%errorlevel%"
+:finish
 echo.
 if "%~1"=="" pause
 exit /b %setup_exit%

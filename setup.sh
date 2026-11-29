@@ -13,4 +13,5 @@ if ! node_ready; then
     exit 1
   fi
 fi
-exec node committee-plugin/setup.mjs "$@"
+node committee-plugin/setup.mjs "$@"
+exec node memory-plugin/setup.mjs "$@"

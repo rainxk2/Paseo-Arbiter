@@ -1,0 +1,5 @@
+{
+  "id": "memory-plugin",
+  "name": "Project Memory",
+  "requirements": { "paseo": ">=0.18.1" }
+}

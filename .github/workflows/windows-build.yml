@@ -12,6 +12,7 @@ on:
       - "installer.sha256"
       - "install-paseo.ps1"
       - "committee-plugin/**"
+      - "memory-plugin/**"
       - "**/*.md"
 
 permissions:

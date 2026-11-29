@@ -20,6 +20,8 @@ export type {
   PluginSidebarViewContribution,
   PluginSidebarItemContribution,
   PluginWorkspaceRowBadgeItemProps,
+  PluginProjectSettingsSectionProps,
+  PluginProjectSettingsSectionContribution,
   PluginWorkspaceRowBadgeItemContribution,
   PluginIcon,
   PluginPanelLocation,

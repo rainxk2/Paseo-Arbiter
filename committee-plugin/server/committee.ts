@@ -151,6 +151,15 @@ const jwtClaims = (token: unknown): Json => {
 
 const capital = (w: string) => (w ? w[0].toUpperCase() + w.slice(1) : w);
 
+// ChatGPT plan ids read like "self_serve_business_prolite": shown as "Business Prolite".
+const planName = (id: string) =>
+  id
+    .replace(/^self_serve_/, "")
+    .split("_")
+    .filter(Boolean)
+    .map(capital)
+    .join(" ");
+
 /**
  * Who a model runs as, read from the folder its sign-in lives in (its `home`, or the CLI's default).
  * Shows the email and the plan, since two Claude logins can share one email on different plans.
@@ -175,7 +184,7 @@ export function accountOf(m: Json): string {
     if (m.auth !== "api" && idToken) {
       const claims = jwtClaims(idToken);
       const plan = claims["https://api.openai.com/auth"]?.chatgpt_plan_type;
-      return `${claims.email ?? "ChatGPT sign-in"}${plan ? ` (ChatGPT ${capital(String(plan))})` : ""}`;
+      return `${claims.email ?? "ChatGPT sign-in"}${plan ? ` (ChatGPT ${planName(String(plan))})` : ""}`;
     }
     if (auth?.OPENAI_API_KEY) return "API key";
     if (idToken) return "ChatGPT sign-in, but this model is set to API";

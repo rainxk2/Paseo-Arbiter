@@ -159,8 +159,10 @@ const planName = (id: string) =>
 
 // The email a Claude login belongs to, from Anthropic's OAuth profile endpoint: the same source
 // Paseo's Usage panel uses (plugins/claude-usage-source). `.claude.json` keeps whichever email
-// signed in there first and goes stale when the folder is reused for another login, so it is only
-// the fallback. Cached per token for five minutes; the token never leaves this process otherwise.
+// signed in there first and goes stale when the folder is reused for another login, so it is never
+// used: with no answer (an expired token, no network) the label shows the plan alone. Answers are
+// cached per token for five minutes; failures are not cached. The token never leaves this process
+// otherwise.
 const PROFILE_TTL_MS = 300_000;
 const profileEmails = new Map<string, { at: number; email: Promise<string | null> }>();
 
@@ -178,6 +180,9 @@ function claudeEmail(token: string): Promise<string | null> {
     .catch(() => null)
     .finally(() => clearTimeout(timer));
   profileEmails.set(id, { at: Date.now(), email });
+  email.then((e) => {
+    if (!e) profileEmails.delete(id);
+  });
   return email;
 }
 
@@ -192,10 +197,8 @@ export async function accountOf(m: Json): Promise<string> {
     if (m.auth === "api") return "Claude API";
     const dir = home ?? path.join(homedir(), ".claude");
     const oauth = readJson(path.join(dir, ".credentials.json"))?.claudeAiOauth;
-    const fallback = readJson(home ? path.join(dir, ".claude.json") : path.join(homedir(), ".claude.json"))
-      ?.oauthAccount?.emailAddress;
-    const email = (oauth?.accessToken ? await claudeEmail(String(oauth.accessToken)) : null) ?? fallback;
-    if (!email && !oauth) return "Claude (not signed in)";
+    if (!oauth?.accessToken) return "Claude (not signed in)";
+    const email = await claudeEmail(String(oauth.accessToken));
     const tier = /max_(\d+)x/i.exec(String(oauth?.rateLimitTier ?? ""));
     const plan = tier ? `Max ${tier[1]}x` : oauth?.subscriptionType ? capital(String(oauth.subscriptionType)) : "";
     return `Claude${plan ? ` ${plan}` : ""}${email ? ` (${email})` : ""}`;

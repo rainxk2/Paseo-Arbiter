@@ -1,0 +1,58 @@
+name: Windows build
+
+# Builds the custom Paseo Windows x64 installer that setup.cmd installs, prints its SHA-256 for
+# installer.sha256, and runs the Arbiter tests on Windows. The installer is kept as a workflow
+# artifact; publishing it to a release is a separate, manual step.
+on:
+  workflow_dispatch:
+  push:
+    branches: [paseo-0.18.1]
+
+permissions:
+  contents: read
+
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: node scripts/npm-retry.mjs ci
+
+      - name: Build the installer
+        env:
+          EP_GH_IGNORE_TIME: true
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          # Metro's workers run out of heap on the generated validator with the default size.
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: npm run build:desktop -- --publish never --win --x64 --config electron-builder.local.yml
+
+      - name: Print the installer checksum
+        shell: pwsh
+        run: |
+          Get-ChildItem packages/desktop/release/*.exe | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash, $_.Name
+          } | Tee-Object -FilePath packages/desktop/release/installer.sha256
+
+      - name: Keep the installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: paseo-windows-x64
+          path: |
+            packages/desktop/release/*.exe
+            packages/desktop/release/installer.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Run the Arbiter tests
+        run: node machinery/committee/tests/run-all.mjs

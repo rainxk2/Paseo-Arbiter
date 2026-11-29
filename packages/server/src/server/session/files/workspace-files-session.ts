@@ -25,6 +25,7 @@ import { FileUploadStore } from "../../file-upload/index.js";
 import type { DownloadTokenStore } from "../../file-download/token-store.js";
 import {
   createExplorerEntry,
+  findWorkspaceWriteRefusal,
   deleteExplorerEntry,
   duplicateExplorerEntry,
   getDownloadableFileInfo,
@@ -55,6 +56,11 @@ export interface WorkspaceFilesSessionOptions {
   paseoHome: string;
   logger: pino.Logger;
   fileObserver?: FileObserver;
+  /**
+   * Fork: the directories of this host's workspaces. The file explorer reads anywhere, but writes,
+   * creates, duplicates, renames and deletes only inside one of these.
+   */
+  listWorkspaceRoots: () => Promise<readonly string[]>;
 }
 
 /**
@@ -70,8 +76,10 @@ export class WorkspaceFilesSession {
   private readonly logger: pino.Logger;
   private readonly fileUploads: FileUploadStore;
   private readonly fileObserver: FileObserver;
+  private readonly listWorkspaceRoots: () => Promise<readonly string[]>;
 
   constructor(options: WorkspaceFilesSessionOptions) {
+    this.listWorkspaceRoots = options.listWorkspaceRoots;
     this.host = options.host;
     this.downloadTokenStore = options.downloadTokenStore;
     this.logger = options.logger;
@@ -155,14 +163,26 @@ export class WorkspaceFilesSession {
     });
   }
 
-  async handleFileWriteRequest(request: FileWriteRequest): Promise<void> {
-    const result = await writeExplorerFile({
-      root: request.cwd,
-      relativePath: request.path,
-      content: request.content,
-      expectedModifiedAt: request.expectedModifiedAt,
-      expectedRevision: request.expectedRevision,
+  /** Fork: null when `cwd` is inside a workspace, else why the change is refused. */
+  private async workspaceWriteRefusal(cwd: string): Promise<string | null> {
+    return findWorkspaceWriteRefusal({
+      root: cwd,
+      workspaceRoots: await this.listWorkspaceRoots(),
     });
+  }
+
+  async handleFileWriteRequest(request: FileWriteRequest): Promise<void> {
+    const refusal = await this.workspaceWriteRefusal(request.cwd);
+    const result = refusal
+      ? ({ status: "error", error: refusal } as const)
+      : await writeExplorerFile({
+          root: request.cwd,
+          relativePath: request.path,
+          content: request.content,
+          contentEncoding: request.contentEncoding,
+          expectedModifiedAt: request.expectedModifiedAt,
+          expectedRevision: request.expectedRevision,
+        });
     this.host.emit({
       type: "fs.file.write.response",
       payload: { result, requestId: request.requestId },
@@ -170,12 +190,15 @@ export class WorkspaceFilesSession {
   }
 
   async handleFileEntryCreateRequest(request: FileEntryCreateRequest): Promise<void> {
-    const result = await createExplorerEntry({
-      root: request.cwd,
-      parentPath: request.parentPath,
-      name: request.name,
-      kind: request.kind,
-    });
+    const refusal = await this.workspaceWriteRefusal(request.cwd);
+    const result = refusal
+      ? ({ status: "error", error: refusal } as const)
+      : await createExplorerEntry({
+          root: request.cwd,
+          parentPath: request.parentPath,
+          name: request.name,
+          kind: request.kind,
+        });
     this.host.emit({
       type: "fs.entry.create.response",
       payload: {
@@ -190,11 +213,14 @@ export class WorkspaceFilesSession {
   }
 
   async handleFileEntryRenameRequest(request: FileEntryRenameRequest): Promise<void> {
-    const result = await renameExplorerEntry({
-      root: request.cwd,
-      relativePath: request.path,
-      name: request.name,
-    });
+    const refusal = await this.workspaceWriteRefusal(request.cwd);
+    const result = refusal
+      ? ({ status: "error", error: refusal } as const)
+      : await renameExplorerEntry({
+          root: request.cwd,
+          relativePath: request.path,
+          name: request.name,
+        });
     this.host.emit({
       type: "fs.entry.rename.response",
       payload: {
@@ -209,10 +235,13 @@ export class WorkspaceFilesSession {
   }
 
   async handleFileEntryDuplicateRequest(request: FileEntryDuplicateRequest): Promise<void> {
-    const result = await duplicateExplorerEntry({
-      root: request.cwd,
-      relativePath: request.path,
-    });
+    const refusal = await this.workspaceWriteRefusal(request.cwd);
+    const result = refusal
+      ? ({ status: "error", error: refusal } as const)
+      : await duplicateExplorerEntry({
+          root: request.cwd,
+          relativePath: request.path,
+        });
     this.host.emit({
       type: "fs.entry.duplicate.response",
       payload: {
@@ -227,10 +256,13 @@ export class WorkspaceFilesSession {
   }
 
   async handleFileEntryDeleteRequest(request: FileEntryDeleteRequest): Promise<void> {
-    const result = await deleteExplorerEntry({
-      root: request.cwd,
-      relativePath: request.path,
-    });
+    const refusal = await this.workspaceWriteRefusal(request.cwd);
+    const result = refusal
+      ? ({ status: "error", error: refusal } as const)
+      : await deleteExplorerEntry({
+          root: request.cwd,
+          relativePath: request.path,
+        });
     this.host.emit({
       type: "fs.entry.delete.response",
       payload: {

@@ -1,10 +1,16 @@
-# Paseo 0.12.0 + Arbiter
+# Paseo 0.18.1 + Arbiter
 
-This repository contains the complete Paseo 0.12.0 source and the Arbiter Committee,
-Orchestration, and Loop tools. The desktop build disables automatic update checks and
-install-on-quit; the manual **Settings → About → Check for updates** action remains available.
-Manually installing an official Paseo update replaces this custom build; rerun `setup.cmd`
-to restore it.
+This repository contains the complete Paseo 0.18.1 source and the Arbiter Committee,
+Orchestration, and Loop tools. The desktop build sets Paseo's own **Desktop updates** setting to
+**Never check** by default, so it does not update itself to stock Paseo. The manual
+**Check for updates** action remains available. Manually installing an official Paseo update
+replaces this custom build; rerun `setup.cmd` to restore it.
+
+Fork changes to Paseo itself: custom provider profiles show their base provider's icon, the model
+selector names the account, Usage shows Claude logins kept by provider profiles, plugin screens
+have a back arrow, `paseo permit ls --json` includes each request's tool input, and the file
+explorer can open files outside the workspace **read-only**: it lists, previews and downloads them,
+but writing, creating, duplicating, renaming and deleting work only inside a workspace.
 The original Paseo introduction is preserved in [PASEO-UPSTREAM.md](PASEO-UPSTREAM.md).
 
 **Windows x64 one-click setup:** download this repository or clone it, then double-click
@@ -26,9 +32,9 @@ status pages in Paseo.
 
 ## Requirements
 
-- Windows x64: `setup.cmd` installs this repository's custom Paseo 0.12.0 build. On ARM64,
+- Windows x64: `setup.cmd` installs this repository's custom Paseo 0.18.1 build. On ARM64,
   macOS, or Linux,
-  install Paseo 0.12.0 separately before running `setup.sh`; this repository currently ships
+  install Paseo 0.18.1 separately before running `setup.sh`; this repository currently ships
   a prebuilt Windows installer.
 - Node.js 24+. The Windows launcher tries to install or upgrade it through `winget`; the macOS
   launcher tries Homebrew when present. On other systems, install it before running setup.

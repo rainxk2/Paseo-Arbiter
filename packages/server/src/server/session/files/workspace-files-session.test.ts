@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,6 +43,7 @@ function makeSubsystem(
   options: {
     hasBinaryChannel?: boolean;
     emitBinary?: (frame: Uint8Array) => Promise<void> | void;
+    workspaceRoots?: readonly string[];
   } = {},
 ) {
   const emitted: SessionOutboundMessage[] = [];
@@ -61,6 +63,7 @@ function makeSubsystem(
     downloadTokenStore: new DownloadTokenStore({ ttlMs: 60_000 }),
     paseoHome,
     logger: pino({ level: "silent" }),
+    listWorkspaceRoots: async () => options.workspaceRoots ?? [tmpdir()],
   });
   return {
     subsystem,
@@ -80,6 +83,144 @@ function uploadFrame(args: Parameters<typeof encodeFileTransferFrame>[0]): FileT
   }
   return frame;
 }
+
+describe("WorkspaceFilesSession outside the workspace (fork: read-only)", () => {
+  const REFUSAL = "Files outside the workspace are read-only; changes are not allowed there";
+
+  function outsideSetup() {
+    const workspace = makeDir("workspace-files-ws-");
+    const outside = makeDir("workspace-files-outside-");
+    writeFileSync(join(outside, "notes.txt"), "original");
+    return { workspace, outside, ...makeSubsystem({ workspaceRoots: [workspace] }) };
+  }
+
+  test("reads and lists a directory outside the workspace", async () => {
+    const { outside, subsystem, emitted } = outsideSetup();
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd: outside,
+      path: ".",
+      mode: "list",
+      requestId: "req-list-outside",
+    });
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd: outside,
+      path: "notes.txt",
+      mode: "file",
+      requestId: "req-read-outside",
+    });
+    const responses = emitted.filter((msg) => msg.type === "file_explorer_response");
+    expect(responses.map((msg) => msg.payload.error)).toEqual([null, null]);
+    expect(responses[0]?.payload.directory?.entries.map((entry) => entry.name)).toEqual([
+      "notes.txt",
+    ]);
+  });
+
+  test("refuses to write a file outside the workspace", async () => {
+    const { outside, subsystem, emitted } = outsideSetup();
+    await subsystem.handleFileWriteRequest({
+      type: "fs.file.write.request",
+      cwd: outside,
+      path: "notes.txt",
+      content: "changed",
+      expectedModifiedAt: statSync(join(outside, "notes.txt")).mtime.toISOString(),
+      requestId: "req-write-outside",
+    });
+    expect(readFileSync(join(outside, "notes.txt"), "utf8")).toBe("original");
+    expect(emitted).toEqual([
+      {
+        type: "fs.file.write.response",
+        payload: { result: { status: "error", error: REFUSAL }, requestId: "req-write-outside" },
+      },
+    ]);
+  });
+
+  test("refuses a write that reaches outside through the filesystem root", async () => {
+    const { outside, subsystem } = outsideSetup();
+    // A preview outside the workspace uses the filesystem root as its cwd.
+    await subsystem.handleFileWriteRequest({
+      type: "fs.file.write.request",
+      cwd: "/",
+      path: join(outside, "notes.txt"),
+      content: "changed",
+      expectedModifiedAt: statSync(join(outside, "notes.txt")).mtime.toISOString(),
+      requestId: "req-write-root",
+    });
+    expect(readFileSync(join(outside, "notes.txt"), "utf8")).toBe("original");
+  });
+
+  test("refuses a workspace-rooted write that escapes the workspace", async () => {
+    const { workspace, outside, subsystem } = outsideSetup();
+    await subsystem.handleFileWriteRequest({
+      type: "fs.file.write.request",
+      cwd: workspace,
+      path: join(outside, "notes.txt"),
+      content: "changed",
+      expectedModifiedAt: statSync(join(outside, "notes.txt")).mtime.toISOString(),
+      requestId: "req-write-escape",
+    });
+    expect(readFileSync(join(outside, "notes.txt"), "utf8")).toBe("original");
+  });
+
+  test("refuses to create, duplicate, rename or delete outside the workspace", async () => {
+    const { outside, subsystem, emitted } = outsideSetup();
+    await subsystem.handleFileEntryCreateRequest({
+      type: "fs.entry.create.request",
+      cwd: outside,
+      parentPath: ".",
+      name: "new.txt",
+      kind: "file",
+      requestId: "req-create-outside",
+    });
+    await subsystem.handleFileEntryDuplicateRequest({
+      type: "fs.entry.duplicate.request",
+      cwd: outside,
+      path: "notes.txt",
+      requestId: "req-duplicate-outside",
+    });
+    await subsystem.handleFileEntryRenameRequest({
+      type: "fs.entry.rename.request",
+      cwd: outside,
+      path: "notes.txt",
+      name: "renamed.txt",
+      requestId: "req-rename-outside",
+    });
+    await subsystem.handleFileEntryDeleteRequest({
+      type: "fs.entry.delete.request",
+      cwd: outside,
+      path: "notes.txt",
+      requestId: "req-delete-outside",
+    });
+    expect(existsSync(join(outside, "new.txt"))).toBe(false);
+    expect(existsSync(join(outside, "notes copy.txt"))).toBe(false);
+    expect(existsSync(join(outside, "renamed.txt"))).toBe(false);
+    expect(readFileSync(join(outside, "notes.txt"), "utf8")).toBe("original");
+    expect(
+      emitted.map((msg) => ("success" in msg.payload ? msg.payload.success : undefined)),
+    ).toEqual([false, false, false, false]);
+    expect(emitted.map((msg) => ("error" in msg.payload ? msg.payload.error : undefined))).toEqual([
+      REFUSAL,
+      REFUSAL,
+      REFUSAL,
+      REFUSAL,
+    ]);
+  });
+
+  test("still writes inside the workspace", async () => {
+    const { workspace, subsystem } = outsideSetup();
+    writeFileSync(join(workspace, "inside.txt"), "original");
+    await subsystem.handleFileWriteRequest({
+      type: "fs.file.write.request",
+      cwd: workspace,
+      path: "inside.txt",
+      content: "changed",
+      expectedModifiedAt: statSync(join(workspace, "inside.txt")).mtime.toISOString(),
+      requestId: "req-write-inside",
+    });
+    expect(readFileSync(join(workspace, "inside.txt"), "utf8")).toBe("changed");
+  });
+});
 
 describe("WorkspaceFilesSession", () => {
   test("creates an entry and emits the complete success response", async () => {

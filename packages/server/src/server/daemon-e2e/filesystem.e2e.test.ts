@@ -18,6 +18,17 @@ function tmpCwd(): string {
   return mkdtempSync(path.join(tmpdir(), "daemon-e2e-"));
 }
 
+/** Fork: the file explorer changes files only inside a workspace, so open the directory as one. */
+async function openWorkspace(cwd: string): Promise<string> {
+  const opened = await ctx.client.openProject(cwd);
+  if (!opened.workspace) throw new Error(opened.error ?? `Failed to open workspace ${cwd}`);
+  return cwd;
+}
+
+async function openTempWorkspace(): Promise<string> {
+  return openWorkspace(tmpCwd());
+}
+
 // Use gpt-5.4-mini with low thinking preset for faster test execution
 const CODEX_TEST_MODEL = "gpt-5.4-mini";
 const CODEX_TEST_THINKING_OPTION_ID = "low";
@@ -198,7 +209,7 @@ describe("file explorer", () => {
     { description: "an ordinary name", fileName: "notes.txt" },
     { description: "a long Unicode name", fileName: `${"文".repeat(76)}.txt` },
   ])("saves text files with $description", async ({ fileName }) => {
-    const cwd = tmpCwd();
+    const cwd = await openTempWorkspace();
     try {
       const created = await ctx.client.createFileEntry({
         cwd,
@@ -274,7 +285,7 @@ describe("file explorer", () => {
   ])(
     "workspace suggestions find hidden agent plans for '$query'",
     async ({ query, expectedPaths }) => {
-      const cwd = tmpCwd();
+      const cwd = await openTempWorkspace();
       try {
         for (const directory of [".cursor", ".codex", ".claude", ".hidden"]) {
           mkdirSync(path.join(cwd, directory, "plans"), { recursive: true });
@@ -302,7 +313,7 @@ describe("file explorer", () => {
   );
 
   test.each(["..", "..."])("supports file operations on names starting with %s", async (prefix) => {
-    const cwd = tmpCwd();
+    const cwd = await openTempWorkspace();
     const fileName = `${prefix}notes.txt`;
     const directoryName = `${prefix}drafts`;
     try {
@@ -410,13 +421,28 @@ describe("file explorer", () => {
       mkdirSync(cwd);
       mkdirSync(outside);
       writeFileSync(path.join(outside, "secret.txt"), "outside payload\n");
+      await openWorkspace(cwd);
       for (const requestedPath of [
         "../workspace-sibling/secret.txt",
         path.join(outside, "secret.txt"),
       ]) {
         const file = await ctx.client.readFile(cwd, requestedPath);
         expect(new TextDecoder().decode(file.bytes)).toBe("outside payload\n");
+        // Fork: outside the workspace is read-only.
+        const deleted = await ctx.client.deleteFileEntry({ cwd, path: requestedPath });
+        expect(deleted).toMatchObject({
+          success: false,
+          error: "Files outside the workspace are read-only; changes are not allowed there",
+        });
       }
+      for (const outsideCwd of [outside, path.parse(outside).root]) {
+        const deleted = await ctx.client.deleteFileEntry({
+          cwd: outsideCwd,
+          path: path.join(outside, "secret.txt"),
+        });
+        expect(deleted).toMatchObject({ success: false });
+      }
+      expect(readdirSync(outside)).toEqual(["secret.txt"]);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -454,7 +480,7 @@ describe("file explorer", () => {
   test.skipIf(process.platform === "win32")(
     "duplicating a folder keeps relative symlinks inside the copy",
     async () => {
-      const cwd = tmpCwd();
+      const cwd = await openTempWorkspace();
       try {
         mkdirSync(path.join(cwd, "template"));
         writeFileSync(path.join(cwd, "template", "data.txt"), "original payload\n");
@@ -508,7 +534,7 @@ describe("file explorer", () => {
   test.skipIf(process.platform === "win32")(
     "duplicating a file symlink preserves an explicit absolute target",
     async () => {
-      const cwd = tmpCwd();
+      const cwd = await openTempWorkspace();
       const targetPath = path.join(cwd, "data.txt");
       try {
         writeFileSync(targetPath, "absolute target payload\n");
@@ -667,6 +693,7 @@ describe("commit file diffs", () => {
     expect(result).toEqual({
       file: {
         path: filePath,
+        status: "ok",
         isNew: false,
         isDeleted: false,
         additions: 1,

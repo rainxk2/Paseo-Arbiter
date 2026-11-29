@@ -413,10 +413,53 @@ function CommitteeTab({ view, ...kit }: Kit & { view: SettingsView }) {
         path="tester"
         value={c.tester}
       />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Writer"
+        help="Writes up the result of a research judgement. Needed for research mode; any family."
+        path="writer"
+        value={c.writer}
+      />
+      <TextCard
+        {...kit}
+        title="Humanizer skill"
+        help="A skill the Writer uses so the write-up reads like a person wrote it. Leave empty for none."
+        path="humanizerSkill"
+        value={c.humanizerSkill}
+        placeholder="none"
+      />
+      <SettingCard
+        {...kit}
+        title="Browser profiles"
+        help="The browser profile each seat uses when it browses. The two seats need different profiles."
+        value={{ c1: c.browserProfileC1, c2: c.browserProfileC2 }}
+        toChanges={(p) => [
+          { path: "browserProfiles.c1", value: p.c1 },
+          { path: "browserProfiles.c2", value: p.c2 },
+        ]}
+      >
+        {(draft, setDraft) => (
+          <>
+            {(["c1", "c2"] as const).map((k) => (
+              <View key={k} style={{ gap: 4 }}>
+                <Text style={kit.styles.muted}>{k === "c1" ? "Seat C1" : "Seat C2"}</Text>
+                <TextInput
+                  value={draft[k]}
+                  onChangeText={(v) => setDraft({ ...draft, [k]: v })}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={kit.styles.input}
+                />
+              </View>
+            ))}
+          </>
+        )}
+      </SettingCard>
       <NumberCard
         {...kit}
         title="Round cap"
-        help="The most rounds one judgement may run. The Arbiter may end earlier once the seats agree."
+        help="The most rounds one decision judgement may run. The Arbiter may end earlier once the seats agree. Research judgements have no round cap."
         path="maxRounds"
         value={c.maxRounds}
         lo={3}

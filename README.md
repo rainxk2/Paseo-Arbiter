@@ -131,7 +131,7 @@ paseo plugin install "$PWD/committee-plugin"
 Check that `paseo plugin ls` reports `committee-plugin` as `running`.
 
 Open the Arbiter page in Paseo. It has three tabs: Committee (seats, checkers, auditors, tester,
-round cap, assume growth), Orchestration (Implementer, Reviewers A and B, Merger, plan checkers,
+Writer, humanizer skill, browser profiles, round cap, assume growth), Orchestration (Implementer, Reviewers A and B, Merger, plan checkers,
 cross-review, handoff cap, parallel tasks, base branch, merge method, PR language, humanizer) and
 Models (the models those roles name). Each card saves one change into `~/.committee/config.json`,
 the file the Committee and Orchestration skills read. A save that would break a runner rule, such

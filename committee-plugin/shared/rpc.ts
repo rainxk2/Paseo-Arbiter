@@ -58,7 +58,6 @@ const SettingsViewSchema = z.object({
     reviewerA: z.string(),
     reviewerB: z.string(),
     merger: z.string(),
-    planChecker: z.string(),
     crossReview: z.boolean(),
     handoffCap: z.number().int(),
     parallel: z.number().int(),

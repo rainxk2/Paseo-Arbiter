@@ -44,6 +44,8 @@ const SettingsViewSchema = z.object({
     auditor: z.string(),
     tester: z.string(),
     writer: z.string(),
+    /** The Watcher's model, or "" for none. */
+    watcher: z.string(),
     humanizerSkill: z.string(),
     browserProfileC1: z.string(),
     browserProfileC2: z.string(),
@@ -59,6 +61,8 @@ const SettingsViewSchema = z.object({
     reviewerA: z.string(),
     reviewerB: z.string(),
     merger: z.string(),
+    /** The Watcher's model, or "" for none. */
+    watcher: z.string(),
     crossReview: z.boolean(),
     handoffCap: z.number().int(),
     parallel: z.number().int(),

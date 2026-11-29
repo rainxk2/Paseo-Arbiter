@@ -86,6 +86,15 @@ function useStyles(theme: PluginTheme, layout: Layout) {
         color: theme.colors.foreground,
         fontSize: 13,
       },
+      menu: {
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        borderRadius: 8,
+        backgroundColor: theme.colors.surface1,
+        overflow: "hidden" as const,
+        maxWidth: 480,
+      },
+      menuItem: { paddingVertical: 8, paddingHorizontal: 10 },
       mono: {
         color: theme.colors.foreground,
         fontSize: 12,
@@ -278,20 +287,90 @@ export function modelLabel(m: ModelEntry): string {
   return `${modelName(m)}${m.auth === "api" ? " API" : ""}`;
 }
 
-function modelOptions(view: SettingsView, family?: string): Option[] {
-  return view.models
-    .filter((m) => !family || m.family === family)
-    .map((m) => ({ id: m.key, label: `${modelLabel(m)} (${familyLabel(m.family)})` }));
+/** A closed box showing the current choice; pressing it opens the list underneath. */
+function Dropdown({
+  value,
+  options,
+  onPick,
+  placeholder,
+  styles,
+}: Kit & { value: string; options: Option[]; onPick: (id: string) => void; placeholder: string }) {
+  const [open, setOpen] = useState(false);
+  const current = options.find((o) => o.id === value);
+  return (
+    <View style={{ gap: 4 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={current?.label ?? placeholder}
+        onPress={() => setOpen(!open)}
+        style={[styles.input, { flexDirection: "row", justifyContent: "space-between", alignItems: "center", maxWidth: 480 }]}
+      >
+        <Text style={current ? styles.body1 : styles.danger}>{current?.label ?? placeholder}</Text>
+        <Text style={styles.muted}>{open ? "▴" : "▾"}</Text>
+      </Pressable>
+      {open ? (
+        <View style={styles.menu}>
+          {options.map((o) => (
+            <Pressable
+              key={o.id}
+              accessibilityRole="button"
+              accessibilityLabel={o.label}
+              onPress={() => {
+                setOpen(false);
+                onPick(o.id);
+              }}
+              style={[styles.menuItem, o.id === value ? styles.tabOn : null]}
+            >
+              <Text style={o.id === value ? styles.tabTextOn : styles.body1}>{o.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
 }
 
-// The account the picked model runs on, so a role card shows it without a trip to the Models tab.
-function AccountLine({ view, model, ...kit }: Kit & { view: SettingsView; model: string }) {
-  const m = view.models.find((e) => e.key === model);
-  if (!m) return null;
+const byCost = (a: ModelEntry, b: ModelEntry) => b.cost - a.cost;
+
+/**
+ * Pick the account first, then a model on it, most expensive first. Switching the account picks
+ * that account's most expensive model, so the draft always names a real model.
+ */
+function ModelPicker({
+  view,
+  value,
+  onPick,
+  ...kit
+}: Kit & { view: SettingsView; value: string; onPick: (key: string) => void }) {
+  const accounts: Option[] = [];
+  for (const m of [...view.models].sort(byCost)) {
+    if (!accounts.some((a) => a.id === m.accountId)) accounts.push({ id: m.accountId, label: m.account });
+  }
+  const picked = view.models.find((m) => m.key === value);
+  const [account, setAccount] = useState(picked?.accountId ?? "");
+  const shown = picked?.accountId ?? account;
+  const models = view.models.filter((m) => m.accountId === shown).sort(byCost);
   return (
-    <Text style={kit.styles.muted}>
-      {`${modelLabel(m)} runs on: ${m.account || "unknown"}`}
-    </Text>
+    <View style={{ gap: 6 }}>
+      <Dropdown
+        {...kit}
+        value={shown}
+        options={accounts}
+        placeholder="Pick an account"
+        onPick={(id) => {
+          setAccount(id);
+          const top = view.models.filter((m) => m.accountId === id).sort(byCost)[0];
+          if (top) onPick(top.key);
+        }}
+      />
+      <Dropdown
+        {...kit}
+        value={value}
+        options={models.map((m) => ({ id: m.key, label: modelName(m) }))}
+        placeholder={value ? `${value} is not in the models list` : "Pick a model"}
+        onPick={onPick}
+      />
+    </View>
   );
 }
 
@@ -301,7 +380,6 @@ function RoleCard({
   help,
   path,
   value,
-  family,
   ...kit
 }: Kit & {
   view: SettingsView;
@@ -309,15 +387,11 @@ function RoleCard({
   help: string;
   path: string;
   value: string;
-  family?: string;
 }) {
   return (
     <SettingCard title={title} help={help} path={path} value={value} {...kit}>
       {(draft, setDraft) => (
-        <>
-          <Choices value={draft} options={modelOptions(view, family)} onPick={setDraft} {...kit} />
-          <AccountLine {...kit} view={view} model={draft} />
-        </>
+        <ModelPicker {...kit} view={view} value={draft} onPick={setDraft} />
       )}
     </SettingCard>
   );
@@ -394,46 +468,26 @@ function CommitteeTab({ view, ...kit }: Kit & { view: SettingsView }) {
     <>
       <Text style={kit.styles.muted}>
         Who judges. The Arbiter is the chat you type /committee in. Each round two fresh members
-        take the seats, a checker from the other family checks each seat's new items, and an auditor
-        from the other family than the Arbiter checks the verdict.
+        take the seats, the checker checks each seat's new items, and the auditor checks the
+        verdict. Any model can hold any role.
       </Text>
       <RoleCard {...kit} view={view} title="Seat C1" help="The first member each round." path="seats.c1" value={c.c1} />
       <RoleCard {...kit} view={view} title="Seat C2" help="The second member each round." path="seats.c2" value={c.c2} />
       <RoleCard
         {...kit}
         view={view}
-        title="Checker for Claude seats"
-        help="Checks the new items of a seat held by a Claude model. Must be a Codex model."
-        path="checkers.claude"
-        value={c.checkerClaude}
-        family="codex"
+        title="Checker"
+        help="Checks each seat's new items, and reads the evidence-run output."
+        path="checker"
+        value={c.checker}
       />
       <RoleCard
         {...kit}
         view={view}
-        title="Checker for Codex seats"
-        help="Checks the new items of a seat held by a Codex model. Must be a Claude model."
-        path="checkers.codex"
-        value={c.checkerCodex}
-        family="claude"
-      />
-      <RoleCard
-        {...kit}
-        view={view}
-        title="Auditor for a Claude Arbiter"
-        help="Audits the verdict when the Arbiter is a Claude chat. Must be a Codex model."
-        path="auditors.claude"
-        value={c.auditorClaude}
-        family="codex"
-      />
-      <RoleCard
-        {...kit}
-        view={view}
-        title="Auditor for a Codex Arbiter"
-        help="Audits the verdict when the Arbiter is a Codex chat. Must be a Claude model."
-        path="auditors.codex"
-        value={c.auditorCodex}
-        family="claude"
+        title="Auditor"
+        help="Audits the verdict, one claim at a time. Use a strong model."
+        path="auditor"
+        value={c.auditor}
       />
       <RoleCard
         {...kit}
@@ -527,7 +581,7 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
       <SettingCard
         {...kit}
         title="Build team"
-        help="The Implementer builds each task in its own worktree. Reviewer A reviews and fixes, and must be from the other family than the Implementer. Reviewer B is a fresh reviewer that must change nothing for the task to pass; with cross-review on, it must be from the other family than Reviewer A. The three save together, so you can swap families in one go."
+        help="The Implementer builds each task in its own worktree. Reviewer A reviews and fixes. Reviewer B is a fresh reviewer that must change nothing for the task to pass. The three save together."
         value={{ implementer: o.implementer, reviewerA: o.reviewerA, reviewerB: o.reviewerB }}
         toChanges={(t) => [
           { path: "orchestration.implementer", value: t.implementer },
@@ -542,13 +596,12 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
                 <Text style={kit.styles.muted}>
                   {k === "implementer" ? "Implementer" : k === "reviewerA" ? "Reviewer A" : "Reviewer B"}
                 </Text>
-                <Choices
+                <ModelPicker
                   {...kit}
+                  view={view}
                   value={draft[k]}
-                  options={modelOptions(view)}
                   onPick={(id) => setDraft({ ...draft, [k]: id })}
                 />
-                <AccountLine {...kit} view={view} model={draft[k]} />
               </View>
             ))}
           </>
@@ -565,25 +618,15 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
       <RoleCard
         {...kit}
         view={view}
-        title="Plan checker for a Claude lead"
-        help="Checks the plan before building when the lead is a Claude chat. Must be a Codex model."
-        path="orchestration.planCheckers.claude"
-        value={o.planCheckerClaude}
-        family="codex"
-      />
-      <RoleCard
-        {...kit}
-        view={view}
-        title="Plan checker for a Codex lead"
-        help="Checks the plan before building when the lead is a Codex chat. Must be a Claude model."
-        path="orchestration.planCheckers.codex"
-        value={o.planCheckerCodex}
-        family="claude"
+        title="Plan checker"
+        help="Checks the plan's checks before anything is built."
+        path="orchestration.planChecker"
+        value={o.planChecker}
       />
       <SettingCard
         {...kit}
         title="Cross-review"
-        help="On: Reviewer B must be from the other family than Reviewer A, and both families must have a clean round. Off: one clean review passes."
+        help="On: both reviewers must look, and a reviewer other than the one who made the last change must find nothing to change. Off: one clean review passes."
         path="orchestration.crossReview"
         value={o.crossReview}
       >
@@ -696,10 +739,10 @@ function LoopTab({ view, ...kit }: Kit & { view: SettingsView }) {
   );
 }
 
-type ModelDraft = Omit<ModelEntry, "key" | "account">;
+type ModelDraft = Omit<ModelEntry, "key" | "account" | "accountId">;
 
 function ModelCard({ entry, ...kit }: Kit & { entry: ModelEntry }) {
-  const { key, account, ...value } = entry;
+  const { key, account, accountId: _accountId, ...value } = entry;
   const change = useChange();
   const [error, setError] = useState<string | null>(null);
   const { styles } = kit;
@@ -716,7 +759,7 @@ function ModelCard({ entry, ...kit }: Kit & { entry: ModelEntry }) {
       <SettingCard<ModelDraft>
         {...kit}
         title={modelLabel(entry)}
-        help={`Signed in as: ${account || "unknown"}. Roles name this model by its short name, "${key}".`}
+        help={`${account}. Roles name this model by its short name, "${key}".`}
         path={`models.${key}`}
         value={value}
       >
@@ -775,6 +818,15 @@ function ModelCard({ entry, ...kit }: Kit & { entry: ModelEntry }) {
               placeholderTextColor={kit.theme.colors.foregroundMuted}
               autoCapitalize="none"
               autoCorrect={false}
+              style={styles.input}
+            />
+            <Text style={styles.muted}>Price rank (higher is more expensive; pickers list the most expensive first)</Text>
+            <TextInput
+              value={draft.cost ? String(draft.cost) : ""}
+              onChangeText={(t) => setDraft({ ...draft, cost: Number(t.replace(/[^0-9.]/g, "")) || 0 })}
+              placeholder="0"
+              placeholderTextColor={kit.theme.colors.foregroundMuted}
+              keyboardType="numeric"
               style={styles.input}
             />
           </>
@@ -863,7 +915,7 @@ function ModelsTab({ view, ...kit }: Kit & { view: SettingsView }) {
         The models the roles can use. A model in use by a role cannot be removed until that role
         names another one.
       </Text>
-      {view.models.map((m) => (
+      {[...view.models].sort(byCost).map((m) => (
         <ModelCard key={m.key} entry={m} {...kit} />
       ))}
       <AddModel view={view} {...kit} />

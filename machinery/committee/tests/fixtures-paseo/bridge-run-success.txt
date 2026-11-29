@@ -1,1 +1,0 @@
-{"agentId":"4c9186a2-3334-4442-936b-fbb22f8bc79b","status":"running","provider":"claude","cwd":"C:\\Users\\Ada\\AppData\\Local\\Temp\\bridge-smoke-27928","title":"Bridge smoke (non-fast, throwaway)","workspaceId":"wks_76040dee567f968c","created":true}

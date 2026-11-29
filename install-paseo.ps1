@@ -5,10 +5,10 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq 'Core') {
 }
 
 $repo = 'rainxk2/Paseo-Arbiter'
-$tag = 'v0.12.0-arbiter.3'
+$tag = 'v0.18.1-arbiter.2'
 $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($arch -ne 'x64') { throw "This release only includes a Windows x64 installer; detected $arch." }
-$asset = "Paseo-Setup-0.12.0-$arch.exe"
+$asset = "Paseo-Setup-0.18.1-$arch.exe"
 $checksumFile = Join-Path $PSScriptRoot 'installer.sha256'
 $checksumLine = Get-Content -LiteralPath $checksumFile | Where-Object { $_ -match "^[a-fA-F0-9]{64}\s+$([regex]::Escape($asset))$" } | Select-Object -First 1
 if (-not $checksumLine) { throw "Missing SHA-256 checksum for $asset in installer.sha256" }
@@ -49,7 +49,7 @@ try {
   $app = if ($entry -and $entry.DisplayIcon) { ($entry.DisplayIcon -replace ',\d+$', '').Trim('"') } else { Join-Path $env:LOCALAPPDATA 'Programs\Paseo\Paseo.exe' }
   if (-not (Test-Path -LiteralPath $app)) { throw "Paseo was installed but the app was not found at $app." }
   Start-Process -FilePath $app
-  Write-Host 'Paseo 0.12.0 installed and started with automatic updates disabled.'
+  Write-Host 'Paseo 0.18.1 installed and started. Desktop updates default to Never check.'
 }
 finally {
   $resolved = [IO.Path]::GetFullPath($downloadDir)

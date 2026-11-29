@@ -1,9 +1,0 @@
-Created workspace wks_ba69831473f0425a - Fixture
-Tip: pass --workspace <id> (or set PASEO_WORKSPACE_ID) to run in an existing workspace.
-{
-  "agentId": "6a0a317e-fa37-40a4-a58d-7c3bd7562f61",
-  "status": "completed",
-  "provider": "codex",
-  "cwd": "C:\\Users\\Ada\\Documents\\Orchestration\\Fixture",
-  "title": "Fixture probe"
-}

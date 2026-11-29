@@ -21,6 +21,8 @@ export interface ReadFileParams {
 
 export interface WriteFileParams extends ReadFileParams {
   content: string;
+  /** `base64` writes the decoded bytes, so binary files can be written too. */
+  contentEncoding?: "utf-8" | "base64";
   expectedModifiedAt: string;
   expectedRevision?: string;
 }
@@ -33,6 +35,8 @@ export type ExplorerFileVersion =
       size: number;
       modifiedAt: string;
       revision: string;
+      kind?: ExplorerFileKind;
+      mimeType?: string;
     }
   | { status: "missing"; cwd: string; path: string }
   | { status: "error"; cwd: string; path: string; error: string };
@@ -92,12 +96,23 @@ const TEXT_MIME_TYPES: Record<string, string> = {
   ".json": "application/json",
 };
 
+const BINARY_MIME_TYPES: Record<string, string> = {
+  ".pdf": "application/pdf",
+  ".zip": "application/zip",
+  ".gz": "application/gzip",
+  ".mp3": "audio/mpeg",
+  ".mp4": "video/mp4",
+  ".woff2": "font/woff2",
+};
+
 const DEFAULT_TEXT_MIME_TYPE = "text/plain";
 const FILE_TYPE_SAMPLE_BYTES = 8192;
 export const FILE_EXPLORER_STREAM_CHUNK_BYTES = 256 * 1024;
 export const MAX_EDITABLE_FILE_BYTES = 1024 * 1024;
 const READ_FILE_OPEN_FLAGS =
   process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
+const ACCESS_OUTSIDE_WORKSPACE_MESSAGE =
+  "Files outside the workspace are read-only; changes are not allowed there";
 
 function fileRevision(stats: BigIntStats): string {
   return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}`;
@@ -125,6 +140,8 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
 interface ScopedPathParams {
   root: string;
   relativePath?: string;
+  /** "read" may leave the workspace; "write" (the default) may not. */
+  access?: "read" | "write";
 }
 
 interface ScopedPath {
@@ -143,7 +160,7 @@ export async function listDirectoryEntries({
   root,
   relativePath = ".",
 }: ListDirectoryParams): Promise<FileExplorerDirectory> {
-  const directoryPath = await resolveScopedPath({ root, relativePath });
+  const directoryPath = await resolveScopedPath({ root, relativePath, access: "read" });
   const stats = await fs.stat(directoryPath.resolvedPath);
 
   if (!stats.isDirectory()) {
@@ -236,7 +253,7 @@ export async function readExplorerFileBytes({
   root,
   relativePath,
 }: ReadFileParams): Promise<FileExplorerFileBytes> {
-  const filePath = await resolveScopedPath({ root, relativePath });
+  const filePath = await resolveScopedPath({ root, relativePath, access: "read" });
   const handle = await openFileForRead(filePath.resolvedPath);
 
   try {
@@ -265,13 +282,13 @@ export async function readExplorerFileBytes({
       };
     }
 
-    if (isLikelyBinary(buffer) || !isValidUtf8(buffer)) {
+    if (ext in BINARY_MIME_TYPES || isLikelyBinary(buffer) || !isValidUtf8(buffer)) {
       return {
         ...basePayload,
         kind: "binary",
         encoding: "binary",
         bytes: buffer,
-        mimeType: "application/octet-stream",
+        mimeType: BINARY_MIME_TYPES[ext] ?? "application/octet-stream",
       };
     }
 
@@ -291,7 +308,7 @@ export async function streamExplorerFile(
   { root, relativePath }: ReadFileParams,
   consume: (file: FileExplorerFileStream) => Promise<void>,
 ): Promise<void> {
-  const filePath = await resolveScopedPath({ root, relativePath });
+  const filePath = await resolveScopedPath({ root, relativePath, access: "read" });
   const handle = await openFileForRead(filePath.resolvedPath);
 
   try {
@@ -304,7 +321,8 @@ export async function streamExplorerFile(
     const advertisedRevision = fileRevision(stats);
     const ext = path.extname(filePath.resolvedPath).toLowerCase();
     const isImage = ext in IMAGE_MIME_TYPES;
-    const isBinary = isImage || (await isFileHandleBinary(handle, advertisedSize));
+    const isBinary =
+      isImage || ext in BINARY_MIME_TYPES || (await isFileHandleBinary(handle, advertisedSize));
     let kind: ExplorerFileKind = "text";
     let mimeType = textMimeTypeForExtension(ext);
     if (isImage) {
@@ -312,7 +330,7 @@ export async function streamExplorerFile(
       mimeType = IMAGE_MIME_TYPES[ext];
     } else if (isBinary) {
       kind = "binary";
-      mimeType = "application/octet-stream";
+      mimeType = BINARY_MIME_TYPES[ext] ?? "application/octet-stream";
     }
 
     await consume({
@@ -396,19 +414,27 @@ export async function getExplorerFileVersion({
 }: ReadFileParams): Promise<ExplorerFileVersion> {
   const cwd = expandUserPath(root);
   try {
-    const filePath = await resolveScopedPath({ root, relativePath });
-    const stats = await fs.stat(filePath.resolvedPath, { bigint: true });
-    if (!stats.isFile()) {
-      return { status: "error", cwd, path: relativePath, error: "Requested path is not a file" };
+    const filePath = await resolveScopedPath({ root, relativePath, access: "read" });
+    const handle = await openFileForRead(filePath.resolvedPath);
+    try {
+      const stats = await handle.stat({ bigint: true });
+      if (!stats.isFile()) {
+        return { status: "error", cwd, path: relativePath, error: "Requested path is not a file" };
+      }
+      const type = await sniffFileType(handle, path.extname(filePath.resolvedPath).toLowerCase());
+      return {
+        status: "ready",
+        cwd,
+        path: normalizeRelativePath({ root, targetPath: filePath.requestedPath }),
+        size: Number(stats.size),
+        modifiedAt: stats.mtime.toISOString(),
+        revision: fileRevision(stats),
+        kind: type.kind,
+        mimeType: type.mimeType,
+      };
+    } finally {
+      await handle.close();
     }
-    return {
-      status: "ready",
-      cwd,
-      path: normalizeRelativePath({ root, targetPath: filePath.requestedPath }),
-      size: Number(stats.size),
-      modifiedAt: stats.mtime.toISOString(),
-      revision: fileRevision(stats),
-    };
   } catch (error) {
     if (isMissingEntryError(error)) {
       return { status: "missing", cwd, path: relativePath };
@@ -426,17 +452,18 @@ export async function resolveExplorerFilePath({
   root,
   relativePath,
 }: ReadFileParams): Promise<string> {
-  return (await resolveScopedPath({ root, relativePath })).resolvedPath;
+  return (await resolveScopedPath({ root, relativePath, access: "read" })).resolvedPath;
 }
 
 export async function writeExplorerFile({
   root,
   relativePath,
   content,
+  contentEncoding = "utf-8",
   expectedModifiedAt,
   expectedRevision,
 }: WriteFileParams): Promise<ExplorerFileWriteResult> {
-  const encoded = Buffer.from(content, "utf8");
+  const encoded = Buffer.from(content, contentEncoding === "base64" ? "base64" : "utf8");
   if (encoded.byteLength > MAX_EDITABLE_FILE_BYTES) {
     return { status: "error", error: "File is too large to edit" };
   }
@@ -454,9 +481,11 @@ export async function writeExplorerFile({
       if (stats.size > BigInt(MAX_EDITABLE_FILE_BYTES)) {
         return { status: "error", error: "File is too large to edit" };
       }
-      const current = await handle.readFile();
-      if (isLikelyBinary(current) || !isValidUtf8(current)) {
-        return { status: "error", error: "Binary files cannot be edited" };
+      if (contentEncoding === "utf-8") {
+        const current = await handle.readFile();
+        if (isLikelyBinary(current) || !isValidUtf8(current)) {
+          return { status: "error", error: "Binary files cannot be edited" };
+        }
       }
       currentMode = Number(stats.mode);
       const modifiedAt = stats.mtime.toISOString();
@@ -537,7 +566,7 @@ export async function getDownloadableFileInfo({ root, relativePath }: ReadFilePa
   mimeType: string;
   size: number;
 }> {
-  const filePath = await resolveScopedPath({ root, relativePath });
+  const filePath = await resolveScopedPath({ root, relativePath, access: "read" });
   const handle = await openFileForRead(filePath.resolvedPath);
 
   try {
@@ -547,18 +576,10 @@ export async function getDownloadableFileInfo({ root, relativePath }: ReadFilePa
       throw new Error("Requested path is not a file");
     }
 
-    const ext = path.extname(filePath.resolvedPath).toLowerCase();
-    let mimeType = "application/octet-stream";
-    if (ext in IMAGE_MIME_TYPES) {
-      mimeType = IMAGE_MIME_TYPES[ext];
-    } else {
-      const sample = Buffer.alloc(FILE_TYPE_SAMPLE_BYTES);
-      const { bytesRead } = await handle.read(sample, 0, sample.length, 0);
-      const chunk = bytesRead < sample.length ? sample.subarray(0, bytesRead) : sample;
-      if (!isLikelyBinary(chunk)) {
-        mimeType = textMimeTypeForExtension(ext);
-      }
-    }
+    const { mimeType } = await sniffFileType(
+      handle,
+      path.extname(filePath.resolvedPath).toLowerCase(),
+    );
 
     return {
       path: normalizeRelativePath({ root, targetPath: filePath.requestedPath }),
@@ -804,20 +825,69 @@ async function isCaseOnlyRename(
   return isSameEntry && source.requestedPath.toLowerCase() === targetPath.toLowerCase();
 }
 
-// Fork: paths are not confined to the workspace; agents already have full disk access on this machine.
+// Fork: reads (list, preview, download, watch) may reach any path on this machine, since
+// agents already have full disk access here. Anything that changes the disk (write, create,
+// duplicate, rename, delete) stays confined to the workspace, as upstream has it.
 async function resolveScopedPath({
   root,
   relativePath = ".",
+  access = "write",
 }: ScopedPathParams): Promise<ScopedPath> {
   const workspacePath = expandUserPath(root);
   const requestedPath = resolvePathFromBase(workspacePath, relativePath);
+  const confined = access === "write";
+  if (confined) assertWithinWorkspace(workspacePath, requestedPath);
+  const canonicalRoot = confined ? await fs.realpath(workspacePath) : null;
   try {
     const canonicalPath = await fs.realpath(requestedPath);
+    if (canonicalRoot) assertWithinWorkspace(canonicalRoot, canonicalPath);
     return { requestedPath, resolvedPath: canonicalPath };
   } catch (error) {
     if (isMissingEntryError(error)) return { requestedPath, resolvedPath: requestedPath };
     throw error;
   }
+}
+
+function assertWithinWorkspace(root: string, candidate: string): void {
+  if (!isPathWithin(root, candidate)) throw new Error(ACCESS_OUTSIDE_WORKSPACE_MESSAGE);
+}
+
+function isPathWithin(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return !(relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
+}
+
+async function canonicalOrNull(target: string): Promise<string | null> {
+  try {
+    return await fs.realpath(target);
+  } catch (error) {
+    if (isMissingEntryError(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * Fork: the client picks the explorer's root (`cwd`), and a preview outside the workspace uses
+ * the filesystem root or `~` there. So a change is allowed only when that root is itself inside
+ * one of the host's workspaces; `resolveScopedPath` then keeps the target inside the root.
+ * Returns null when the change may go ahead, else the message to show.
+ */
+export async function findWorkspaceWriteRefusal({
+  root,
+  workspaceRoots,
+}: {
+  root: string;
+  workspaceRoots: readonly string[];
+}): Promise<string | null> {
+  const trimmed = root.trim();
+  const canonicalRoot = trimmed ? await canonicalOrNull(expandUserPath(trimmed)) : null;
+  if (canonicalRoot) {
+    for (const workspaceRoot of workspaceRoots) {
+      const canonicalWorkspace = await canonicalOrNull(expandUserPath(workspaceRoot));
+      if (canonicalWorkspace && isPathWithin(canonicalWorkspace, canonicalRoot)) return null;
+    }
+  }
+  return ACCESS_OUTSIDE_WORKSPACE_MESSAGE;
 }
 
 async function openFileForRead(filePath: string): Promise<FileHandle> {
@@ -833,6 +903,7 @@ async function buildEntryPayload({
   const entryPath = await resolveScopedPath({
     root,
     relativePath: normalizeRelativePath({ root, targetPath }),
+    access: "read",
   });
   const stats = await fs.stat(entryPath.resolvedPath);
   return {
@@ -884,6 +955,34 @@ function isLikelyBinary(buffer: Buffer): boolean {
   }
 
   return suspicious / buffer.length > 0.3;
+}
+
+/** Classifies a file from its extension and first bytes, without reading the rest of it. */
+async function sniffFileType(
+  handle: FileHandle,
+  ext: string,
+): Promise<{ kind: ExplorerFileKind; mimeType: string }> {
+  if (ext in IMAGE_MIME_TYPES) return { kind: "image", mimeType: IMAGE_MIME_TYPES[ext] };
+  const binary = {
+    kind: "binary" as const,
+    mimeType: BINARY_MIME_TYPES[ext] ?? "application/octet-stream",
+  };
+  if (ext in BINARY_MIME_TYPES) return binary;
+  const sample = Buffer.alloc(FILE_TYPE_SAMPLE_BYTES);
+  const { bytesRead } = await handle.read(sample, 0, sample.length, 0);
+  const chunk = sample.subarray(0, bytesRead);
+  if (isLikelyBinary(chunk) || !isValidUtf8Prefix(chunk)) return binary;
+  return { kind: "text", mimeType: textMimeTypeForExtension(ext) };
+}
+
+/** A sample can end inside a multi-byte character, so only a complete invalid sequence fails. */
+function isValidUtf8Prefix(buffer: Buffer): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(buffer, { stream: true });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isValidUtf8(buffer: Buffer): boolean {

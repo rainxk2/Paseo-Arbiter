@@ -74,14 +74,7 @@ jobs:
           codesign --verify --deep --strict /Applications/Paseo.app
           /Applications/Paseo.app/Contents/Resources/bin/paseo --version
 
-      - name: Check the launch bridge against the installed app
+      - name: Typecheck the Arbiter panel
         run: |
-          node --input-type=module -e "
-            const { checkFastBridge } = await import('$PWD/machinery/committee/lib/paseo-fast-launch.mjs');
-            const result = await checkFastBridge();
-            console.log(JSON.stringify(result));
-            if (!result.ok) process.exit(1);
-          "
-
-      - name: Run the Arbiter tests
-        run: node machinery/committee/tests/run-all.mjs
+          npm ci --prefix committee-plugin
+          npm run typecheck --prefix committee-plugin

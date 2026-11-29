@@ -121,8 +121,9 @@ one runs you cannot answer the operator's messages. If no message arrives and yo
 run `node RUNNER --status` once. A worker's own permission requests are answered by the runner:
 a request from an Implementer or a fixing Reviewer is approved unless it would damage the machine, and a destructive one
 ends the role as `blocked_on_permission` for the operator. A role that finishes with a sealed
-result is archived by the runner (its worktree stays), so finished workers leave Paseo's active
-list; a failed role stays visible for the operator. Archive nothing yourself.
+result is archived by the runner, and so is a failed role once it has stopped, so finished workers
+leave Paseo's active list. A role blocked on a permission request stays visible for the operator.
+Archive nothing yourself.
 
 **Safety check every 10 minutes.** The runner can miss a waiting request, so you are the backup.
 Before the first dispatch, create one heartbeat and record its id in `decisions.md`:
@@ -250,8 +251,9 @@ After a successful merge, record cleanup through the existing runner:
 node RUNNER --dir RUNDIR --run 1 --cleanup-task --task t001 --repo MAIN_REPO
 ```
 
-Default cleanup keeps the branch, worktree, and workspace. Do not add `--archive` without an explicit
-operator request. Do not edit `.workspace.json`. Preserve unresolved worktrees as evidence.
+Default cleanup archives the task's workspace and removes its worktree, so the finished task leaves
+the sidebar; the branch stays. Do not add `--keep` or `--archive` without an explicit operator
+request. Do not edit `.workspace.json`. Preserve unresolved worktrees as evidence.
 For cleanup failures, lifecycle details, and terminal-file formats, read
 [operations.md](references/operations.md) **only when needed**. Do not load it as startup context.
 

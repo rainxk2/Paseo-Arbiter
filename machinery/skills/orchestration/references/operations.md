@@ -66,20 +66,24 @@ After a successful merge:
 node RUNNER --dir RUNDIR --run N --cleanup-task --task tNNN --repo MAIN_REPO
 ```
 
-Default cleanup verifies that the recorded branch is merged into the main repository's HEAD and
-records a keep result. Worktree, branch, and sidebar workspace remain. `--repo` must not be the task's
-own checkout: checking a branch against its own HEAD would establish nothing about integration.
+Default cleanup verifies that the recorded branch is merged into the main repository's HEAD, then
+archives the task's sidebar workspace (which removes its worktree) and prunes worktrees. The branch
+stays. `--repo` must not be the task's own checkout: checking a branch against its own HEAD would
+establish nothing about integration.
 
-Normal results: `kept`, `already-kept`, or `already-clean` (a prior explicit archive). A kept task
-with `worktreeMissing: true` needs a Leftovers entry with reason `worktreeMissing`.
+Normal results: `cleaned` or `already-clean`, with recorded `archive` and `prune` phases.
 A refused cleanup keeps resources and names the reason, e.g. `branch_not_merged`,
 `workspace_record_missing`, `workspace_record_unreadable`, `workspace_record_incomplete`,
-`branch_merge_check_failed`, or `cleanup_record_failed`. A premature cleanup must follow a real merge.
+`branch_merge_check_failed`, `workspace_archive_failed`, `worktree_prune_failed`, or
+`cleanup_record_failed`. A premature cleanup must follow a real merge. `agent_alive` means a task
+agent is still running: the merge stays recorded, the workspace stays, and the task needs a
+Leftovers entry. Never stop another agent just to clean. Preserve `lingeringCwd` as a leftover when
+reported.
 
-`--archive` is an explicit operator reclaim, never the protocol default. It archives the workspace,
-prunes worktrees, and safely deletes the branch. Outcomes include `cleaned`, `already-clean`, or
-`refused`, with recorded `archive`, `prune`, and `branch` phases. `agent_alive` means keep the resources;
-never stop another agent just to clean. Preserve `lingeringCwd` as a leftover when reported.
+`--keep` and `--archive` are explicit operator choices, never the protocol default. `--keep` only
+records the merge and keeps the worktree, branch, and workspace (results `kept`, `already-kept`; a
+kept task with `worktreeMissing: true` needs a Leftovers entry with reason `worktreeMissing`).
+`--archive` also safely deletes the branch, with a recorded `branch` phase.
 
 Before final outcome, sweep merged tasks lacking a successful cleanup record. Do not clean away
 unmerged evidence for escalated/failed/stopped tasks. Runtime reaping remains separate: the existing
@@ -119,5 +123,6 @@ Otherwise add one entry per unresolved cleanup or deliberately retained unmerged
 ```
 
 Use actual JSON null, not placeholder strings, when identity is unavailable. Copy phase statuses
-from the runner; keep-mode results have no archive/prune/delete phases. A deliberately retained
+from the runner; `--keep` results have no archive/prune/delete phases, and default results have no
+branch phase. A deliberately retained
 unmerged task uses the terminal status as its reason. Normal successfully kept tasks are not leftovers.

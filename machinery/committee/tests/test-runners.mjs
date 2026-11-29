@@ -3358,7 +3358,7 @@ section("orchestration — task workspace titles from the brief heading");
   );
 }
 
-section("orchestration — cleanup keeps the task by default and verifies the merge");
+section("orchestration — cleanup verifies the merge, and --keep keeps the task");
 {
   const s = src("orchestration/run-role.mjs");
   let worktreeOnDisk = true;
@@ -3404,8 +3404,106 @@ section("orchestration — cleanup keeps the task by default and verifies the me
   eq(`${afterArchive.result}:${afterArchive.mode}:${gitTouched}`, "already-clean:archive:0", "a task already deleted by --archive is reported clean, never refused as unmerged");
   const inWorktree = await keep({ dir: "D:\\run", task: "t001", repo: "d:/wt/r001-t001/" }, record, { git: mergedGit });
   eq(`${inWorktree.result}:${inWorktree.reason}`, "refused:repo_is_task_worktree", "--repo pointing at the task's own worktree is refused: HEAD there is the task branch itself");
-  check(/if \(!o\.archive\) return modeCleanupKeep\(o, record\);/.test(s), "cleanup keeps by default and deletes only under --archive");
+  check(/if \(o\.keep\) return modeCleanupKeep\(o, record\);/.test(s), "--keep keeps the worktree, branch and workspace");
+  check(/const tidy = !o\.archive;/.test(s), "cleanup tidies by default: the workspace and worktree go, the branch stays");
+  check(/if \(!tidy && !cleanupPhaseComplete\(current, "branch"\)\)/.test(s), "only --archive deletes the branch");
   check(/a === "--archive"\) o\.archive = true/.test(s), "--archive is parsed");
+  check(/a === "--keep"\) o\.keep = true/.test(s), "--keep is parsed");
+}
+
+section("orchestration — default cleanup archives the merged task's workspace and keeps its branch");
+{
+  const s = src("orchestration/run-role.mjs");
+  const build = ({ keepResult = "kept", live = null, onDisk = () => false } = {}) => {
+    const calls = { paseo: [], git: [], keep: 0 };
+    let stored = null;
+    const modeCleanup = new Function(
+      "readWorkspaceRecord", "writeWorkspaceRecord", "workspaceRecordError", "modeCleanupKeep", "recordedAgentAlive",
+      "runPaseo", "runGit", "resolvePaseo", "assertShellSafe", "existsSync",
+      [
+        lift(s, "cleanupPhaseEntry"), lift(s, "cleanupPhaseStatus"), lift(s, "cleanupPhaseComplete"),
+        lift(s, "writeCleanupPhase"), lift(s, "writeCleanupSummary"), lift(s, "cleanupOutput"),
+        lift(s, "agentIdOf"), lift(s, "recordedAgentIds"),
+        lift(s, "workspaceArchiveOutcome"), lift(s, "gitPruneOutcome"), lift(s, "gitBranchDeleteOutcome"),
+        lift(s, "modeCleanup"), "return modeCleanup;",
+      ].join("\n"),
+    )(
+      () => stored,
+      (dir, task, value) => { stored = value; },
+      () => null,
+      async (o, record) => {
+        calls.keep++;
+        stored = { ...record, cleanup: { mode: "keep", result: keepResult, status: keepResult } };
+        return { result: keepResult, task: o.task, mode: "keep" };
+      },
+      async () => live,
+      async (args) => { calls.paseo.push(args); return { code: 0, out: "", err: "" }; },
+      async (args) => { calls.git.push(args); return { code: 0, out: "", err: "" }; },
+      () => "paseo",
+      () => ({ ok: true }),
+      onDisk,
+    );
+    return { calls, modeCleanup, setRecord: (r) => { stored = r; }, stored: () => stored };
+  };
+  const record = { version: 1, workspaceId: "wks_1", cwd: "D:\\wt\\r001-t001", branch: "r001-t001", agentId: "a1", agentIds: ["a1"] };
+  const o = { dir: "D:\\run", task: "t001", repo: "D:\\repo" };
+
+  const tidy = build();
+  tidy.setRecord(record);
+  const out = await tidy.modeCleanup(o);
+  eq(out.result, "cleaned", "a merged task is cleaned by default");
+  eq(tidy.calls.keep, 1, "  after the keep mode's merge check");
+  eq(JSON.stringify(tidy.calls.paseo), JSON.stringify([["workspace", "archive", "wks_1"]]), "  its workspace is archived");
+  eq(JSON.stringify(tidy.calls.git), JSON.stringify([["-C", "D:\\repo", "worktree", "prune"]]), "  worktrees are pruned and the branch is not deleted");
+  eq(tidy.stored().cleanup.mode, "tidy", "  the record says tidy");
+  eq(tidy.stored().cleanup.result, "cleaned", "  with a result the loop driver reads as merged");
+  eq(tidy.stored().cleanup.phases.branch, undefined, "  and no branch phase");
+
+  tidy.calls.paseo.length = 0;
+  tidy.calls.git.length = 0;
+  const again = await tidy.modeCleanup(o);
+  eq(again.result, "already-clean", "a second cleanup changes nothing");
+  eq(tidy.calls.paseo.length + tidy.calls.git.length + tidy.calls.keep - 1, 0, "  and runs no command");
+
+  const unmerged = build({ keepResult: "refused" });
+  unmerged.setRecord(record);
+  const refused = await unmerged.modeCleanup(o);
+  eq(refused.result, "refused", "an unmerged task is refused");
+  eq(unmerged.calls.paseo.length + unmerged.calls.git.length, 0, "  and keeps its workspace and worktree");
+
+  const alive = build({ live: { reason: "agent_alive", agentId: "a1", detail: "running" } });
+  alive.setRecord(record);
+  const postponed = await alive.modeCleanup(o);
+  eq(`${postponed.result}:${postponed.reason}`, "refused:agent_alive", "a live agent postpones the archive");
+  eq(alive.stored().cleanup.result, "kept", "  without losing the record's merge proof");
+  eq(alive.calls.paseo.length, 0, "  and archives nothing");
+
+  const full = build();
+  full.setRecord(record);
+  const deleted = await full.modeCleanup({ ...o, archive: true });
+  eq(deleted.result, "cleaned", "--archive still cleans");
+  eq(full.calls.keep, 0, "  without the keep check");
+  eq(JSON.stringify(full.calls.git[1]), JSON.stringify(["-C", "D:\\repo", "branch", "-d", "r001-t001"]), "  and deletes the branch safely");
+
+  const keepOnly = build();
+  keepOnly.setRecord(record);
+  const kept = await keepOnly.modeCleanup({ ...o, keep: true });
+  eq(`${kept.result}:${keepOnly.calls.paseo.length}`, "kept:0", "--keep keeps everything");
+}
+
+section("orchestration — a role that has ended is archived");
+{
+  const s = src("orchestration/run-role.mjs");
+  const run = lift(s, "modeRun");
+  check(/status === "complete" \|\| \(await roleStopped\(agentId\)\)/.test(run), "a sealed role, or a failed one whose runtime stopped, is archived");
+  check(run.indexOf('completionState === "blocked_on_permission"') < run.indexOf("roleStopped(agentId)"), "  after a role blocked on permission has returned, so it stays visible");
+  const stopped = new Function(
+    "inspectLiveness",
+    `${s.slice(s.indexOf("const REPLACEABLE_AGENT_STATUSES"), s.indexOf("// True only when"))}; ${lift(s, "roleStopped")}; return roleStopped;`,
+  );
+  eq(await stopped(async () => ({ status: "idle" }))("a1"), true, "an idle role has stopped");
+  eq(await stopped(async () => ({ status: "running" }))("a1"), false, "a running role has not");
+  eq(await stopped(async () => ({ status: null, error: "unreadable" }))("a1"), false, "an unreadable role counts as running");
 }
 
 section("arbiter-loop — a shipped run is audited for its independent reviews");

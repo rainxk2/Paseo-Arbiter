@@ -10,7 +10,8 @@
 //   node run-role.mjs --dir RUNDIR --run N --role reviewer    --task t001 --brief tasks/t001/brief.md [--independent]
 //   node run-role.mjs --dir RUNDIR --run N --role reviewer    --task t001 --status
 //   node run-role.mjs --dir RUNDIR --run N --cleanup-task --task t001 --repo MAIN_REPO
-//     records the merge and keeps the worktree, branch, and workspace; add --archive to delete them
+//     records the merge, archives the task's workspace and removes its worktree, and keeps the
+//     branch; --keep keeps the worktree and workspace too, --archive also deletes the branch
 //
 // The transport half lives in `~/.committee/lib/paseo-transport.mjs`, shared with the committee and
 // loop runners.  It used to be a copy, and the copy drifted within a day: the argument guard was
@@ -627,6 +628,17 @@ function agentIsAlive(status) {
   return typeof status !== "string" || !REPLACEABLE_AGENT_STATUSES.has(status.trim().toLowerCase());
 }
 
+// True only when the agent's runtime reports a state that is not running. Unreadable counts as
+// running, so a role the runner cannot see is never archived from under itself.
+async function roleStopped(agentId) {
+  try {
+    const state = await inspectLiveness(agentId);
+    return !!(state && !state.error && state.status && !agentIsAlive(state.status));
+  } catch {
+    return false;
+  }
+}
+
 async function inspectLiveness(agentId) {
   const args = ["inspect", agentId, "--json"];
   let cli;
@@ -663,8 +675,8 @@ const REAP_DEFAULTS = Object.freeze({ onRetry: true, onTaskComplete: true, expor
 
 // The orchestrator's own proof that a task merged, and the same four strings the loop driver treats
 // as merged when it audits which tasks shipped.  `modeCleanupKeep` writes kept/already-kept only
-// after `git branch --merged HEAD` names the branch, and the deleting mode writes
-// cleaned/already-clean only after all three phases finished.
+// after `git branch --merged HEAD` names the branch, and the tidy and deleting modes write
+// cleaned/already-clean only after that check and all of their phases finished.
 const MERGED_CLEANUP_RESULTS = new Set(["kept", "already-kept", "cleaned", "already-clean"]);
 
 // Absent configuration means ON, the way an absent `maxRounds` means the default rather than "no
@@ -1682,9 +1694,13 @@ async function modeRun(o) {
     });
   }
 
-  // A role whose output is sealed is finished: archive it so finished workers do not pile up in
-  // Paseo. Failed roles stay visible for the operator. Best effort; it never changes the result.
-  const archived = status === "complete" && agentId && archiveAgent ? (await archiveAgent(agentId).catch(() => null))?.status : null;
+  // A role that has ended is archived so finished workers do not pile up in Paseo: a sealed output
+  // always, and a failed role once its runtime has stopped (its chat stays in Paseo's archive). A
+  // role blocked on a permission request returned above and stays visible, because it needs the
+  // operator. Best effort; it never changes the result.
+  const archived = agentId && archiveAgent && (status === "complete" || (await roleStopped(agentId)))
+    ? (await archiveAgent(agentId).catch(() => null))?.status
+    : null;
   return withReworkWarning({
     result: status === "complete" ? "success" : "failure",
     role: o.role,
@@ -1957,13 +1973,27 @@ async function modeCleanup(o) {
   if (recordError) {
     return { result: "refused", reason: recordError, task: o.task };
   }
-  if (!o.archive) return modeCleanupKeep(o, record);
+  if (o.keep) return modeCleanupKeep(o, record);
 
+  // Default (tidy): the merged task's workspace is archived and its worktree removed, so finished
+  // tasks leave the sidebar. The branch stays. The operator asked for this after kept task
+  // workspaces piled up in the sidebar; --keep is the old keep-everything mode.
+  const tidy = !o.archive;
+  const phasesToRun = tidy ? ["archive", "prune"] : ["archive", "prune", "branch"];
   let current = record;
+  if (tidy && !phasesToRun.some((phase) => cleanupPhaseComplete(current, phase))) {
+    // The keep mode's merge check guards the worktree: an unmerged task keeps everything.
+    const checked = await modeCleanupKeep(o, current);
+    if (checked.result !== "kept" && checked.result !== "already-kept") return checked;
+    current = readWorkspaceRecord(o.dir, o.task) || current;
+  }
   let changed = false;
-  const cleanupWasComplete = ["archive", "prune", "branch"].every((phase) => cleanupPhaseComplete(current, phase));
+  const cleanupWasComplete = phasesToRun.every((phase) => cleanupPhaseComplete(current, phase));
   if (!cleanupWasComplete) {
     const live = await recordedAgentAlive(current);
+    // Tidy already recorded the merge as kept; a live agent only postpones the archive, so the
+    // record keeps its merge proof and the refusal is reported for the Leftovers.
+    if (live && tidy) return cleanupOutput(current, o.task, "refused", live);
     if (live) {
       try {
         current = writeCleanupSummary(o.dir, o.task, current, "refused", live);
@@ -2062,7 +2092,7 @@ async function modeCleanup(o) {
   }
   if (worktreeBeforePrune && !existsSync(current.cwd)) changed = true;
 
-  if (!cleanupPhaseComplete(current, "branch")) {
+  if (!tidy && !cleanupPhaseComplete(current, "branch")) {
     try {
       current = writeCleanupPhase(o.dir, o.task, current, "branch", { status: "running" });
       const branch = gitBranchDeleteOutcome(await runGit(["-C", o.repo, "branch", "-d", current.branch]));
@@ -2101,13 +2131,13 @@ async function modeCleanup(o) {
     }
   }
 
-  const allPhasesComplete = ["archive", "prune", "branch"].every((phase) => cleanupPhaseComplete(current, phase));
+  const allPhasesComplete = phasesToRun.every((phase) => cleanupPhaseComplete(current, phase));
   const lingeringCwd = existsSync(current.cwd);
   const alreadyClean = !changed && allPhasesComplete;
   const result = alreadyClean ? "already-clean" : "cleaned";
   const lingering = { lingeringCwd };
   try {
-    current = writeCleanupSummary(o.dir, o.task, current, result, { ...lingering, mode: "archive" });
+    current = writeCleanupSummary(o.dir, o.task, current, result, { ...lingering, mode: tidy ? "tidy" : "archive" });
   } catch (e) {
     return cleanupOutput(current, o.task, "refused", {
       reason: "cleanup_record_failed",
@@ -2153,6 +2183,7 @@ function parseArgs(argv) {
     else if (a === "--status") o.mode = "status";
     else if (a === "--cleanup-task") o.mode = "cleanup";
     else if (a === "--archive") o.archive = true;
+    else if (a === "--keep") o.keep = true;
     else if (a === "--notify") o.notify = true;
     else fail("bad_argument", `Unknown argument: ${a}`);
   }
@@ -2185,6 +2216,7 @@ async function main() {
     return;
   }
   if (!o.run) fail("bad_argument", "--run N is required.");
+  if (o.keep && o.archive) fail("bad_argument", "--keep and --archive cannot be used together.");
   if (o.mode === "cleanup") {
     if (!o.repo) fail("bad_argument", "--repo <main repository> is required for --cleanup-task.");
     o.repo = path.resolve(o.repo);

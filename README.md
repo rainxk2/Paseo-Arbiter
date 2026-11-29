@@ -138,14 +138,13 @@ paseo plugin install "$PWD/committee-plugin"
 
 Check that `paseo plugin ls` reports `committee-plugin` as `running`.
 
-Open the Committee and Orchestration pages in Paseo and fill in the seat and role cards. Select
-each provider, model, reasoning level, and permission mode from the choices reported by Paseo.
-On a new provider selection, the permission mode defaults to Codex `full-access` or Claude
-`bypassPermissions` when offered; existing saved modes are kept until you change them.
-Set C1 and C2, Finder, Implementer, Reviewer, Cross-review, Arbiter, and Orchestrator before
-starting a full loop. The cards write local `~/.committee/seats.json`, `roles.json`, and `loop.json`.
-Without the plugin, create those files from the examples in
-`machinery/committee/config/` and edit them for your providers.
+Open the Arbiter page in Paseo. It has three tabs: Committee (seats, checkers, auditors, tester,
+round cap, assume growth), Orchestration (Implementer, Reviewers A and B, Merger, plan checkers,
+cross-review, handoff cap, parallel tasks, base branch, merge method, PR language, humanizer) and
+Models (the models those roles name). Each card saves one change into `~/.committee/config.json`,
+the file the Committee and Orchestration skills read. A save that would break a runner rule, such
+as a reviewer from the wrong family, is refused with the reason. Without the plugin, edit that file
+by hand; the skills installer creates it from `committee/config.example.json` in the Skills repo.
 
 The plugin runs from this checkout. After updating its source, run
 `npm run typecheck --prefix committee-plugin` and `paseo plugin reload committee-plugin`.

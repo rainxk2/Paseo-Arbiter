@@ -106,6 +106,7 @@ export function problems(raw: Json): string[] {
     out.push("There is no orchestration section yet: run the skills installer once to add it");
     return out;
   }
+  familyOf(orchestrator(raw), "Orchestrator");
   familyOf(o.implementer, "Implementer");
   familyOf(o.reviewerA, "Reviewer A");
   familyOf(o.reviewerB, "Reviewer B");
@@ -218,6 +219,9 @@ const accountIdOf = (m: Json): string => {
 const role = (ref: unknown) =>
   typeof ref === "string" ? ref : (ref as Json)?.use ? String((ref as Json).use) : ref ? "(written by hand)" : "";
 
+// COMPAT(loop-lead): an older config names the Orchestrator as loop.lead; remove after 2027-03-01.
+const orchestrator = (raw: Json): unknown => raw.orchestration?.orchestrator ?? raw.loop?.lead;
+
 // Every role's own reasoning and Fast; a role without its own takes the model's.
 function roleOptions(raw: Json): Record<string, { key: string; effort: string; fast: boolean }> {
   const models: Json = raw.models ?? {};
@@ -229,6 +233,7 @@ function roleOptions(raw: Json): Record<string, { key: string; effort: string; f
     auditor: single(raw, "auditor"),
     tester: raw.tester,
     writer: raw.writer,
+    "orchestration.orchestrator": orchestrator(raw),
     "orchestration.implementer": o.implementer,
     "orchestration.reviewerA": o.reviewerA,
     "orchestration.reviewerB": o.reviewerB,
@@ -288,6 +293,7 @@ export async function readSettingsImpl(): Promise<SettingsView> {
     },
     orchestration: {
       present: Boolean(raw.orchestration),
+      orchestrator: role(orchestrator(raw)),
       implementer: role(o.implementer),
       reviewerA: role(o.reviewerA),
       reviewerB: role(o.reviewerB),
@@ -317,6 +323,7 @@ const WRITABLE = new Set([
   "maxRounds",
   "assumeGrowth",
   "researchMode",
+  "orchestration.orchestrator",
   "orchestration.implementer",
   "orchestration.reviewerA",
   "orchestration.reviewerB",

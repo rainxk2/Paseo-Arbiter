@@ -54,6 +54,7 @@ const SettingsViewSchema = z.object({
   }),
   orchestration: z.object({
     present: z.boolean(),
+    orchestrator: z.string(),
     implementer: z.string(),
     reviewerA: z.string(),
     reviewerB: z.string(),

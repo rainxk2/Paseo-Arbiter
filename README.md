@@ -11,6 +11,8 @@ selector names the account, Usage shows Claude logins kept by provider profiles,
 have a back arrow, `paseo permit ls --json` includes each request's tool input, and the file
 explorer can open files outside the workspace **read-only**: it lists, previews and downloads them,
 but writing, creating, duplicating, renaming and deleting work only inside a workspace.
+Claude models have no **Fast** toggle, because Claude Fast needs paid usage credits; Codex Fast
+is unchanged.
 The original Paseo introduction is preserved in [PASEO-UPSTREAM.md](PASEO-UPSTREAM.md).
 
 **Windows x64 one-click setup:** download this repository or clone it, then double-click

@@ -558,6 +558,25 @@ function CommitteeTab({ view, ...kit }: Kit & { view: SettingsView }) {
       >
         {(draft, setDraft) => <Toggle {...kit} value={draft} onPick={setDraft} />}
       </SettingCard>
+      <SettingCard
+        {...kit}
+        title="Report language"
+        help="The language of the research report. Korean uses the Humanizer skill below and keeps technical terms in English."
+        path="reportLanguage"
+        value={c.reportLanguage}
+      >
+        {(draft, setDraft) => (
+          <Choices
+            {...kit}
+            value={draft}
+            options={[
+              { id: "english", label: "English" },
+              { id: "korean", label: "Korean" },
+            ]}
+            onPick={setDraft}
+          />
+        )}
+      </SettingCard>
       <RoleCard
         {...kit}
         view={view}
@@ -585,7 +604,7 @@ function CommitteeTab({ view, ...kit }: Kit & { view: SettingsView }) {
       <TextCard
         {...kit}
         title="Humanizer skill"
-        help="A skill the Writer uses so the write-up reads like a person wrote it. Leave empty for none."
+        help="The skill the Writer uses for a Korean report, so it reads as natural Korean (for example k-humanizer). Leave empty for none."
         path="humanizerSkill"
         value={c.humanizerSkill}
         placeholder="none"

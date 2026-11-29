@@ -2,36 +2,29 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useMemo, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
-  MAX_HANDOFFS,
-  MAX_ROUNDS,
-  MIN_HANDOFFS,
-  MIN_ROUNDS,
-  deleteChain,
-  listArtifacts,
-  listChains,
-  readArtifact,
-  readProviderCapabilities,
-  readProviderOptions,
+  EFFORTS,
+  FAMILIES,
+  MERGE_METHODS,
+  PR_LANGUAGES,
   readSettings,
-  writeCrossReview,
-  writeHandoffs,
-  writeMaxRounds,
   writeSettings,
-  writeWorkflowSkills,
+  type Change,
+  type ModelEntry,
+  type SettingsView,
 } from "../shared/rpc";
 
-type Tab = "chains" | "committee" | "orchestration";
+type Tab = "committee" | "orchestration" | "models";
 type Layout = PluginSurfaceProps["layout"];
+type Option = { id: string; label: string };
 
-// Colors come from Paseo's theme: unstyled text renders black
-// and disappears in a dark theme, so no Text goes without an explicit colour.
+// Colors come from Paseo's theme: unstyled text renders black and disappears in a dark theme, so no
+// Text goes without an explicit colour.
 function useStyles(theme: PluginTheme, layout: Layout) {
   const pad = layout.compact ? 12 : 20;
   return useMemo(
     () => ({
-      pad,
       screen: { flex: 1, backgroundColor: theme.colors.surface0 },
       body: { padding: pad, gap: layout.compact ? 10 : 14 },
       tabs: { flexDirection: "row" as const, gap: 8, padding: pad, paddingBottom: 0 },
@@ -104,71 +97,7 @@ function useStyles(theme: PluginTheme, layout: Layout) {
 }
 
 type Styles = ReturnType<typeof useStyles>;
-
-/**
- * An `open` judgement is one with no terminal file — which covers both a round happening right now
- * and one abandoned months ago. The listing cannot tell those apart and should not guess, so it
- * prints when the directory last changed and lets the reader decide.
- */
-function ago(iso: string, now: number): string {
-  if (!iso) return "";
-  const ms = now - Date.parse(iso);
-  if (!Number.isFinite(ms)) return "";
-  const min = Math.round(ms / 60_000);
-  if (min < 1) return "just now";
-  if (min < 60) return `${min}m ago`;
-  const hr = Math.round(min / 60);
-  if (hr < 24) return `${hr}h ago`;
-  return `${Math.round(hr / 24)}d ago`;
-}
-
-/**
- * The words the runners write, as words a reader recognises.
- *
- * These come out of terminal files and directory names in the runners' own vocabulary — lowercase,
- * hyphenated, sometimes cryptic. Mapping them explicitly rather than capitalising mechanically keeps
- * `failed-procedural` from surfacing as "Failed procedural", which reads like a typo.
- */
-const STATUS_LABELS: Record<string, string> = {
-  shipped: "Shipped",
-  "shipped-unverified": "Shipped (unverified)",
-  escalated: "Escalated",
-  converged: "Converged",
-  "failed-procedural": "Failed (procedural)",
-  "needs-evidence": "Needs evidence",
-  stopped: "Stopped",
-  verdict: "Verdict",
-  handoff: "Handoff",
-  error: "Error",
-  open: "Open",
-  unknown: "Unknown",
-  unreadable: "Unreadable",
-};
-
-const statusLabel = (raw: string) =>
-  STATUS_LABELS[raw] ?? (raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : "Unknown");
-
-function Pill({ label, styles, theme }: { label: string; styles: Styles; theme: PluginTheme }) {
-  // Tone is read from the runner's own value, not from the displayed text: capitalising the label
-  // once broke this test silently when it still matched on what was shown.
-  // An empty value reads as "Unknown", so it has to carry Unknown's colour too — otherwise the word
-  // and the colour disagree about the same thing.
-  const bad = !label || /error|failed|stopped|unknown|unreadable/.test(label);
-  const shown = statusLabel(label);
-  return (
-    <View
-      style={{
-        paddingVertical: 3,
-        paddingHorizontal: 8,
-        borderRadius: 999,
-        borderWidth: 1,
-        borderColor: bad ? theme.colors.statusDanger : theme.colors.foregroundMuted,
-      }}
-    >
-      <Text style={bad ? styles.danger : styles.muted}>{shown}</Text>
-    </View>
-  );
-}
+type Kit = { styles: Styles; theme: PluginTheme };
 
 function Button({
   label,
@@ -198,349 +127,7 @@ function Button({
   );
 }
 
-// ---------------------------------------------------------------- artifact viewer
-
-function ArtifactView({
-  dir,
-  styles,
-  theme,
-  onClose,
-}: {
-  dir: string;
-  styles: Styles;
-  theme: PluginTheme;
-  onClose: () => void;
-}) {
-  const list = useRpc(listArtifacts);
-  const read = useRpc(readArtifact);
-  const [open, setOpen] = useState<string | null>(null);
-
-  const files = useQuery({ queryKey: ["artifacts", dir], queryFn: () => list({ dir }) });
-  const content = useQuery({
-    queryKey: ["artifact", open],
-    queryFn: () => read({ path: open as string }),
-    enabled: open !== null,
-  });
-
-  return (
-    <View style={{ gap: 10 }}>
-      <View style={styles.row}>
-        <Button label="← Back" onPress={onClose} styles={styles} ghost />
-        <Text style={styles.muted} numberOfLines={1}>
-          {dir}
-        </Text>
-      </View>
-
-      {files.isPending ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
-      {files.error ? <Text style={styles.danger}>{String(files.error)}</Text> : null}
-
-      <View style={styles.row}>
-        {(files.data?.entries ?? []).map((f) => (
-          <Pressable
-            key={f.path}
-            accessibilityRole="button"
-            accessibilityLabel={`Open ${f.name}`}
-            onPress={() => setOpen(f.path)}
-            style={[styles.ghost, open === f.path ? { borderColor: theme.colors.accent } : null]}
-          >
-            <Text style={styles.ghostText}>{f.name}</Text>
-          </Pressable>
-        ))}
-      </View>
-
-      {open ? (
-        <View style={styles.card}>
-          {content.isPending ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
-          {content.error ? <Text style={styles.danger}>{String(content.error)}</Text> : null}
-          {content.data ? <Text style={styles.mono}>{content.data.text}</Text> : null}
-        </View>
-      ) : (
-        <Text style={styles.muted}>Pick a file to read it.</Text>
-      )}
-    </View>
-  );
-}
-
-// ---------------------------------------------------------------- chains
-
-/**
- * Two presses, not one.
- *
- * There is no confirmation dialog here, and the thing behind this button is a record of work that
- * no longer exists anywhere else — judgements are not in git. So the first press only arms it, and
- * the label says exactly what is about to go.
- */
-function DeleteButton({
-  what,
-  onConfirm,
-  styles,
-  theme,
-  busy,
-}: {
-  what: string;
-  onConfirm: () => void;
-  styles: Styles;
-  theme: PluginTheme;
-  busy?: boolean;
-}) {
-  const [armed, setArmed] = useState(false);
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={armed ? `Confirm deleting ${what}` : `Delete ${what}`}
-      disabled={busy}
-      onPress={() => {
-        if (armed) {
-          onConfirm();
-          setArmed(false);
-        } else {
-          setArmed(true);
-        }
-      }}
-      onBlur={() => setArmed(false)}
-      // Red at rest, not only once armed: this is the one control here that destroys something, and
-      // it should read that way before it is touched. Arming is carried by the label instead.
-      style={[
-        styles.ghost,
-        { borderColor: theme.colors.statusDanger },
-        busy ? { opacity: 0.5 } : null,
-      ]}
-    >
-      <Text style={[styles.danger, armed ? { fontWeight: "600" } : null]}>
-        {busy ? "…" : armed ? `Delete ${what} — tap again` : "Delete"}
-      </Text>
-    </Pressable>
-  );
-}
-
-function Chains({ styles, theme }: { styles: Styles; theme: PluginTheme }) {
-  const list = useRpc(listChains);
-  const del = useRpc(deleteChain);
-  const qc = useQueryClient();
-  const [viewing, setViewing] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-
-  const remove = useMutation({
-    mutationFn: (v: { dir: string; what: string }) => del({ dir: v.dir }),
-    onSuccess: (res, v) => {
-      setNote(
-        res.ok
-          ? `deleted ${v.what} — ${res.removed} file${res.removed === 1 ? "" : "s"}`
-          : (res.error ?? "failed"),
-      );
-      if (res.ok) {
-        // The viewer may be showing what was just removed.
-        setViewing((cur) => (cur && cur.startsWith(v.dir) ? null : cur));
-        qc.invalidateQueries({ queryKey: ["chains"] });
-      }
-    },
-    onError: (e) => setNote(String(e)),
-  });
-
-  // Polled rather than pushed: a chain writes files as it goes, and this is a plugin reading them,
-  // not a second source of truth. Ten seconds is well inside how fast a round moves.
-  const chains = useQuery({
-    queryKey: ["chains"],
-    queryFn: () => list({}),
-    refetchInterval: 10_000,
-  });
-
-  if (viewing) {
-    return (
-      <ArtifactView dir={viewing} styles={styles} theme={theme} onClose={() => setViewing(null)} />
-    );
-  }
-
-  const projects = chains.data?.projects ?? [];
-  // Stamped once per render off the query's own timestamp, so every row on screen is measured from
-  // the same moment rather than from whenever each one happened to be laid out.
-  const now = chains.dataUpdatedAt || Date.now();
-
-  return (
-    <View style={{ gap: 12 }}>
-      <View style={styles.row}>
-        <Text style={styles.h1}>Chains</Text>
-        <Button label="Refresh" onPress={() => chains.refetch()} styles={styles} ghost />
-        {note ? (
-          <Text style={note.startsWith("deleted") ? styles.muted : styles.danger}>{note}</Text>
-        ) : null}
-      </View>
-
-      {chains.isPending ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
-      {chains.error ? <Text style={styles.danger}>{String(chains.error)}</Text> : null}
-      {!chains.isPending && projects.length === 0 ? (
-        <Text style={styles.muted}>
-          No judgements or runs yet. Start one with /arbiter-loop in a chat.
-        </Text>
-      ) : null}
-
-      {projects.map((p) => (
-        <View key={p.name} style={styles.card}>
-          <View style={styles.row}>
-            <Text style={styles.h2}>{p.name}</Text>
-            <Text style={styles.muted}>{ago(p.lastActivity, now)}</Text>
-            <DeleteButton
-              what={`all of ${p.name}`}
-              busy={remove.isPending}
-              onConfirm={() =>
-                remove.mutate({
-                  dir:
-                    p.judgements[0]?.dir.replace(/[\\/][^\\/]+$/, "") ??
-                    p.runs[0]?.dir.replace(/[\\/][^\\/]+$/, "") ??
-                    "",
-                  what: p.name,
-                })
-              }
-              styles={styles}
-              theme={theme}
-            />
-          </View>
-
-          {p.judgements.map((j) => (
-            <View key={j.dir} style={styles.row}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Open ${p.name} ${j.id}`}
-                onPress={() => setViewing(j.dir)}
-                style={styles.row}
-              >
-                <Text style={styles.body1}>{j.id}</Text>
-                <Pill label={j.status || j.outcome} styles={styles} theme={theme} />
-                <Text style={styles.muted}>
-                  {j.rounds} round{j.rounds === 1 ? "" : "s"} · {ago(j.modifiedAt, now)}
-                </Text>
-              </Pressable>
-              <DeleteButton
-                what={`${p.name} ${j.id}`}
-                busy={remove.isPending}
-                onConfirm={() => remove.mutate({ dir: j.dir, what: `${p.name} ${j.id}` })}
-                styles={styles}
-                theme={theme}
-              />
-            </View>
-          ))}
-
-          {p.runs.map((r) => (
-            <View key={r.dir} style={styles.row}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Open ${p.name} ${r.id}`}
-                onPress={() => setViewing(r.dir)}
-                style={styles.row}
-              >
-                <Text style={styles.body1}>{r.id}</Text>
-                <Pill label={r.outcome} styles={styles} theme={theme} />
-                <Text style={styles.muted}>
-                  {r.tasks} task{r.tasks === 1 ? "" : "s"} · {ago(r.modifiedAt, now)}
-                </Text>
-              </Pressable>
-              <DeleteButton
-                what={`${p.name} ${r.id}`}
-                busy={remove.isPending}
-                onConfirm={() => remove.mutate({ dir: r.dir, what: `${p.name} ${r.id}` })}
-                styles={styles}
-                theme={theme}
-              />
-            </View>
-          ))}
-        </View>
-      ))}
-    </View>
-  );
-}
-
-// ---------------------------------------------------------------- settings
-
-type Option = { id: string; label: string; description?: string };
-
-/** One labelled choice. Collapsed to its current value until tapped, because a model list runs to a
- *  dozen entries and four of these stacked would otherwise fill the panel. */
-function Picker({
-  label,
-  value,
-  options,
-  onPick,
-  styles,
-  theme,
-  emptyNote,
-}: {
-  label: string;
-  value: string;
-  options: Option[];
-  onPick: (id: string) => void;
-  styles: Styles;
-  theme: PluginTheme;
-  emptyNote?: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const current = options.find((o) => o.id === value);
-  // A value the provider no longer offers is shown rather than silently blanked: it is what the file
-  // actually says, and a run would use it.
-  const shown = current?.label ?? (value ? `${value} — not offered by this provider` : "not set");
-  const unknown = Boolean(value) && !current;
-
-  return (
-    <View style={{ gap: 4 }}>
-      <Text style={styles.muted}>{label}</Text>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`${label}: ${shown}. Tap to change.`}
-        onPress={() => setOpen((v) => !v)}
-        style={[styles.ghost, unknown ? { borderColor: theme.colors.statusDanger } : null]}
-      >
-        <Text style={unknown ? styles.danger : styles.body1}>{shown}</Text>
-      </Pressable>
-      {open ? (
-        options.length === 0 ? (
-          <Text style={styles.muted}>{emptyNote ?? "No options offered."}</Text>
-        ) : (
-          <View style={styles.row}>
-            {options.map((o) => (
-              <Pressable
-                key={o.id}
-                accessibilityRole="button"
-                accessibilityLabel={o.label}
-                onPress={() => {
-                  onPick(o.id);
-                  setOpen(false);
-                }}
-                style={[styles.ghost, o.id === value ? { borderColor: theme.colors.accent } : null]}
-              >
-                <Text style={styles.ghostText}>{o.label}</Text>
-              </Pressable>
-            ))}
-          </View>
-        )
-      ) : null}
-    </View>
-  );
-}
-
-type StatusTone = "good" | "bad";
-
-/**
- * Why a provider is not ready, as a sentence.
- *
- * The status values are the protocol's own words and do not all fit the same frame — `loading` and
- * `unavailable` read as adjectives, `error` is a noun and cannot follow "is".
- */
-function notReadyReason(label: string, status: string, detail: string | null): string {
-  const tail = detail ? ` — ${detail}` : "";
-  if (status === "error") return `${label} reported an error${tail}`;
-  if (status === "loading") return `${label} is still starting${tail}`;
-  if (status === "unavailable") return `${label} is unavailable on this machine${tail}`;
-  return `${label} is not ready (${status})${tail}`;
-}
-
-function StatusPill({
-  label,
-  tone,
-  theme,
-}: {
-  label: string;
-  tone: StatusTone;
-  theme: PluginTheme;
-}) {
+function StatusPill({ dirty, theme }: { dirty: boolean; theme: PluginTheme }) {
   return (
     <View
       style={{
@@ -549,708 +136,643 @@ function StatusPill({
         borderRadius: 999,
         backgroundColor: theme.colors.surface1,
         borderWidth: 1,
-        borderColor: tone === "good" ? theme.colors.statusSuccess : theme.colors.statusDanger,
+        borderColor: dirty ? theme.colors.statusDanger : theme.colors.statusSuccess,
       }}
     >
       <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
-        {label}
+        {dirty ? "Not Applied" : "Applied"}
       </Text>
     </View>
   );
 }
 
-type Draft = { provider: string; model: string; thinking: string; mode: string; fast: boolean };
-type ProviderInfo = {
-  id: string;
-  label: string;
-  status: string;
-  error: string | null;
-  defaultModeId: string | null;
-  modes: Option[];
-  models: (Option & {
-    thinking: Option[];
-    defaultThinkingId: string | null;
-    isDefault?: boolean;
-  })[];
-};
-
-type FastCapability = {
-  provider: string;
-  model: string;
-  status: "supported" | "unsupported" | "unknown";
-  reason: string;
-};
-
-type FastControlState = {
-  disabled: boolean;
-  danger: boolean;
-  repair: boolean;
-  message: string | null;
-  saveDisabled: boolean;
-};
-
-const FAST_UNSUPPORTED_WARNING =
-  "Fast is on in this file, but the selected model does not offer it. The runner will refuse to launch this slot. Press Turn Fast off and Save, or choose a model that offers Fast.";
-
-/** Purely derives the six Fast control states from the saved/draft value and capability result. */
-export function fastControlState(
-  fast: boolean,
-  capability?: FastCapability | null,
-): FastControlState {
-  const status = capability?.status ?? "unknown";
-  if (status === "supported") {
-    return { disabled: false, danger: false, repair: false, message: null, saveDisabled: false };
-  }
-  if (status === "unsupported") {
-    return {
-      disabled: true,
-      danger: fast,
-      repair: fast,
-      message: fast ? FAST_UNSUPPORTED_WARNING : "This model does not offer Fast.",
-      saveDisabled: fast,
-    };
-  }
-  return {
-    disabled: true,
-    danger: false,
-    repair: fast,
-    message: fast
-      ? "Fast is on in this file. Availability could not be checked, so it was left as saved."
-      : "Fast availability could not be checked, so it stays off.",
-    saveDisabled: false,
-  };
-}
-
-function SlotCard({
-  slot,
-  providers,
+/** A row of choices; the current one is highlighted. A value not among them is shown in red. */
+function Choices({
+  value,
+  options,
+  onPick,
   styles,
   theme,
-  onSaved,
-}: {
-  slot: { key: string; label: string; note: string; file: string } & Draft;
-  providers: ProviderInfo[];
-  styles: Styles;
-  theme: PluginTheme;
-  onSaved: () => void;
-}) {
-  const write = useRpc(writeSettings);
-  const readCapability = useRpc(readProviderCapabilities);
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const cur: Draft = draft ?? slot;
-
-  const provider = providers.find((p) => p.id === cur.provider);
-  const model = provider?.models.find((m) => m.id === cur.model);
-  const capabilityQuery = useQuery({
-    queryKey: ["provider-capability", cur.provider, cur.model],
-    queryFn: async () => {
-      const result = await readCapability({
-        pairs: [{ provider: cur.provider, model: cur.model }],
-      });
-      return (
-        result.capabilities[0] ?? {
-          provider: cur.provider,
-          model: cur.model,
-          status: "unknown" as const,
-          reason: "Fast availability could not be checked.",
-        }
-      );
-    },
-    enabled: Boolean(cur.provider && cur.model),
-    staleTime: 300_000,
-  });
-  const fastState = fastControlState(cur.fast, capabilityQuery.data);
-  const dirty =
-    draft !== null &&
-    (draft.provider !== slot.provider ||
-      draft.model !== slot.model ||
-      draft.thinking !== slot.thinking ||
-      draft.mode !== slot.mode ||
-      draft.fast !== slot.fast);
-
-  const save = useMutation({
-    mutationFn: () => write({ key: slot.key as any, ...cur }),
-    onSuccess: (res) => {
-      // Success needs no words: the badge flips to Applied. Only a failure has something to say.
-      setNote(res.ok ? null : (res.error ?? "failed"));
-      if (res.ok) {
-        setDraft(null);
-        onSaved();
-      }
-    },
-    onError: (e) => setNote(String(e)),
-  });
-
-  // Switching provider carries nothing across. Model ids, reasoning levels and mode ids all belong
-  // to one provider, and keeping the old ones is exactly the mistake that put Claude's `acceptEdits`
-  // on a Codex agent and voided a cross-review.
-  const pickProvider = (id: string) => {
-    const p = providers.find((x) => x.id === id);
-    const m = p?.models.find((x) => x.isDefault) ?? p?.models[0];
-    setDraft({
-      provider: id,
-      model: m?.id ?? "",
-      thinking: m?.defaultThinkingId ?? "",
-      mode: p?.defaultModeId ?? "",
-      fast: false,
-    });
-  };
-
-  const pickModel = (id: string) => {
-    const m = provider?.models.find((x) => x.id === id);
-    setDraft({ ...cur, model: id, thinking: m?.defaultThinkingId ?? "" });
-  };
-
+}: Kit & { value: string; options: Option[]; onPick: (id: string) => void }) {
+  const unknown = Boolean(value) && !options.some((o) => o.id === value);
   return (
-    <View style={styles.card}>
+    <View style={{ gap: 4 }}>
       <View style={styles.row}>
-        <Text style={styles.h2}>{slot.label}</Text>
-        {/* Both badges are always shown. A state that only appears when something is wrong leaves
-            "nothing here" meaning either "fine" or "not checked yet", which are not the same. */}
-        <StatusPill
-          label={dirty ? "Not Applied" : "Applied"}
-          tone={dirty ? "bad" : "good"}
-          theme={theme}
-        />
-        {/* `ready` is the provider's own word for working — the CLI prints it as "available", and
-            comparing against that display string kept this badge lit on a healthy provider. */}
-        <StatusPill
-          label={provider?.status === "ready" ? "Ready" : "Not Ready"}
-          tone={provider?.status === "ready" ? "good" : "bad"}
-          theme={theme}
-        />
-        {note ? <Text style={styles.danger}>{note}</Text> : null}
-      </View>
-      {/* The badge says whether it is usable; this says why not, because "Not Ready" on its own
-          cannot be acted on — `loading` resolves by waiting, `error` does not. */}
-      {provider && provider.status !== "ready" ? (
-        <Text style={styles.danger}>
-          {notReadyReason(provider.label, provider.status, provider.error)}
-        </Text>
-      ) : null}
-      <Text style={styles.muted}>{slot.note}</Text>
-
-      <Picker
-        label="Provider"
-        value={cur.provider}
-        options={providers.map((p) => ({ id: p.id, label: p.label }))}
-        onPick={pickProvider}
-        styles={styles}
-        theme={theme}
-      />
-      <Picker
-        label="Model"
-        value={cur.model}
-        options={provider?.models ?? []}
-        onPick={pickModel}
-        styles={styles}
-        theme={theme}
-        emptyNote={provider?.error ?? "Pick a provider first."}
-      />
-      <Picker
-        label="Reasoning"
-        value={cur.thinking}
-        options={model?.thinking ?? []}
-        onPick={(id) => setDraft({ ...cur, thinking: id })}
-        styles={styles}
-        theme={theme}
-        emptyNote="This model takes no reasoning setting."
-      />
-      <Picker
-        label="Permission mode"
-        value={cur.mode}
-        options={provider?.modes ?? []}
-        onPick={(id) => setDraft({ ...cur, mode: id })}
-        styles={styles}
-        theme={theme}
-        emptyNote={provider?.error ?? "Pick a provider first."}
-      />
-
-      <View style={{ gap: 4 }}>
-        <Text style={styles.muted}>Fast mode</Text>
-        <View style={styles.row}>
+        {options.map((o) => (
           <Pressable
-            accessibilityRole="switch"
-            accessibilityLabel={`Fast: ${cur.fast ? "on" : "off"}${fastState.message ? `. ${fastState.message}` : ""}`}
-            accessibilityState={{ checked: cur.fast, disabled: fastState.disabled }}
-            disabled={fastState.disabled}
-            onPress={() => setDraft({ ...cur, fast: !cur.fast })}
-            style={[
-              styles.ghost,
-              {
-                borderColor: fastState.danger
-                  ? theme.colors.statusDanger
-                  : fastState.disabled
-                    ? theme.colors.foregroundMuted
-                    : theme.colors.accent,
-              },
-              fastState.disabled && !fastState.danger ? { opacity: 0.55 } : null,
-            ]}
+            key={o.id}
+            accessibilityRole="button"
+            accessibilityLabel={o.label}
+            onPress={() => onPick(o.id)}
+            style={[styles.tab, o.id === value ? styles.tabOn : styles.ghost]}
           >
-            <Text style={fastState.danger ? styles.danger : styles.body1}>
-              {cur.fast ? "Fast on" : "Fast off"}
-            </Text>
+            <Text style={o.id === value ? styles.tabTextOn : styles.ghostText}>{o.label}</Text>
           </Pressable>
-          {fastState.message ? (
-            <Text style={fastState.danger ? styles.danger : styles.muted}>{fastState.message}</Text>
-          ) : null}
-        </View>
+        ))}
       </View>
-
-      <View style={styles.row}>
-        {fastState.repair ? (
-          <Button
-            label="Turn Fast off"
-            ghost
-            onPress={() => setDraft({ ...cur, fast: false })}
-            styles={styles}
-          />
-        ) : null}
-        <Button
-          label="Save"
-          busy={save.isPending}
-          disabled={fastState.saveDisabled}
-          onPress={() => save.mutate()}
-          styles={styles}
-        />
-        {dirty ? (
-          <Button label="Revert" ghost onPress={() => setDraft(null)} styles={styles} />
-        ) : null}
-        <Text style={styles.muted}>{slot.file}.json</Text>
-      </View>
+      {unknown ? <Text style={styles.danger}>Now set to {value}, which is not one of these.</Text> : null}
+      {!value ? <Text style={styles.danger}>Not set.</Text> : null}
     </View>
   );
+}
+
+function useSettingsQuery() {
+  const read = useRpc(readSettings);
+  return useQuery({ queryKey: ["committee.settings"], queryFn: () => read({}) });
+}
+
+function useChange() {
+  const write = useRpc(writeSettings);
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (change: Change | Change[]) =>
+      write({ changes: Array.isArray(change) ? change : [change] }),
+    onSuccess: (res) => {
+      if (res.ok) qc.invalidateQueries({ queryKey: ["committee.settings"] });
+    },
+  });
 }
 
 /**
- * The committee's round cap.
- *
- * A top-level key in seats.json rather than a seat, so it gets a card of its own beside the slot
- * cards instead of a slot: the seat runner refuses a round above it by name, and the loop driver's
- * default judgement deadline is 55 minutes per round of it. The same Applied / Not Applied
- * badge as a slot card, because the file is the truth and the badge says whether it matches.
+ * One setting: a draft the user edits, then Save writes it to config.json. The server refuses a
+ * save that would break a runner rule, and the reason shows on the card.
  */
-function RoundCapCard({
+function SettingCard<T>({
+  title,
+  help,
+  path,
   value,
+  toChanges,
   styles,
   theme,
-  onSaved,
-}: {
-  value: number;
-  styles: Styles;
-  theme: PluginTheme;
-  onSaved: () => void;
+  children,
+}: Kit & {
+  title: string;
+  help: string;
+  /** Where the value goes; or give toChanges for a card that saves several places at once. */
+  path?: string;
+  toChanges?: (v: T) => Change[];
+  value: T;
+  children: (draft: T, setDraft: (v: T) => void) => React.ReactNode;
 }) {
-  const write = useRpc(writeMaxRounds);
-  const [draft, setDraft] = useState<number | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const cur = draft ?? value;
-  const dirty = draft !== null && draft !== value;
+  const change = useChange();
+  const [draft, setDraft] = useState<{ v: T } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const cur = draft ? draft.v : value;
+  const dirty = draft !== null && JSON.stringify(draft.v) !== JSON.stringify(value);
 
-  const save = useMutation({
-    mutationFn: () => write({ maxRounds: cur }),
-    onSuccess: (res) => {
-      setNote(res.ok ? null : (res.error ?? "failed"));
-      if (res.ok) {
-        setDraft(null);
-        onSaved();
-      }
-    },
-    onError: (e) => setNote(String(e)),
-  });
-
-  const options = Array.from({ length: MAX_ROUNDS - MIN_ROUNDS + 1 }, (_, i) => MIN_ROUNDS + i);
+  const save = () =>
+    change.mutate(toChanges ? toChanges(cur) : [{ path: path ?? "", value: cur }], {
+      onSuccess: (res) => {
+        setError(res.ok ? null : (res.error ?? "The save failed"));
+        if (res.ok) setDraft(null);
+      },
+      onError: (e) => setError(String(e)),
+    });
 
   return (
     <View style={styles.card}>
       <View style={styles.row}>
-        <Text style={styles.h2}>Round cap</Text>
-        <StatusPill
-          label={dirty ? "Not Applied" : "Applied"}
-          tone={dirty ? "bad" : "good"}
-          theme={theme}
-        />
-        {note ? <Text style={styles.danger}>{note}</Text> : null}
+        <Text style={styles.h2}>{title}</Text>
+        <StatusPill dirty={dirty} theme={theme} />
       </View>
-      <Text style={styles.muted}>
-        The most rounds one judgement may run. The runner refuses a round above it; the Arbiter may
-        end earlier once the seats agree. Frozen per judgement at its first round, so a change
-        applies to the next judgement. The loop's default judgement deadline is 55 minutes per round
-        of this cap.
-      </Text>
-      <View style={styles.row}>
-        {options.map((n) => (
-          <Pressable
-            key={n}
-            accessibilityRole="button"
-            accessibilityLabel={`Cap at ${n} rounds`}
-            onPress={() => setDraft(n)}
-            style={[styles.tab, cur === n ? styles.tabOn : styles.ghost]}
-          >
-            <Text style={cur === n ? styles.tabTextOn : styles.ghostText}>{n}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <View style={styles.row}>
-        <Button label="Save" busy={save.isPending} onPress={() => save.mutate()} styles={styles} />
-        {dirty ? (
-          <Button label="Revert" ghost onPress={() => setDraft(null)} styles={styles} />
-        ) : null}
-        <Text style={styles.muted}>seats.json</Text>
-      </View>
-    </View>
-  );
-}
-
-function CrossReviewCard({
-  value,
-  styles,
-  theme,
-  onSaved,
-}: {
-  value: boolean;
-  styles: Styles;
-  theme: PluginTheme;
-  onSaved: () => void;
-}) {
-  const write = useRpc(writeCrossReview);
-  const [note, setNote] = useState<string | null>(null);
-  const save = useMutation({
-    mutationFn: (enabled: boolean) => write({ enabled }),
-    onSuccess: (res) => {
-      setNote(res.ok ? null : (res.error ?? "failed"));
-      if (res.ok) onSaved();
-    },
-    onError: (e) => setNote(String(e)),
-  });
-  return (
-    <View style={styles.card}>
-      <View style={styles.row}>
-        <Text style={styles.h2}>Cross-review</Text>
-        <StatusPill label={value ? "On" : "Off"} tone={value ? "good" : "bad"} theme={theme} />
-        {note ? <Text style={styles.danger}>{note}</Text> : null}
-      </View>
-      <Text style={styles.muted}>
-        On: the Reviewer and the Cross-review take turns. Each fixes what it finds and hands the
-        work to the other, and an attempt merges once both have passed the same commit. Off: the
-        Reviewer alone checks and fixes. Applies from the next attempt.
-      </Text>
-      <View style={styles.row}>
-        <Pressable
-          accessibilityRole="switch"
-          accessibilityLabel={`Cross-review: ${value ? "on" : "off"}`}
-          accessibilityState={{ checked: value, busy: save.isPending }}
-          disabled={save.isPending}
-          onPress={() => save.mutate(!value)}
-          style={[
-            styles.ghost,
-            { borderColor: value ? theme.colors.accent : theme.colors.foregroundMuted },
-          ]}
-        >
-          <Text style={styles.body1}>Cross-review: {value ? "on" : "off"}</Text>
-        </Pressable>
-        <Text style={styles.muted}>roles.json</Text>
-      </View>
-    </View>
-  );
-}
-
-function HandoffCapCard({
-  value,
-  styles,
-  theme,
-  onSaved,
-}: {
-  value: number;
-  styles: Styles;
-  theme: PluginTheme;
-  onSaved: () => void;
-}) {
-  const write = useRpc(writeHandoffs);
-  const [draft, setDraft] = useState<number | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const cur = draft ?? value;
-  const dirty = draft !== null && draft !== value;
-
-  const save = useMutation({
-    mutationFn: () => write({ handoffs: cur }),
-    onSuccess: (res) => {
-      setNote(res.ok ? null : (res.error ?? "failed"));
-      if (res.ok) {
-        setDraft(null);
-        onSaved();
-      }
-    },
-    onError: (e) => setNote(String(e)),
-  });
-
-  const options = Array.from(
-    { length: MAX_HANDOFFS - MIN_HANDOFFS + 1 },
-    (_, i) => MIN_HANDOFFS + i,
-  );
-
-  return (
-    <View style={styles.card}>
-      <View style={styles.row}>
-        <Text style={styles.h2}>Review handoffs</Text>
-        <StatusPill
-          label={dirty ? "Not Applied" : "Applied"}
-          tone={dirty ? "bad" : "good"}
-          theme={theme}
-        />
-        {note ? <Text style={styles.danger}>{note}</Text> : null}
-      </View>
-      <Text style={styles.muted}>
-        How many times one attempt may pass between the two reviewers. Each reviewer tries up to 10
-        fixes before handing over. When the cap is used up, the Orchestrator starts a new attempt.
-        Worst case: 3 attempts × {cur + 1} review sessions each. Frozen per attempt.
-      </Text>
-      <View style={styles.row}>
-        {options.map((n) => (
-          <Pressable
-            key={n}
-            accessibilityRole="button"
-            accessibilityLabel={`Cap at ${n} handoffs`}
-            onPress={() => setDraft(n)}
-            style={[styles.tab, cur === n ? styles.tabOn : styles.ghost]}
-          >
-            <Text style={cur === n ? styles.tabTextOn : styles.ghostText}>{n}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <View style={styles.row}>
-        <Button label="Save" busy={save.isPending} onPress={() => save.mutate()} styles={styles} />
-        {dirty ? (
-          <Button label="Revert" ghost onPress={() => setDraft(null)} styles={styles} />
-        ) : null}
-        <Text style={styles.muted}>roles.json</Text>
-      </View>
-    </View>
-  );
-}
-
-type WorkflowSkills = { grillMe: boolean; iHaveAdhd: boolean };
-type Workflow = "committee" | "orchestration" | "loop";
-
-function WorkflowSkillsCard({
-  workflow,
-  value,
-  styles,
-  theme,
-  onSaved,
-  onDirtyChange,
-}: {
-  workflow: Workflow;
-  value: WorkflowSkills;
-  styles: Styles;
-  theme: PluginTheme;
-  onSaved: () => void;
-  onDirtyChange?: (dirty: boolean) => void;
-}) {
-  const write = useRpc(writeWorkflowSkills);
-  const [draft, setDraft] = useState<WorkflowSkills | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const cur = draft ?? value;
-  const keys: (keyof WorkflowSkills)[] =
-    workflow === "orchestration" ? ["iHaveAdhd"] : ["grillMe", "iHaveAdhd"];
-  const dirty = draft !== null && keys.some((key) => cur[key] !== value[key]);
-  const save = useMutation({
-    mutationFn: () => write({ workflow, ...cur }),
-    onSuccess: (res) => {
-      setNote(res.ok ? null : (res.error ?? "failed"));
-      if (res.ok) {
-        setDraft(null);
-        onDirtyChange?.(false);
-        onSaved();
-      }
-    },
-    onError: (e) => setNote(String(e)),
-  });
-  const description =
-    workflow === "committee"
-      ? "Grill-me asks questions before D1 only. i-have-adhd shapes the Arbiter's replies to you; C1 and C2 keep identical blind inputs."
-      : workflow === "orchestration"
-        ? "i-have-adhd shapes the Orchestrator's replies to you. Grill-me belongs to the Committee Arbiter."
-        : "Grill-me opens an attended first Committee Arbiter; after you confirm its interview, the chain continues without questions. i-have-adhd applies to Arbiter and Orchestrator.";
-  const skillLabel = (key: keyof WorkflowSkills) =>
-    key === "grillMe" ? "Grill-me" : "i-have-adhd";
-  return (
-    <View style={styles.card}>
-      <View style={styles.row}>
-        <Text style={styles.h2}>
-          {workflow === "loop" ? "Arbiter Loop skills" : "Optional skills"}
-        </Text>
-        <StatusPill
-          label={dirty ? "Not Applied" : "Applied"}
-          tone={dirty ? "bad" : "good"}
-          theme={theme}
-        />
-        {note ? <Text style={styles.danger}>{note}</Text> : null}
-      </View>
-      <Text style={styles.muted}>{description}</Text>
-      {keys.map((key) => (
-        <View key={key} style={styles.row}>
-          <Pressable
-            accessibilityRole="switch"
-            accessibilityLabel={`${skillLabel(key)}: ${cur[key] ? "on" : "off"}`}
-            accessibilityState={{ checked: cur[key] }}
-            onPress={() => {
-              const next = { ...cur, [key]: !cur[key] };
-              setDraft(next);
-              onDirtyChange?.(keys.some((skill) => next[skill] !== value[skill]));
-            }}
-            style={[
-              styles.ghost,
-              { borderColor: cur[key] ? theme.colors.accent : theme.colors.foregroundMuted },
-            ]}
-          >
-            <Text style={styles.body1}>
-              {skillLabel(key)}: {cur[key] ? "on" : "off"}
-            </Text>
-          </Pressable>
-        </View>
-      ))}
-      <Text style={styles.muted}>
-        Requires the corresponding skill to be installed on this host.
-      </Text>
-      <View style={styles.row}>
-        <Button label="Save" busy={save.isPending} onPress={() => save.mutate()} styles={styles} />
-        {dirty ? (
+      <Text style={styles.muted}>{help}</Text>
+      {children(cur, (v) => {
+        setError(null);
+        setDraft({ v });
+      })}
+      {error ? <Text style={styles.danger}>{error}</Text> : null}
+      {dirty ? (
+        <View style={styles.row}>
+          <Button label="Save" busy={change.isPending} onPress={save} styles={styles} />
           <Button
             label="Revert"
             ghost
             onPress={() => {
               setDraft(null);
-              onDirtyChange?.(false);
+              setError(null);
             }}
             styles={styles}
           />
-        ) : null}
-        <Text style={styles.muted}>loop.json</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const familyLabel = (f: string) => (f === "claude" ? "Claude" : f === "codex" ? "Codex" : f);
+
+function modelOptions(view: SettingsView, family?: string): Option[] {
+  return view.models
+    .filter((m) => !family || m.family === family)
+    .map((m) => ({ id: m.key, label: `${m.key} (${familyLabel(m.family)})` }));
+}
+
+function RoleCard({
+  view,
+  title,
+  help,
+  path,
+  value,
+  family,
+  ...kit
+}: Kit & {
+  view: SettingsView;
+  title: string;
+  help: string;
+  path: string;
+  value: string;
+  family?: string;
+}) {
+  return (
+    <SettingCard title={title} help={help} path={path} value={value} {...kit}>
+      {(draft, setDraft) => (
+        <Choices value={draft} options={modelOptions(view, family)} onPick={setDraft} {...kit} />
+      )}
+    </SettingCard>
+  );
+}
+
+function Toggle({ value, onPick, ...kit }: Kit & { value: boolean; onPick: (v: boolean) => void }) {
+  return (
+    <Choices
+      value={value ? "on" : "off"}
+      options={[
+        { id: "on", label: "On" },
+        { id: "off", label: "Off" },
+      ]}
+      onPick={(id) => onPick(id === "on")}
+      {...kit}
+    />
+  );
+}
+
+const range = (lo: number, hi: number): Option[] =>
+  Array.from({ length: hi - lo + 1 }, (_, i) => ({ id: String(lo + i), label: String(lo + i) }));
+
+function NumberCard({
+  title,
+  help,
+  path,
+  value,
+  lo,
+  hi,
+  ...kit
+}: Kit & { title: string; help: string; path: string; value: number; lo: number; hi: number }) {
+  return (
+    <SettingCard title={title} help={help} path={path} value={value} {...kit}>
+      {(draft, setDraft) => (
+        <Choices
+          value={String(draft)}
+          options={range(lo, hi)}
+          onPick={(id) => setDraft(Number(id))}
+          {...kit}
+        />
+      )}
+    </SettingCard>
+  );
+}
+
+function TextCard({
+  title,
+  help,
+  path,
+  value,
+  placeholder,
+  ...kit
+}: Kit & { title: string; help: string; path: string; value: string; placeholder: string }) {
+  return (
+    <SettingCard title={title} help={help} path={path} value={value} {...kit}>
+      {(draft, setDraft) => (
+        <TextInput
+          value={draft}
+          onChangeText={setDraft}
+          placeholder={placeholder}
+          placeholderTextColor={kit.theme.colors.foregroundMuted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          style={kit.styles.input}
+        />
+      )}
+    </SettingCard>
+  );
+}
+
+function CommitteeTab({ view, ...kit }: Kit & { view: SettingsView }) {
+  const c = view.committee;
+  return (
+    <>
+      <Text style={kit.styles.muted}>
+        Who judges. The Arbiter is the chat you type /committee in. Each round two fresh members
+        take the seats, a checker from the other family checks each seat's new items, and an auditor
+        from the other family than the Arbiter checks the verdict.
+      </Text>
+      <RoleCard {...kit} view={view} title="Seat C1" help="The first member each round." path="seats.c1" value={c.c1} />
+      <RoleCard {...kit} view={view} title="Seat C2" help="The second member each round." path="seats.c2" value={c.c2} />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Checker for Claude seats"
+        help="Checks the new items of a seat held by a Claude model. Must be a Codex model."
+        path="checkers.claude"
+        value={c.checkerClaude}
+        family="codex"
+      />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Checker for Codex seats"
+        help="Checks the new items of a seat held by a Codex model. Must be a Claude model."
+        path="checkers.codex"
+        value={c.checkerCodex}
+        family="claude"
+      />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Auditor for a Claude Arbiter"
+        help="Audits the verdict when the Arbiter is a Claude chat. Must be a Codex model."
+        path="auditors.claude"
+        value={c.auditorClaude}
+        family="codex"
+      />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Auditor for a Codex Arbiter"
+        help="Audits the verdict when the Arbiter is a Codex chat. Must be a Claude model."
+        path="auditors.codex"
+        value={c.auditorCodex}
+        family="claude"
+      />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Tester"
+        help="Runs a small test in a throwaway worktree when a verdict needs evidence."
+        path="tester"
+        value={c.tester}
+      />
+      <NumberCard
+        {...kit}
+        title="Round cap"
+        help="The most rounds one judgement may run. The Arbiter may end earlier once the seats agree."
+        path="maxRounds"
+        value={c.maxRounds}
+        lo={3}
+        hi={10}
+      />
+      <SettingCard
+        {...kit}
+        title="Assume growth"
+        help="On: members assume the project will grow, so the option that stays open to change wins a tie. Off: the simpler option wins."
+        path="assumeGrowth"
+        value={c.assumeGrowth}
+      >
+        {(draft, setDraft) => <Toggle {...kit} value={draft} onPick={setDraft} />}
+      </SettingCard>
+    </>
+  );
+}
+
+function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
+  const o = view.orchestration;
+  if (!o.present) {
+    return (
+      <Text style={kit.styles.danger}>
+        config.json has no orchestration section yet. Run the skills installer once to add it.
+      </Text>
+    );
+  }
+  return (
+    <>
+      <Text style={kit.styles.muted}>
+        Who builds. The lead is the chat you type /orchestration in. Each task gets an Implementer,
+        then Reviewer A fixes until nothing is left, then a fresh Reviewer B must find nothing to
+        change. The Merger writes the PR, and the script opens and merges it.
+      </Text>
+      <SettingCard
+        {...kit}
+        title="Build team"
+        help="The Implementer builds each task in its own worktree. Reviewer A reviews and fixes, and must be from the other family than the Implementer. Reviewer B is a fresh reviewer that must change nothing for the task to pass; with cross-review on, it must be from the other family than Reviewer A. The three save together, so you can swap families in one go."
+        value={{ implementer: o.implementer, reviewerA: o.reviewerA, reviewerB: o.reviewerB }}
+        toChanges={(t) => [
+          { path: "orchestration.implementer", value: t.implementer },
+          { path: "orchestration.reviewerA", value: t.reviewerA },
+          { path: "orchestration.reviewerB", value: t.reviewerB },
+        ]}
+      >
+        {(draft, setDraft) => (
+          <>
+            {(["implementer", "reviewerA", "reviewerB"] as const).map((k) => (
+              <View key={k} style={{ gap: 4 }}>
+                <Text style={kit.styles.muted}>
+                  {k === "implementer" ? "Implementer" : k === "reviewerA" ? "Reviewer A" : "Reviewer B"}
+                </Text>
+                <Choices
+                  {...kit}
+                  value={draft[k]}
+                  options={modelOptions(view)}
+                  onPick={(id) => setDraft({ ...draft, [k]: id })}
+                />
+              </View>
+            ))}
+          </>
+        )}
+      </SettingCard>
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Merger"
+        help="Writes each task's PR in the language and style below."
+        path="orchestration.merger"
+        value={o.merger}
+      />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Plan checker for a Claude lead"
+        help="Checks the plan before building when the lead is a Claude chat. Must be a Codex model."
+        path="orchestration.planCheckers.claude"
+        value={o.planCheckerClaude}
+        family="codex"
+      />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Plan checker for a Codex lead"
+        help="Checks the plan before building when the lead is a Codex chat. Must be a Claude model."
+        path="orchestration.planCheckers.codex"
+        value={o.planCheckerCodex}
+        family="claude"
+      />
+      <SettingCard
+        {...kit}
+        title="Cross-review"
+        help="On: Reviewer B must be from the other family than Reviewer A, and both families must have a clean round. Off: one clean review passes."
+        path="orchestration.crossReview"
+        value={o.crossReview}
+      >
+        {(draft, setDraft) => <Toggle {...kit} value={draft} onPick={setDraft} />}
+      </SettingCard>
+      <NumberCard
+        {...kit}
+        title="Handoff cap"
+        help="How many times a task may pass between the reviewers before it is escalated to you."
+        path="orchestration.handoffCap"
+        value={o.handoffCap}
+        lo={1}
+        hi={20}
+      />
+      <NumberCard
+        {...kit}
+        title="Parallel tasks"
+        help="How many tasks run at once. Tasks that change the same files always run one after another."
+        path="orchestration.parallel"
+        value={o.parallel}
+        lo={1}
+        hi={10}
+      />
+      <TextCard
+        {...kit}
+        title="Base branch"
+        help="Where finished tasks merge, unless the request names another branch."
+        path="orchestration.baseBranch"
+        value={o.baseBranch}
+        placeholder="main"
+      />
+      <SettingCard
+        {...kit}
+        title="Merge method"
+        help="How each task's PR is merged."
+        path="orchestration.mergeMethod"
+        value={o.mergeMethod}
+      >
+        {(draft, setDraft) => (
+          <Choices
+            {...kit}
+            value={draft}
+            options={MERGE_METHODS.map((m) => ({ id: m, label: m[0].toUpperCase() + m.slice(1) }))}
+            onPick={setDraft}
+          />
+        )}
+      </SettingCard>
+      <SettingCard
+        {...kit}
+        title="PR language"
+        help="The language the Merger writes PRs in."
+        path="orchestration.prLanguage"
+        value={o.prLanguage}
+      >
+        {(draft, setDraft) => (
+          <Choices
+            {...kit}
+            value={draft}
+            options={PR_LANGUAGES.map((l) => ({ id: l, label: l[0].toUpperCase() + l.slice(1) }))}
+            onPick={setDraft}
+          />
+        )}
+      </SettingCard>
+      <TextCard
+        {...kit}
+        title="Humanizer"
+        help="A skill the Merger uses to make the PR read like a person wrote it. Leave empty for none."
+        path="orchestration.humanizer"
+        value={o.humanizer}
+        placeholder="none"
+      />
+    </>
+  );
+}
+
+type ModelDraft = Omit<ModelEntry, "key">;
+
+function ModelCard({ entry, ...kit }: Kit & { entry: ModelEntry }) {
+  const { key, ...value } = entry;
+  const change = useChange();
+  const [error, setError] = useState<string | null>(null);
+  const { styles } = kit;
+  const remove = () =>
+    change.mutate(
+      { path: `models.${key}`, value: null },
+      {
+        onSuccess: (res) => setError(res.ok ? null : (res.error ?? "The removal failed")),
+        onError: (e) => setError(String(e)),
+      },
+    );
+  return (
+    <View style={{ gap: 6 }}>
+      <SettingCard<ModelDraft>
+        {...kit}
+        title={key}
+        help="A role names a model by this short name."
+        path={`models.${key}`}
+        value={value}
+      >
+        {(draft, setDraft) => (
+          <>
+            <Text style={styles.muted}>Family</Text>
+            <Choices
+              {...kit}
+              value={draft.family}
+              options={FAMILIES.map((f) => ({ id: f, label: familyLabel(f) }))}
+              onPick={(family) =>
+                setDraft({ ...draft, family, fast: family === "claude" ? false : draft.fast })
+              }
+            />
+            <Text style={styles.muted}>Model id</Text>
+            <TextInput
+              value={draft.model}
+              onChangeText={(model) => setDraft({ ...draft, model })}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={styles.input}
+            />
+            <Text style={styles.muted}>Reasoning</Text>
+            <Choices
+              {...kit}
+              value={draft.effort || "default"}
+              options={[
+                { id: "default", label: "Default" },
+                ...EFFORTS.map((e) => ({ id: e, label: e })),
+              ]}
+              onPick={(e) => setDraft({ ...draft, effort: e === "default" ? "" : e })}
+            />
+            {draft.family === "codex" ? (
+              <>
+                <Text style={styles.muted}>Fast (priority tier)</Text>
+                <Toggle {...kit} value={draft.fast} onPick={(fast) => setDraft({ ...draft, fast })} />
+              </>
+            ) : (
+              <Text style={styles.muted}>Fast is off for Claude models.</Text>
+            )}
+            <Text style={styles.muted}>Sign-in</Text>
+            <Choices
+              {...kit}
+              value={draft.auth}
+              options={[
+                { id: "subscription", label: "Subscription" },
+                { id: "api", label: "API key" },
+              ]}
+              onPick={(auth) => setDraft({ ...draft, auth: auth === "api" ? "api" : "subscription" })}
+            />
+            <Text style={styles.muted}>Config folder (optional, e.g. ~/.claude-school)</Text>
+            <TextInput
+              value={draft.home}
+              onChangeText={(home) => setDraft({ ...draft, home })}
+              placeholder="the CLI's own default"
+              placeholderTextColor={kit.theme.colors.foregroundMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={styles.input}
+            />
+          </>
+        )}
+      </SettingCard>
+      <View style={styles.row}>
+        <Button label={`Remove ${key}`} ghost busy={change.isPending} onPress={remove} styles={styles} />
+        {error ? <Text style={styles.danger}>{error}</Text> : null}
       </View>
     </View>
   );
 }
 
-function Settings({
-  group,
-  title,
-  intro,
-  styles,
-  theme,
-}: {
-  group: "committee" | "orchestration";
-  title: string;
-  intro: string;
-  styles: Styles;
-  theme: PluginTheme;
-}) {
-  const read = useRpc(readSettings);
-  const options = useRpc(readProviderOptions);
-  const qc = useQueryClient();
-
-  const settings = useQuery({ queryKey: ["settings"], queryFn: () => read({}) });
-  // Recheck when a settings tab opens so Paseo profile changes are not hidden by a cached model
-  // list. One result is still shared by every slot on that tab.
-  const cat = useQuery({
-    queryKey: ["provider-options"],
-    queryFn: () => options({}),
-    staleTime: 300_000,
-    refetchOnMount: "always",
-  });
-
-  // The Arbiter is the chat that types /committee or /arbiter-loop; its loop.json slot only matters
-  // to a detached driver started by hand, so it is not offered here.
-  const slots = (settings.data?.slots ?? [])
-    .filter((s) => s.group === group && s.key !== "arbiter")
-    .sort((a, b) => slotOrder(a.key) - slotOrder(b.key));
-  const providers = (cat.data?.providers ?? []) as ProviderInfo[];
-
+function AddModel({ view, ...kit }: Kit & { view: SettingsView }) {
+  const change = useChange();
+  const [name, setName] = useState("");
+  const [family, setFamily] = useState("codex");
+  const [model, setModel] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const { styles } = kit;
+  const taken = view.models.some((m) => m.key === name.trim());
+  const add = () =>
+    change.mutate(
+      {
+        path: `models.${name.trim()}`,
+        value: { family, model: model.trim(), effort: "", fast: false, auth: "subscription", home: "" },
+      },
+      {
+        onSuccess: (res) => {
+          setError(res.ok ? null : (res.error ?? "The save failed"));
+          if (res.ok) {
+            setName("");
+            setModel("");
+          }
+        },
+        onError: (e) => setError(String(e)),
+      },
+    );
   return (
-    <View style={{ gap: 12 }}>
-      <Text style={styles.h1}>{title}</Text>
-      <Text style={styles.muted}>{intro}</Text>
-
-      {settings.isPending || cat.isPending ? (
-        <ActivityIndicator color={theme.colors.foregroundMuted} />
-      ) : null}
-      {settings.error ? <Text style={styles.danger}>{String(settings.error)}</Text> : null}
-      {cat.error ? <Text style={styles.danger}>{String(cat.error)}</Text> : null}
-      {settings.data?.error ? <Text style={styles.danger}>{settings.data.error}</Text> : null}
-
-      {settings.data ? (
-        <WorkflowSkillsCard
-          workflow={group}
-          value={settings.data.workflowSkills[group]}
+    <View style={styles.card}>
+      <Text style={styles.h2}>Add a model</Text>
+      <Text style={styles.muted}>Short name</Text>
+      <TextInput
+        value={name}
+        onChangeText={setName}
+        placeholder="e.g. sonnet"
+        placeholderTextColor={kit.theme.colors.foregroundMuted}
+        autoCapitalize="none"
+        autoCorrect={false}
+        style={styles.input}
+      />
+      <Text style={styles.muted}>Family</Text>
+      <Choices
+        {...kit}
+        value={family}
+        options={FAMILIES.map((f) => ({ id: f, label: familyLabel(f) }))}
+        onPick={setFamily}
+      />
+      <Text style={styles.muted}>Model id</Text>
+      <TextInput
+        value={model}
+        onChangeText={setModel}
+        autoCapitalize="none"
+        autoCorrect={false}
+        style={styles.input}
+      />
+      {taken ? <Text style={styles.danger}>{name.trim()} already exists.</Text> : null}
+      {error ? <Text style={styles.danger}>{error}</Text> : null}
+      <View style={styles.row}>
+        <Button
+          label="Add"
+          busy={change.isPending}
+          disabled={!name.trim() || !model.trim() || taken}
+          onPress={add}
           styles={styles}
-          theme={theme}
-          onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
         />
-      ) : null}
-
-      {slots.map((s) => (
-        <SlotCard
-          key={s.key}
-          slot={s}
-          providers={providers}
-          styles={styles}
-          theme={theme}
-          onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
-        />
-      ))}
-
-      {group === "orchestration" && settings.data ? (
-        <>
-          <CrossReviewCard
-            value={settings.data.crossReview}
-            styles={styles}
-            theme={theme}
-            onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
-          />
-          <HandoffCapCard
-            value={settings.data.handoffs}
-            styles={styles}
-            theme={theme}
-            onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
-          />
-        </>
-      ) : null}
-
-      {group === "committee" && settings.data ? (
-        <RoundCapCard
-          value={settings.data.maxRounds}
-          styles={styles}
-          theme={theme}
-          onSaved={() => qc.invalidateQueries({ queryKey: ["settings"] })}
-        />
-      ) : null}
-
-      <Text style={styles.muted}>
-        Saved into {settings.data?.home ?? "~/.committee"}. A change applies to the next agent that
-        starts, not to one already running.
-      </Text>
+      </View>
     </View>
   );
 }
-// The Orchestration tab lists its roles in the operator's order; any other slot keeps its place.
-const SLOT_ORDER = ["orchestrator", "implementer", "reviewer", "reviewer.independent", "finder"];
-const slotOrder = (key: string) => {
-  const i = SLOT_ORDER.indexOf(key);
-  return i === -1 ? SLOT_ORDER.length : i;
-};
-// ---------------------------------------------------------------- surface
+
+function ModelsTab({ view, ...kit }: Kit & { view: SettingsView }) {
+  return (
+    <>
+      <Text style={kit.styles.muted}>
+        The models the roles can use. A model in use by a role cannot be removed until that role
+        names another one.
+      </Text>
+      {view.models.map((m) => (
+        <ModelCard key={m.key} entry={m} {...kit} />
+      ))}
+      <AddModel view={view} {...kit} />
+    </>
+  );
+}
 
 export function MainSurface({ theme, layout }: PluginSurfaceProps) {
   const styles = useStyles(theme, layout);
-  const [tab, setTab] = useState<Tab>("chains");
+  const [tab, setTab] = useState<Tab>("committee");
+  const query = useSettingsQuery();
+  const kit = { styles, theme };
 
   const tabs: { id: Tab; label: string }[] = [
-    { id: "chains", label: "Chains" },
     { id: "committee", label: "Committee" },
     { id: "orchestration", label: "Orchestration" },
+    { id: "models", label: "Models" },
   ];
 
+  const view = query.data;
   return (
     <View style={styles.screen}>
       <View style={styles.tabs}>
@@ -1267,24 +789,25 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
         ))}
       </View>
       <ScrollView contentContainerStyle={styles.body}>
-        {tab === "chains" ? <Chains styles={styles} theme={theme} /> : null}
-        {tab === "committee" ? (
-          <Settings
-            group="committee"
-            title="Committee"
-            intro="Who judges. The two seats are the members. The Arbiter is the chat you type /committee or /arbiter-loop in; it runs the judgement and never sees which models hold the seats."
-            styles={styles}
-            theme={theme}
-          />
-        ) : null}
-        {tab === "orchestration" ? (
-          <Settings
-            group="orchestration"
-            title="Orchestration"
-            intro="Who builds. The Finder reads, the Implementer writes in its own worktree, and two fresh Reviewer sessions check the result. Cross-review may use the same provider and model."
-            styles={styles}
-            theme={theme}
-          />
+        {query.isPending ? <ActivityIndicator color={theme.colors.accent} /> : null}
+        {query.error ? <Text style={styles.danger}>{String(query.error)}</Text> : null}
+        {view ? (
+          <>
+            <Text style={styles.mono}>{view.file}</Text>
+            {view.error ? <Text style={styles.danger}>{view.error}</Text> : null}
+            {view.problems.map((p) => (
+              <Text key={p} style={styles.danger}>
+                {p}
+              </Text>
+            ))}
+            {view.exists && !view.error ? (
+              <>
+                {tab === "committee" ? <CommitteeTab view={view} {...kit} /> : null}
+                {tab === "orchestration" ? <OrchestrationTab view={view} {...kit} /> : null}
+                {tab === "models" ? <ModelsTab view={view} {...kit} /> : null}
+              </>
+            ) : null}
+          </>
         ) : null}
       </ScrollView>
     </View>

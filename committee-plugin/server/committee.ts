@@ -4,6 +4,7 @@
 // The screen reads it whole and writes each save with a read-modify-write, so an edit made
 // by hand between two saves is kept.
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -156,19 +157,44 @@ const planName = (id: string) =>
     .map(capital)
     .join(" ");
 
+// The email a Claude login belongs to, from Anthropic's OAuth profile endpoint: the same source
+// Paseo's Usage panel uses (plugins/claude-usage-source). `.claude.json` keeps whichever email
+// signed in there first and goes stale when the folder is reused for another login, so it is only
+// the fallback. Cached per token for five minutes; the token never leaves this process otherwise.
+const PROFILE_TTL_MS = 300_000;
+const profileEmails = new Map<string, { at: number; email: Promise<string | null> }>();
+
+function claudeEmail(token: string): Promise<string | null> {
+  const id = createHash("sha256").update(token).digest("hex");
+  const hit = profileEmails.get(id);
+  if (hit && Date.now() - hit.at < PROFILE_TTL_MS) return hit.email;
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 10_000);
+  const email = fetch("https://api.anthropic.com/api/oauth/profile", {
+    signal: stop.signal,
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "anthropic-beta": "oauth-2025-04-20" },
+  })
+    .then(async (r) => (r.ok ? ((await r.json()) as Json)?.account?.email ?? null : null))
+    .catch(() => null)
+    .finally(() => clearTimeout(timer));
+  profileEmails.set(id, { at: Date.now(), email });
+  return email;
+}
+
 /**
  * The account a model runs on, read from the folder its sign-in lives in (its `home`, or the CLI's
  * default), as "Plan (email)". Two Claude logins can share one email on different plans, so the
  * plan always shows. Never returns a token or key.
  */
-export function accountOf(m: Json): string {
+export async function accountOf(m: Json): Promise<string> {
   const home = typeof m?.home === "string" && m.home ? path.resolve(expandHome(m.home)) : null;
   if (m?.family === "claude") {
     if (m.auth === "api") return "Claude API";
     const dir = home ?? path.join(homedir(), ".claude");
-    const profile = readJson(home ? path.join(dir, ".claude.json") : path.join(homedir(), ".claude.json"));
     const oauth = readJson(path.join(dir, ".credentials.json"))?.claudeAiOauth;
-    const email = profile?.oauthAccount?.emailAddress;
+    const fallback = readJson(home ? path.join(dir, ".claude.json") : path.join(homedir(), ".claude.json"))
+      ?.oauthAccount?.emailAddress;
+    const email = (oauth?.accessToken ? await claudeEmail(String(oauth.accessToken)) : null) ?? fallback;
     if (!email && !oauth) return "Claude (not signed in)";
     const tier = /max_(\d+)x/i.exec(String(oauth?.rateLimitTier ?? ""));
     const plan = tier ? `Max ${tier[1]}x` : oauth?.subscriptionType ? capital(String(oauth.subscriptionType)) : "";
@@ -193,9 +219,11 @@ const accountIdOf = (m: Json): string => {
 
 const role = (ref: unknown) => (typeof ref === "string" ? ref : ref ? "(written by hand)" : "");
 
-export function readSettingsImpl(): SettingsView {
+export async function readSettingsImpl(): Promise<SettingsView> {
   const { exists, raw, error } = readRaw();
-  const models: ModelEntry[] = Object.entries((raw.models ?? {}) as Json).map(([key, m]) => ({
+  const entries = Object.entries((raw.models ?? {}) as Json);
+  const accounts = await Promise.all(entries.map(([, m]) => accountOf(m)));
+  const models: ModelEntry[] = entries.map(([key, m], i) => ({
     key,
     family: String(m?.family ?? ""),
     model: String(m?.model ?? ""),
@@ -203,7 +231,7 @@ export function readSettingsImpl(): SettingsView {
     fast: Boolean(m?.fast),
     auth: m?.auth === "api" ? "api" : "subscription",
     home: typeof m?.home === "string" ? m.home : "",
-    account: accountOf(m),
+    account: accounts[i],
     accountId: accountIdOf(m),
     cost: typeof m?.cost === "number" ? m.cost : 0,
   }));

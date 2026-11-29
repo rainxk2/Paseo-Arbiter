@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import React, { useMemo, useState } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   EFFORTS,
@@ -202,9 +202,14 @@ function useChange() {
   });
 }
 
+// Unsaved edits from every card on the page. One Save button at the bottom writes them all at once.
+type Pending = { changes: Change[]; clear: () => void };
+const PendingContext = createContext<(id: string, p: Pending | null) => void>(() => {});
+let nextCardId = 0;
+
 /**
- * One setting: a draft the user edits, then Save writes it to config.json. The server refuses a
- * save that would break a runner rule, and the reason shows on the card.
+ * One setting: a draft the user edits. The card shows "Not Applied" until the page's Save button
+ * writes it to config.json.
  */
 function SettingCard<T>({
   title,
@@ -224,20 +229,18 @@ function SettingCard<T>({
   value: T;
   children: (draft: T, setDraft: (v: T) => void) => React.ReactNode;
 }) {
-  const change = useChange();
+  const report = useContext(PendingContext);
+  const id = useRef(`card-${nextCardId++}`).current;
   const [draft, setDraft] = useState<{ v: T } | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const cur = draft ? draft.v : value;
   const dirty = draft !== null && JSON.stringify(draft.v) !== JSON.stringify(value);
+  const changes = JSON.stringify(dirty ? (toChanges ? toChanges(cur) : [{ path: path ?? "", value: cur }]) : null);
 
-  const save = () =>
-    change.mutate(toChanges ? toChanges(cur) : [{ path: path ?? "", value: cur }], {
-      onSuccess: (res) => {
-        setError(res.ok ? null : (res.error ?? "The save failed"));
-        if (res.ok) setDraft(null);
-      },
-      onError: (e) => setError(String(e)),
-    });
+  useEffect(() => {
+    const list = JSON.parse(changes) as Change[] | null;
+    report(id, list ? { changes: list, clear: () => setDraft(null) } : null);
+  }, [changes, id, report]);
+  useEffect(() => () => report(id, null), [id, report]);
 
   return (
     <View style={styles.card}>
@@ -246,25 +249,7 @@ function SettingCard<T>({
         <StatusPill dirty={dirty} theme={theme} />
       </View>
       <Text style={styles.muted}>{help}</Text>
-      {children(cur, (v) => {
-        setError(null);
-        setDraft({ v });
-      })}
-      {error ? <Text style={styles.danger}>{error}</Text> : null}
-      {dirty ? (
-        <View style={styles.row}>
-          <Button label="Save" busy={change.isPending} onPress={save} styles={styles} />
-          <Button
-            label="Revert"
-            ghost
-            onPress={() => {
-              setDraft(null);
-              setError(null);
-            }}
-            styles={styles}
-          />
-        </View>
-      ) : null}
+      {children(cur, (v) => setDraft({ v }))}
     </View>
   );
 }
@@ -1000,8 +985,36 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
     { id: "models", label: "Models" },
   ];
 
+  const [pending, setPending] = useState<Record<string, Pending>>({});
+  const report = useMemo(
+    () => (id: string, p: Pending | null) =>
+      setPending((cur) => {
+        if (!p && !(id in cur)) return cur;
+        const next = { ...cur };
+        if (p) next[id] = p;
+        else delete next[id];
+        return next;
+      }),
+    [],
+  );
+  const change = useChange();
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const entries = Object.values(pending);
+  const saveAll = () =>
+    change.mutate(
+      entries.flatMap((p) => p.changes),
+      {
+        onSuccess: (res) => {
+          setSaveError(res.ok ? null : (res.error ?? "The save failed"));
+          if (res.ok) for (const p of entries) p.clear();
+        },
+        onError: (e) => setSaveError(String(e)),
+      },
+    );
+
   const view = query.data;
   return (
+    <PendingContext.Provider value={report}>
     <View style={styles.screen}>
       <View style={styles.tabs}>
         {tabs.map((t) => (
@@ -1039,6 +1052,13 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
           </>
         ) : null}
       </ScrollView>
+      {entries.length ? (
+        <View style={[styles.row, { padding: 12, borderTopWidth: 1, borderColor: theme.colors.border }]}>
+          <Button label="Save" busy={change.isPending} onPress={saveAll} styles={styles} />
+          {saveError ? <Text style={styles.danger}>{saveError}</Text> : null}
+        </View>
+      ) : null}
     </View>
+    </PendingContext.Provider>
   );
 }

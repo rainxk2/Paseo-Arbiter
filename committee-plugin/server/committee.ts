@@ -257,6 +257,7 @@ export async function readSettingsImpl(): Promise<SettingsView> {
       browserProfileC2: String(browserProfile(raw, "c2")),
       maxRounds: Number.isInteger(raw.maxRounds) ? raw.maxRounds : 5,
       assumeGrowth: raw.assumeGrowth !== false,
+      researchMode: raw.researchMode === true,
     },
     orchestration: {
       present: Boolean(raw.orchestration),
@@ -294,6 +295,7 @@ const WRITABLE = new Set([
   "browserProfiles.c2",
   "maxRounds",
   "assumeGrowth",
+  "researchMode",
   "orchestration.implementer",
   "orchestration.reviewerA",
   "orchestration.reviewerB",

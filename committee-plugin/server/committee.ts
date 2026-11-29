@@ -75,7 +75,8 @@ export function problems(raw: Json): string[] {
       out.push(`model ${key}: cost must be a number of 0 or more`);
   }
   const familyOf = (ref: unknown, where: string): string | null => {
-    if (ref && typeof ref === "object") return (ref as Json).family ?? null;
+    if (ref && typeof ref === "object" && typeof (ref as Json).use === "string") ref = (ref as Json).use;
+    else if (ref && typeof ref === "object") return (ref as Json).family ?? null;
     if (typeof ref !== "string" || !models[ref]) {
       out.push(`${where} must be one of the models (${Object.keys(models).join(", ") || "none"})`);
       return null;
@@ -220,7 +221,41 @@ const accountIdOf = (m: Json): string => {
   return `${m?.family ?? ""}:${m?.auth === "api" ? "api" : "subscription"}:${home.toLowerCase()}`;
 };
 
-const role = (ref: unknown) => (typeof ref === "string" ? ref : ref ? "(written by hand)" : "");
+// A role is a model's short name, or { use, effort, fast } with this role's own reasoning and Fast.
+const role = (ref: unknown) =>
+  typeof ref === "string" ? ref : (ref as Json)?.use ? String((ref as Json).use) : ref ? "(written by hand)" : "";
+
+// Every role's own reasoning and Fast; a role without its own takes the model's.
+function roleOptions(raw: Json): Record<string, { key: string; effort: string; fast: boolean }> {
+  const models: Json = raw.models ?? {};
+  const o: Json = raw.orchestration ?? {};
+  const refs: Record<string, unknown> = {
+    "seats.c1": raw.seats?.c1,
+    "seats.c2": raw.seats?.c2,
+    checker: single(raw, "checker"),
+    auditor: single(raw, "auditor"),
+    tester: raw.tester,
+    writer: raw.writer,
+    "orchestration.implementer": o.implementer,
+    "orchestration.reviewerA": o.reviewerA,
+    "orchestration.reviewerB": o.reviewerB,
+    "orchestration.merger": o.merger,
+    "orchestration.planChecker": single(o, "planChecker"),
+    "loop.lead": raw.loop?.lead,
+  };
+  const out: Record<string, { key: string; effort: string; fast: boolean }> = {};
+  for (const [p, ref] of Object.entries(refs)) {
+    const key = role(ref);
+    const m: Json = models[key] ?? {};
+    const own: Json = ref && typeof ref === "object" ? ref : {};
+    out[p] = {
+      key,
+      effort: String(own.effort ?? m.effort ?? ""),
+      fast: m.family === "claude" ? false : Boolean(own.fast ?? m.fast),
+    };
+  }
+  return out;
+}
 
 export async function readSettingsImpl(): Promise<SettingsView> {
   const { exists, raw, error } = readRaw();
@@ -245,6 +280,7 @@ export async function readSettingsImpl(): Promise<SettingsView> {
     error,
     problems: error ? [] : exists ? problems(raw) : ["There is no config yet: run the skills installer once"],
     models,
+    roles: roleOptions(raw),
     committee: {
       c1: role(raw.seats?.c1),
       c2: role(raw.seats?.c2),

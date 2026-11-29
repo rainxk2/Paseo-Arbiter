@@ -101,12 +101,6 @@ export function problems(raw: Json): string[] {
   else if (bp1 === bp2) out.push("The two seats need different browser profiles");
   const rounds = raw.maxRounds ?? 5;
   if (!Number.isInteger(rounds) || rounds < 3 || rounds > 10) out.push("Round cap must be 3 to 10");
-  const lp: Json | undefined = raw.loop;
-  if (lp && typeof lp === "object") {
-    familyOf(lp.lead, "Loop lead");
-    const mj = lp.maxJudgements ?? 3;
-    if (!Number.isInteger(mj) || mj < 1 || mj > 10) out.push("Judgements per Loop must be 1 to 10");
-  }
   const o: Json | undefined = raw.orchestration;
   if (!o || typeof o !== "object") {
     out.push("There is no orchestration section yet: run the skills installer once to add it");
@@ -239,7 +233,6 @@ function roleOptions(raw: Json): Record<string, { key: string; effort: string; f
     "orchestration.reviewerA": o.reviewerA,
     "orchestration.reviewerB": o.reviewerB,
     "orchestration.merger": o.merger,
-    "loop.lead": raw.loop?.lead,
   };
   const out: Record<string, { key: string; effort: string; fast: boolean }> = {};
   for (const [p, ref] of Object.entries(refs)) {
@@ -307,11 +300,6 @@ export async function readSettingsImpl(): Promise<SettingsView> {
       prLanguage: typeof o.prLanguage === "string" ? o.prLanguage : "english",
       humanizer: typeof o.humanizer === "string" ? o.humanizer : "",
     },
-    loop: {
-      present: Boolean(raw.loop),
-      lead: role(raw.loop?.lead),
-      maxJudgements: Number.isInteger(raw.loop?.maxJudgements) ? raw.loop.maxJudgements : 3,
-    },
   };
 }
 
@@ -340,35 +328,10 @@ const WRITABLE = new Set([
   "orchestration.mergeMethod",
   "orchestration.prLanguage",
   "orchestration.humanizer",
-  "loop.lead",
-  "loop.maxJudgements",
 ]);
 
 function apply(raw: Json, change: Change): string | null {
   const parts = change.path.split(".");
-  if (parts[0] === "models" && parts.length === 2) {
-    const key = parts[1];
-    if (!/^[A-Za-z0-9._-]+$/.test(key)) return "A model's short name may use letters, digits, dot, dash and underscore";
-    raw.models = { ...(raw.models ?? {}) };
-    if (change.value === null) {
-      delete raw.models[key];
-      return null;
-    }
-    const v = change.value as Partial<ModelEntry>;
-    const entry: Json = { ...(raw.models[key] ?? {}) };
-    entry.family = v.family;
-    entry.model = v.model;
-    if (v.effort) entry.effort = v.effort;
-    else delete entry.effort;
-    entry.fast = v.family === "claude" ? false : Boolean(v.fast);
-    entry.auth = v.auth === "api" ? "api" : "subscription";
-    if (v.home) entry.home = v.home;
-    else delete entry.home;
-    if (typeof v.cost === "number" && v.cost > 0) entry.cost = v.cost;
-    else delete entry.cost;
-    raw.models[key] = entry;
-    return null;
-  }
   if (!WRITABLE.has(change.path)) return `${change.path} cannot be changed from this screen`;
   let node = raw;
   for (const p of parts.slice(0, -1)) {

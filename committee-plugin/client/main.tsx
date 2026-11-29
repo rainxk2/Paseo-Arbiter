@@ -374,25 +374,21 @@ function ModelPicker({
   );
 }
 
-/** A role's pick: the model, plus that model's Fast and reasoning, which can be changed here too. */
+/** A role's pick: the model, plus this role's own reasoning and Fast. */
 type Pick = { key: string; fast: boolean; effort: string };
 
-const pickOf = (view: SettingsView, key: string): Pick => {
+// A model's own settings, the starting point when a role switches to it.
+const modelPick = (view: SettingsView, key: string): Pick => {
   const m = view.models.find((e) => e.key === key);
-  return { key, fast: Boolean(m?.fast), effort: m?.effort ?? "" };
+  return { key, fast: m?.family === "codex" ? Boolean(m?.fast) : false, effort: m?.effort ?? "" };
 };
 
-// Saves the role, and the model's Fast and reasoning when they changed. They belong to the model,
-// so every role on that model gets them.
-function pickChanges(view: SettingsView, path: string, pick: Pick): Change[] {
-  const changes: Change[] = [{ path, value: pick.key }];
-  const m = view.models.find((e) => e.key === pick.key);
-  if (m && (m.fast !== pick.fast || m.effort !== pick.effort)) {
-    const { key, account: _a, accountId: _i, ...entry } = m;
-    changes.push({ path: `models.${key}`, value: { ...entry, fast: pick.fast, effort: pick.effort } });
-  }
-  return changes;
-}
+const pickOf = (view: SettingsView, path: string, key: string): Pick => view.roles[path] ?? modelPick(view, key);
+
+// Each role saves its own reasoning and Fast; other roles on the same model are untouched.
+const pickChanges = (path: string, pick: Pick): Change[] => [
+  { path, value: { use: pick.key, effort: pick.effort, fast: pick.fast } },
+];
 
 function RolePicker({
   view,
@@ -403,7 +399,7 @@ function RolePicker({
   const m = view.models.find((e) => e.key === value.key);
   return (
     <View style={{ gap: 6 }}>
-      <ModelPicker {...kit} view={view} value={value.key} onPick={(key) => onPick(pickOf(view, key))} />
+      <ModelPicker {...kit} view={view} value={value.key} onPick={(key) => onPick(modelPick(view, key))} />
       {m ? (
         <>
           <Text style={kit.styles.muted}>Reasoning</Text>
@@ -419,9 +415,6 @@ function RolePicker({
               <Toggle {...kit} value={value.fast} onPick={(fast) => onPick({ ...value, fast })} />
             </>
           ) : null}
-          <Text style={kit.styles.muted}>
-            {`Reasoning${m.family === "codex" ? " and Fast" : ""} belong to ${modelName(m)}, so every role on it changes too.`}
-          </Text>
         </>
       ) : null}
     </View>
@@ -446,8 +439,8 @@ function RoleCard({
     <SettingCard<Pick>
       title={title}
       help={help}
-      value={pickOf(view, value)}
-      toChanges={(p) => pickChanges(view, path, p)}
+      value={pickOf(view, path, value)}
+      toChanges={(p) => pickChanges(path, p)}
       {...kit}
     >
       {(draft, setDraft) => <RolePicker {...kit} view={view} value={draft} onPick={setDraft} />}
@@ -650,14 +643,14 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
         title="Build team"
         help="The Implementer builds each task in its own worktree. Reviewer A reviews and fixes. Reviewer B is a fresh reviewer that must change nothing for the task to pass. The three save together."
         value={{
-          implementer: pickOf(view, o.implementer),
-          reviewerA: pickOf(view, o.reviewerA),
-          reviewerB: pickOf(view, o.reviewerB),
+          implementer: pickOf(view, "orchestration.implementer", o.implementer),
+          reviewerA: pickOf(view, "orchestration.reviewerA", o.reviewerA),
+          reviewerB: pickOf(view, "orchestration.reviewerB", o.reviewerB),
         }}
         toChanges={(t) => [
-          ...pickChanges(view, "orchestration.implementer", t.implementer),
-          ...pickChanges(view, "orchestration.reviewerA", t.reviewerA),
-          ...pickChanges(view, "orchestration.reviewerB", t.reviewerB),
+          ...pickChanges("orchestration.implementer", t.implementer),
+          ...pickChanges("orchestration.reviewerA", t.reviewerA),
+          ...pickChanges("orchestration.reviewerB", t.reviewerB),
         ]}
       >
         {(draft, setDraft) => (

@@ -35,6 +35,8 @@ const SettingsViewSchema = z.object({
   error: z.string().nullable(),
   problems: z.array(z.string()),
   models: z.array(ModelEntrySchema),
+  /** Each role's model and its own reasoning and Fast, by config path ("seats.c1", "orchestration.merger"). */
+  roles: z.record(z.string(), z.object({ key: z.string(), effort: z.string(), fast: z.boolean() })),
   committee: z.object({
     c1: z.string(),
     c2: z.string(),

@@ -50,7 +50,7 @@ const browserProfile = (raw: Json, seat: string): unknown => raw.browserProfiles
  * repeated because a plugin cannot import the skills. A save that would add a problem is refused, so
  * the screen can never leave a config the runners reject.
  */
-// COMPAT(per-family-roles): configs before Skills PR 7 keyed checkers, auditors and plan checkers by
+// COMPAT(per-family-roles): configs before Skills PR 7 keyed checkers and auditors by
 // family. The runners read the claude entry first, so the screen does too. Remove after 2027-03-01.
 const single = (node: Json, key: string): unknown =>
   node?.[key] ?? node?.[`${key}s`]?.claude ?? node?.[`${key}s`]?.codex;
@@ -116,7 +116,6 @@ export function problems(raw: Json): string[] {
   familyOf(o.reviewerA, "Reviewer A");
   familyOf(o.reviewerB, "Reviewer B");
   familyOf(o.merger, "Merger");
-  familyOf(single(o, "planChecker"), "Plan checker");
   const int = (v: unknown, lo: number, hi: number) => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
   if (!int(o.handoffCap ?? 5, 1, 20)) out.push("Handoff cap must be 1 to 20");
   if (!int(o.parallel ?? 3, 1, 10)) out.push("Parallel tasks must be 1 to 10");
@@ -240,7 +239,6 @@ function roleOptions(raw: Json): Record<string, { key: string; effort: string; f
     "orchestration.reviewerA": o.reviewerA,
     "orchestration.reviewerB": o.reviewerB,
     "orchestration.merger": o.merger,
-    "orchestration.planChecker": single(o, "planChecker"),
     "loop.lead": raw.loop?.lead,
   };
   const out: Record<string, { key: string; effort: string; fast: boolean }> = {};
@@ -301,7 +299,6 @@ export async function readSettingsImpl(): Promise<SettingsView> {
       reviewerA: role(o.reviewerA),
       reviewerB: role(o.reviewerB),
       merger: role(o.merger),
-      planChecker: role(single(o, "planChecker")),
       crossReview: o.crossReview !== false,
       handoffCap: Number.isInteger(o.handoffCap) ? o.handoffCap : 5,
       parallel: Number.isInteger(o.parallel) ? o.parallel : 3,
@@ -336,7 +333,6 @@ const WRITABLE = new Set([
   "orchestration.reviewerA",
   "orchestration.reviewerB",
   "orchestration.merger",
-  "orchestration.planChecker",
   "orchestration.crossReview",
   "orchestration.handoffCap",
   "orchestration.parallel",
@@ -382,7 +378,7 @@ function apply(raw: Json, change: Change): string | null {
   const last = parts[parts.length - 1];
   node[last] = change.path === "orchestration.humanizer" && change.value === "" ? null : change.value;
   // Saving the single role retires the old per-family entry, so the runners read only the new one.
-  if (["checker", "auditor", "planChecker"].includes(last)) delete node[`${last}s`];
+  if (["checker", "auditor"].includes(last)) delete node[`${last}s`];
   return null;
 }
 

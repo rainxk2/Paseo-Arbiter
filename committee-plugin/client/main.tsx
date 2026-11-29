@@ -664,14 +664,6 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
         path="orchestration.merger"
         value={o.merger}
       />
-      <RoleCard
-        {...kit}
-        view={view}
-        title="Plan checker"
-        help="Checks the plan's checks before anything is built."
-        path="orchestration.planChecker"
-        value={o.planChecker}
-      />
       <SettingCard
         {...kit}
         title="Cross-review"

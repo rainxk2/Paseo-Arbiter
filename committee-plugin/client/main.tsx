@@ -529,6 +529,14 @@ function CommitteeTab({ view, ...kit }: Kit & { view: SettingsView }) {
         take the seats, the checker checks each seat's new items, and the auditor checks the
         verdict. Any model can hold any role.
       </Text>
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Auditor"
+        help="Audits the verdict, one claim at a time. Use a strong model."
+        path="auditor"
+        value={c.auditor}
+      />
       <RoleCard {...kit} view={view} title="Seat C1" help="The first member each round." path="seats.c1" value={c.c1} />
       <RoleCard {...kit} view={view} title="Seat C2" help="The second member each round." path="seats.c2" value={c.c2} />
       <RoleCard
@@ -538,22 +546,6 @@ function CommitteeTab({ view, ...kit }: Kit & { view: SettingsView }) {
         help="Checks each seat's new items, and reads the evidence-run output."
         path="checker"
         value={c.checker}
-      />
-      <RoleCard
-        {...kit}
-        view={view}
-        title="Auditor"
-        help="Audits the verdict, one claim at a time. Use a strong model."
-        path="auditor"
-        value={c.auditor}
-      />
-      <RoleCard
-        {...kit}
-        view={view}
-        title="Tester"
-        help="Runs a small test in a throwaway worktree when a verdict needs evidence."
-        path="tester"
-        value={c.tester}
       />
       <SettingCard
         {...kit}
@@ -571,6 +563,14 @@ function CommitteeTab({ view, ...kit }: Kit & { view: SettingsView }) {
         help="Writes up the result of a research judgement. Needed for research mode; any family."
         path="writer"
         value={c.writer}
+      />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Tester"
+        help="Runs a small test in a throwaway worktree when a verdict needs evidence."
+        path="tester"
+        value={c.tester}
       />
       <TextCard
         {...kit}

@@ -406,6 +406,25 @@ function RolePicker({
   );
 }
 
+// A fixed hint per role: how much intelligence the role needs. It never changes with the pick.
+const HINTS: Record<string, string> = {
+  auditor: "Suggested: Highest. It judges every verdict claim alone and catches what the Arbiter missed.",
+  "seats.c1": "Suggested: Highest. The members do the analysis; the verdict is only as good as they are.",
+  "seats.c2": "Suggested: Highest. The members do the analysis; the verdict is only as good as they are.",
+  checker: "Suggested: Low. It only confirms that quoted lines exist and match what is cited.",
+  writer: "Suggested: Medium. It rewrites a finished report and decides nothing.",
+  tester: "Suggested: Medium. It writes one small test; the runner runs it.",
+  "orchestration.implementer": "Suggested: High. It writes the code.",
+  "orchestration.reviewerA": "Suggested: High. It finds and fixes what the Implementer got wrong.",
+  "orchestration.reviewerB": "Suggested: High. The last check before a merge.",
+  "orchestration.merger": "Suggested: Low. It only writes the PR text.",
+  "loop.lead": "Suggested: Highest. It plans the tasks and decides when to ask the Committee again.",
+};
+
+function Hint({ path, styles }: Kit & { path: string }) {
+  return HINTS[path] ? <Text style={styles.muted}>{HINTS[path]}</Text> : null;
+}
+
 function RoleCard({
   view,
   title,
@@ -428,7 +447,12 @@ function RoleCard({
       toChanges={(p) => pickChanges(path, p)}
       {...kit}
     >
-      {(draft, setDraft) => <RolePicker {...kit} view={view} value={draft} onPick={setDraft} />}
+      {(draft, setDraft) => (
+        <>
+          <Hint {...kit} path={path} />
+          <RolePicker {...kit} view={view} value={draft} onPick={setDraft} />
+        </>
+      )}
     </SettingCard>
   );
 }
@@ -645,6 +669,7 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
                 <Text style={kit.styles.muted}>
                   {k === "implementer" ? "Implementer" : k === "reviewerA" ? "Reviewer A" : "Reviewer B"}
                 </Text>
+                <Hint {...kit} path={`orchestration.${k}`} />
                 <RolePicker
                   {...kit}
                   view={view}

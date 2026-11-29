@@ -12,6 +12,25 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { FAST_LAUNCH_ERROR, encodeBridgeFailure } from "./fast-launch-protocol.mjs";
 
 export const FAST_FEATURE_ID = "fast_mode";
+// Codex has no fast_mode toggle: Fast is a choice of its "service_tier" select (Paseo 0.13+).
+export const CODEX_SPEED_FEATURE_ID = "service_tier";
+
+/** The Fast choice of a Codex speed select, or null. Matches the id first, then the label. */
+function fastSpeedChoice(feature) {
+  if (!feature || feature.id !== CODEX_SPEED_FEATURE_ID || !Array.isArray(feature.options)) return null;
+  const options = feature.options.filter((option) => option && nonEmptyString(option.id));
+  return (
+    options.find((option) => option.id.toLowerCase() === "fast") ??
+    options.find((option) => /^fast\b/i.test(String(option.label ?? "").trim())) ??
+    null
+  );
+}
+
+/** What a create request carries to turn Fast on, for a supported capability decision. */
+export function fastFeatureValues(decision) {
+  if (decision?.speedChoice) return { [CODEX_SPEED_FEATURE_ID]: decision.speedChoice };
+  return { [FAST_FEATURE_ID]: true };
+}
 export { FAST_LAUNCH_ERROR };
 // Keep the old export name for callers that imported the marker before it was shared.
 export const FAST_LAUNCH_ERROR_PREFIX = FAST_LAUNCH_ERROR;
@@ -142,6 +161,21 @@ export function decideFastCapability(response, providerOrOptions, modelArgument)
       model: providerModel.model,
       feature: fast,
     };
+  }
+
+  for (const feature of payload.features) {
+    const choice = fastSpeedChoice(feature);
+    if (choice) {
+      return {
+        ok: true,
+        status: "supported",
+        reason: null,
+        provider: providerModel.provider,
+        model: providerModel.model,
+        feature,
+        speedChoice: choice.id,
+      };
+    }
   }
 
   return {
@@ -531,7 +565,7 @@ function toLabelRecord(labels) {
   return record;
 }
 
-function createAgentOptions(payload, workspace) {
+function createAgentOptions(payload, workspace, fastDecision = null) {
   const options = {
     provider: payload.provider,
     // Omitted entirely when absent so the daemon's own model default applies to ordinary launches.
@@ -540,7 +574,8 @@ function createAgentOptions(payload, workspace) {
     initialPrompt: payload.initialPrompt,
     // Fast is a feature flag on the create request, never a different launch path. The key is
     // omitted — not sent as false — for ordinary launches.
-    ...(payload.fast === true ? { featureValues: { fast_mode: true } } : {}),
+    // Codex turns Fast on through its speed select, so the probe's decision says which key.
+    ...(payload.fast === true ? { featureValues: fastFeatureValues(fastDecision) } : {}),
     ...(workspace.id !== undefined ? { workspaceId: workspace.id } : {}),
     ...(workspace.callerAgentId || payload.callerAgentId
       ? { callerAgentId: workspace.callerAgentId || payload.callerAgentId }
@@ -634,7 +669,7 @@ export async function createFastAgent(payload, { internals, client } = {}) {
     // without fast — including the operator's primary configuration. What the probe buys a doomed
     // fast launch — failing before a workspace is created — the cleanup in the catch below buys
     // ordinary launches instead.
-    if (valid.fast === true) await probeFastCapability(daemon, valid);
+    const fastDecision = valid.fast === true ? await probeFastCapability(daemon, valid) : null;
     workspace = await resolveRunWorkspace(
       daemon,
       valid,
@@ -646,7 +681,7 @@ export async function createFastAgent(payload, { internals, client } = {}) {
         buildWorkspaceSource: loaded.buildWorkspaceSource,
       },
     );
-    const agent = await daemon.createAgent(createAgentOptions(valid, workspace));
+    const agent = await daemon.createAgent(createAgentOptions(valid, workspace, fastDecision));
     return toRunResult(agent, valid, workspace);
   } catch (error) {
     if (error instanceof FastLaunchEntryError && error.reason !== "fast_creation_rejected") {

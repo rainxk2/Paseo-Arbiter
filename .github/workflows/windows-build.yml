@@ -7,6 +7,13 @@ on:
   workflow_dispatch:
   push:
     branches: [paseo-0.18.1]
+    # The installer holds only the Paseo app; the Arbiter files install from the checkout.
+    paths-ignore:
+      - "installer.sha256"
+      - "install-paseo.ps1"
+      - "machinery/**"
+      - "committee-plugin/**"
+      - "**/*.md"
 
 permissions:
   contents: read

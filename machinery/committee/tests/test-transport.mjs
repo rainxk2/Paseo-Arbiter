@@ -333,6 +333,47 @@ section("fast capability decision table");
     "supported",
     "a Codex feature response with fast_mode is supported",
   );
+  {
+    // Paseo 0.13+ answers Codex with a speed select instead of a fast_mode toggle.
+    const speed = {
+      provider: "codex",
+      features: [
+        {
+          type: "select",
+          id: "service_tier",
+          label: "Speed",
+          value: "default",
+          options: [
+            { id: "default", label: "Normal", isDefault: true },
+            { id: "fast", label: "Fast" },
+          ],
+        },
+        { type: "toggle", id: "plan_mode", label: "Plan", value: false },
+      ],
+      error: null,
+    };
+    const decision = FAST_ENTRY.decideFastCapability(speed, "codex", "gpt-6.2-sol");
+    eq(decision.status, "supported", "a Codex speed select with a Fast choice is supported");
+    eq(
+      JSON.stringify(FAST_ENTRY.fastFeatureValues(decision)),
+      JSON.stringify({ service_tier: "fast" }),
+      "  and Fast is requested as service_tier=fast",
+    );
+    const normalOnly = {
+      ...speed,
+      features: [{ ...speed.features[0], options: [speed.features[0].options[0]] }],
+    };
+    eq(
+      FAST_ENTRY.decideFastCapability(normalOnly, "codex", "gpt-6.2-sol").reason,
+      "fast_mode_unsupported",
+      "a Codex speed select without a Fast choice is refused",
+    );
+    eq(
+      JSON.stringify(FAST_ENTRY.fastFeatureValues(FAST_ENTRY.decideFastCapability(supported, "claude", "claude-opus-5"))),
+      JSON.stringify({ fast_mode: true }),
+      "  and Claude still requests fast_mode=true",
+    );
+  }
   eq(
     FAST_ENTRY.decideFastCapability(unsupportedModel, "claude", "claude-fable-5").reason,
     "fast_mode_unsupported",

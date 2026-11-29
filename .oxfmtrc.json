@@ -15,7 +15,6 @@
     "*.lock",
     "**/*.gen.ts",
     "**/*.gen.tsx",
-    "packages/react-native-enriched-markdown/**",
-    "machinery/**"
+    "packages/react-native-enriched-markdown/**"
   ]
 }

@@ -1,209 +1,67 @@
-# Paseo 0.18.1 + Arbiter
+# Paseo 0.18.1 + Arbiter panel
 
-This repository contains the complete Paseo 0.18.1 source and the Arbiter Committee,
-Orchestration, and Loop tools. The desktop build sets Paseo's own **Desktop updates** setting to
-**Never check** by default, so it does not update itself to stock Paseo. The manual
-**Check for updates** action remains available. Manually installing an official Paseo update
-replaces this custom build; rerun `setup.cmd` to restore it.
+This repository holds the complete Paseo 0.18.1 source with a few fork changes, plus
+`committee-plugin`, the **Arbiter** settings panel. The Committee and Orchestration skills
+are not here: install them from [rainxk2/Skills](https://github.com/rainxk2/Skills). The panel
+edits the `~/.committee/config.json` those skills read.
 
-Fork changes to Paseo itself: custom provider profiles show their base provider's icon, the model
-selector names the account, Usage shows Claude logins kept by provider profiles, plugin screens
-have a back arrow, `paseo permit ls --json` includes each request's tool input, and the file
-explorer can open files outside the workspace **read-only**: it lists, previews and downloads them,
-but writing, creating, duplicating, renaming and deleting work only inside a workspace.
-Claude models have no **Fast** toggle, because Claude Fast needs paid usage credits; Codex Fast
-is unchanged.
-The original Paseo introduction is preserved in [PASEO-UPSTREAM.md](PASEO-UPSTREAM.md).
+Fork changes to Paseo itself:
 
-**Windows x64 one-click setup:** download this repository or clone it, then double-click
-`setup.cmd`. It installs the verified custom Paseo release, starts the app, and runs the
-existing guided Arbiter setup. Because this repository is private, GitHub access is required;
-the script installs GitHub CLI if needed and opens its sign-in flow once. Existing local
-Paseo accounts and configuration stay on the machine. To reinstall only the app, run
-`powershell -NoProfile -ExecutionPolicy Bypass -File .\install-paseo.ps1`.
+- The **Desktop updates** setting defaults to **Never check**, so the app does not update itself
+  to stock Paseo. **Check for updates** still works by hand. Installing an official Paseo update
+  replaces this build; run `setup.cmd` again to restore it.
+- Custom provider profiles show their base provider's icon, and the model selector names the
+  account.
+- Usage shows the Claude logins kept by provider profiles.
+- Plugin screens have a back arrow.
+- `paseo permit ls --json` includes each request's tool input.
+- The file explorer can open files outside the workspace **read-only**. It lists, previews and
+  downloads them, but writing, creating, duplicating, renaming and deleting work only inside a
+  workspace.
+- Claude models have no **Fast** toggle, because Claude Fast needs paid usage credits. Codex Fast
+  is unchanged.
 
-처음 설치한다면 [한국어 단계별 설정 가이드](SETUP.ko.md)를 순서대로 따라하세요.
-설계 기록: [Committee 한국어](committee-implementation.ko.md) ·
-[전체 루프 한국어](loop-architecture.ko.md) ·
-[Committee English](committee-implementation.md) · [Full loop English](loop-architecture.md).
+The original Paseo introduction is in [PASEO-UPSTREAM.md](PASEO-UPSTREAM.md). 한국어 설치
+안내는 [SETUP.ko.md](SETUP.ko.md)에 있습니다.
 
-Committee compares two independent analyses of a plan. Orchestration finds, implements, and
-reviews a decided change. Arbiter Loop connects them when you want the whole process to run through.
-The runners use [Paseo](https://paseo.sh/) agents; the optional `committee-plugin` adds settings and
-status pages in Paseo.
+## Setup on Windows x64
 
-## Requirements
+Download or clone this repository, then double-click `setup.cmd`. It:
 
-- Windows x64: `setup.cmd` installs this repository's custom Paseo 0.18.1 build. On ARM64,
-  macOS, or Linux,
-  install Paseo 0.18.1 separately before running `setup.sh`; this repository currently ships
-  a prebuilt Windows installer.
-- Node.js 24+. The Windows launcher tries to install or upgrade it through `winget`; the macOS
-  launcher tries Homebrew when present. On other systems, install it before running setup.
-- Logged-in provider CLIs for the providers you select. Committee can use two seats from one
-  provider, though two different provider families give more independent opinions.
-- Orchestration starts Cross-review in a fresh reviewer session. It may use the same provider and
-  model as the first review; a different provider can add diversity of judgement.
+1. installs Node.js 24 through `winget` when needed,
+2. installs the verified custom Paseo release (`install-paseo.ps1`, checked against
+   `installer.sha256`) and starts it, and
+3. builds the Arbiter panel and installs it into Paseo (`committee-plugin/setup.mjs`). Plugins
+   are unsandboxed code, so it asks before turning Paseo's plugin switch on.
 
-Provider IDs, models, reasoning levels, and permission modes are **local choices**. Inspect them
-with `paseo provider ls` and `paseo provider models <provider> --thinking`. No credentials or
-machine-specific configuration need to go into this repository.
+It installs no skills and writes nothing under `~/.committee`. Your Paseo accounts and settings
+stay as they are. Because this repository is private, the app download needs GitHub access: the
+script installs GitHub CLI if needed and opens its sign-in once.
 
-A custom provider that extends Codex can inherit the base model catalog even when its login cannot
-run every model. Set that profile's `models` list in `~/.paseo/config.json` to the models its account
-can actually use; this [replaces the inherited catalog](https://paseo.sh/docs/custom-providers).
-The Committee and Orchestration pickers read the profile's own list. A displayed model is a
-configuration choice, so verify account access with a short run before assigning it to a role.
+To reinstall only the app, run
+`powershell -NoProfile -ExecutionPolicy Bypass -File .\install-paseo.ps1`. To rebuild and reload
+only the panel, run `node committee-plugin/setup.mjs`; `--check` reports its state without
+changing anything.
 
-## Guided setup
+On other systems, install Paseo 0.18.1 yourself, then run `sh setup.sh` for the panel.
 
-Download or clone this repository. On Windows, double-click `setup.cmd`; it installs Node.js if
-needed, downloads and verifies the custom Paseo installer, closes the old desktop app, installs
-and restarts Paseo, then runs the Arbiter setup. On macOS/Linux, install Paseo separately and run
-`sh setup.sh`. The launchers check Node.js first; Windows uses `winget` and macOS uses Homebrew
-when available. To check the Arbiter setup without reinstalling Paseo, use Node directly:
+## Building the Windows installer
 
-```text
-node machinery/setup.mjs --check
-node machinery/setup.mjs
-```
-
-The script asks for Korean or English, installs and updates compatible npm dependencies, audits and
-tests them, installs the `loop` runners, asks you to choose primary and second-session provider
-profiles, writes local role settings, and installs or reloads the Paseo plugin. If you use two Codex
-logins, it can create a separate API-key home and profile after you enter the key in a hidden prompt.
-It keeps existing settings; use `--reconfigure` to choose new profiles
-(with a backup), or add `--configure-only` to change profiles without rebuilding dependencies
-(it still syncs skills into any new Codex home). Use
-`--modules committee` or `--modules orchestration` for a smaller installation,
-and `--skip-plugin` if you do not want the UI. `--frozen-deps` keeps the tested lockfile versions.
-If Paseo's global plugin switch is off, the script asks before enabling it. When you choose the
-two-Codex-account path and Codex CLI is missing, the script installs that CLI through npm.
-Each API-key owner still enters their own key. Setup then sends short, non-stored, billable API
-probes for GPT-5.6 Luna and GPT-6 Luna and publishes only models that actually accept that key;
-additional model IDs can be entered and verified too. Access may differ by account, so the list is
-local to each machine. Non-Codex provider sign-in remains a user step;
-see [SETUP.ko.md](SETUP.ko.md). Rerun with `--configure-only --reconfigure` if the API key's model
-access changes later.
-
-To rebuild the Windows installer from this source, run the desktop build with
-`packages/desktop/electron-builder.local.yml` and `--publish never`; this keeps build output
-local and never publishes to the upstream Paseo repository. The checked release binaries are
-listed in `installer.sha256`.
-
-To keep new Paseo subscription-Codex sessions out of the Codex desktop app's local history, opt in
-with `node machinery/setup.mjs --configure-only --isolate-codex-history` (or pass
-`--isolate-codex-history` to `setup.cmd` on first install). Setup creates a separate
-`~/.codex-paseo-sub` home and asks you to sign in to the same ChatGPT subscription there once; it
-does not copy auth files or change API credentials, model lists, or saved role choices. The API
-profile's SQLite state is pinned to its existing API home. This separates
-future local sessions; archive older entries in Codex if you also want them off the active list.
-See [Codex state locations](https://learn.chatgpt.com/docs/config-file/environment-variables) and
-[Paseo provider environment overrides](https://paseo.sh/docs/custom-providers).
-
-## Manual install
-
-Clone this repository, then run these commands from its root:
-
-```text
-node machinery/install.mjs --check --modules loop --no-configs
-node machinery/install.mjs --modules loop --no-configs
-node machinery/committee/tests/run-all.mjs
-```
-
-`loop` installs both Committee and Orchestration. For separate installations, use
-`--modules committee`, `--modules orchestration`, or `--modules committee,orchestration`.
-The installer copies the selected skills and shared runner library into the local skill homes;
-it never starts an agent. `--check` only reports changes. Existing `~/.committee` settings are
-preserved, and `--no-configs` leaves a fresh machine ready for its own settings.
-
-For the settings UI, install the plugin after enabling plugins in Paseo Settings → Plugins:
-
-```text
-npm ci --prefix committee-plugin
-npm run typecheck --prefix committee-plugin
-```
-
-Install the plugin from this checkout with an absolute path:
-
-```powershell
-# PowerShell
-paseo plugin install (Join-Path (Get-Location).Path "committee-plugin")
-```
-
-```bash
-# Bash
-paseo plugin install "$PWD/committee-plugin"
-```
-
-Check that `paseo plugin ls` reports `committee-plugin` as `running`.
-
-Open the Arbiter page in Paseo. It has three tabs: Committee (seats, checkers, auditors, tester,
-round cap, assume growth), Orchestration (Implementer, Reviewers A and B, Merger, plan checkers,
-cross-review, handoff cap, parallel tasks, base branch, merge method, PR language, humanizer) and
-Models (the models those roles name). Each card saves one change into `~/.committee/config.json`,
-the file the Committee and Orchestration skills read. A save that would break a runner rule, such
-as a reviewer from the wrong family, is refused with the reason. Without the plugin, edit that file
-by hand; the skills installer creates it from `committee/config.example.json` in the Skills repo.
-
-The plugin runs from this checkout. After updating its source, run
-`npm run typecheck --prefix committee-plugin` and `paseo plugin reload committee-plugin`.
-For runner updates, run the test suite and then `node machinery/install.mjs` to copy the changes.
-
-## Modules and local state
-
-| Module          | Installed skills                      | Local settings                          |
-| --------------- | ------------------------------------- | --------------------------------------- |
-| `committee`     | `committee`, `committee-member`       | `seats.json`                            |
-| `orchestration` | `orchestration`, `orchestration-role` | `roles.json`                            |
-| `loop`          | Both modules plus `arbiter-loop`      | `seats.json`, `roles.json`, `loop.json` |
-
-The shared transport library is installed with every module. Tests are copied into
-`~/.committee/tests` for the complete `loop` installation; the repository test suite works for
-every installation. The plugin is optional and is installed separately so Paseo's plugin switch
-and trust decision stay with each user.
-
-Committee installs `grill-me` and `grilling` from
-[Matt Pocock's skills](https://github.com/mattpocock/skills). Every module installs
-[`i-have-adhd`](https://github.com/ayghri/i-have-adhd). These are pinned in
-`skills-lock.json` with their licenses. The Committee, Orchestration, and Start tabs have
-separate switches, off by default, saved locally in `~/.committee/loop.json`. Committee offers
-Grill-me and i-have-adhd; Orchestration offers i-have-adhd; Start offers both.
-Grill-me runs only with a Committee Arbiter, before its first judgement. When enabled for a loop
-that begins with Committee, the Start tab opens an attended Arbiter agent for the interview; after
-the user confirms it, the chain continues unattended. A loop started from a plan skips the
-interview because it has no opening Committee judgement. Orchestrators and later Committee
-judgements never ask questions.
-i-have-adhd changes only the user-facing Arbiter and Orchestrator responses. Committee C1/C2 and
-all Orchestration workers receive neither skill. Direct CLI launches
-that begin with a Committee judgement and have Grill-me enabled must finish an attended interview
-first and pass `--preflight-complete`; otherwise the driver refuses to start.
-
-Paseo Remote Control belongs to each machine's own daemon. This repository does not contain
-pairing keys or connected-host settings, and its installer does not copy `~/.paseo` from another
-machine. Pair another device only through that machine's Paseo UI; do not share a pairing link or
-copy a Paseo home directory as part of Arbiter setup.
-An explicitly configured `PASEO_HOST` can still target another host; clear it when setting up a
-separate local machine.
-
-`--export-configs` and `--sync-configs` are for private migration between machines. Their JSON
-files in `machinery/committee/config/operator/` are gitignored. Do not publish Codex auth files,
-Paseo config files, or your live operator settings. See [MIGRATE.md](MIGRATE.md) for moving an
-existing installation and [DEPLOY.md](DEPLOY.md) for updating live runner copies.
+`.github/workflows/windows-build.yml` builds the installer on every push to `paseo-0.18.1` and
+keeps it as the `paseo-windows-x64` artifact with its SHA-256. Builds are not byte-for-byte
+reproducible, so take the hash from the run you publish. Publish the exe to a release, then point
+`install-paseo.ps1` at that tag and put the hash in `installer.sha256`.
 
 ## Optional long context for Codex
 
 Each Codex login has its own `config.toml` in its `CODEX_HOME`. For a model with a documented
-1,050,000-token context window, such as [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol)
-or [GPT-5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna), you can opt in to
-the full window in that login's config:
+1,050,000-token context window, such as [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol),
+you can opt in to the full window in that login's config:
 
 ```toml
 model_context_window = 1050000
 model_auto_compact_token_limit = 900000
 ```
 
-Apply this to each Codex home you actually use. Check the selected model's documented limit first;
-do not put a single window value into a shared template for every user and model. API requests over
-272,000 input tokens can cost more, as the [GPT-5.6 Luna model page](https://developers.openai.com/api/docs/models/gpt-5.6-luna)
-notes.
+Apply this to each Codex home you use, after checking the selected model's documented limit. API
+requests over 272,000 input tokens can cost more.

@@ -6,8 +6,6 @@ pre-commit:
       exclude:
         - "package-lock.json"
         - "**/package-lock.json"
-        # Matches .oxfmtrc.json: oxfmt exits 2 when every file it is handed is ignored.
-        - "machinery/**"
       run: npm run format:check:files -- {staged_files}
     - name: lint
       glob: "*.{js,jsx,ts,tsx}"

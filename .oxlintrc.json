@@ -632,7 +632,7 @@
     // The promise/finally/control-regex rules misfire here on settled-flag guards, test cleanup guards
     // and deliberate ANSI stripping.
     {
-      "files": ["committee-plugin/**/*.{ts,tsx}", "machinery/**/*.{js,mjs,ts}"],
+      "files": ["committee-plugin/**/*.{ts,tsx,mjs}"],
       "rules": {
         "promise/no-multiple-resolved": "off",
         "promise/always-return": "off",

@@ -1,17 +1,16 @@
 name: Windows build
 
 # Builds the custom Paseo Windows x64 installer that setup.cmd installs, prints its SHA-256 for
-# installer.sha256, and runs the Arbiter tests on Windows. The installer is kept as a workflow
+# installer.sha256, and typechecks the Arbiter panel plugin. The installer is kept as a workflow
 # artifact; publishing it to a release is a separate, manual step.
 on:
   workflow_dispatch:
   push:
     branches: [paseo-0.18.1]
-    # The installer holds only the Paseo app; the Arbiter files install from the checkout.
+    # The installer holds only the Paseo app; the Arbiter panel installs from the checkout.
     paths-ignore:
       - "installer.sha256"
       - "install-paseo.ps1"
-      - "machinery/**"
       - "committee-plugin/**"
       - "**/*.md"
 
@@ -61,5 +60,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Run the Arbiter tests
-        run: node machinery/committee/tests/run-all.mjs
+      - name: Typecheck the Arbiter panel
+        run: |
+          npm ci --prefix committee-plugin
+          npm run typecheck --prefix committee-plugin

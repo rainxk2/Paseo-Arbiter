@@ -412,6 +412,7 @@ const HINTS: Record<string, string> = {
   checker: "Suggested: Low. It only confirms that quoted lines exist and match what is cited.",
   writer: "Suggested: Medium. It rewrites a finished report and decides nothing.",
   tester: "Suggested: Medium. It writes one small test; the runner runs it.",
+  "orchestration.orchestrator": "Suggested: Highest.",
   "orchestration.implementer": "Suggested: High. It writes the code.",
   "orchestration.reviewerA": "Suggested: High. It finds and fixes what the Implementer got wrong.",
   "orchestration.reviewerB": "Suggested: High. The last check before a merge.",
@@ -640,10 +641,18 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
   return (
     <>
       <Text style={kit.styles.muted}>
-        Who builds. The lead is the chat you type /orchestration in. Each task gets an Implementer,
+        Who builds. In the Arbiter Loop the Orchestrator leads; with /orchestration the chat leads. Each task gets an Implementer,
         then Reviewer A fixes until nothing is left, then a fresh Reviewer B must find nothing to
         change. The Merger writes the PR, and the script opens and merges it.
       </Text>
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Orchestrator"
+        help="When the Arbiter Loop reaches a verdict, the Arbiter starts the Orchestrator, which leads Orchestration: it plans the tasks, judges escalations and writes the report."
+        path="orchestration.orchestrator"
+        value={o.orchestrator}
+      />
       <SettingCard
         {...kit}
         title="Build team"

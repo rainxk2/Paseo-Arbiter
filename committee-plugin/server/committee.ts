@@ -41,6 +41,9 @@ function readRaw(): { exists: boolean; raw: Json; error: string | null } {
   }
 }
 
+const DEFAULT_PROFILES: Record<string, string> = { c1: "Committee Seat 1", c2: "Committee Seat 2" };
+const browserProfile = (raw: Json, seat: string): unknown => raw.browserProfiles?.[seat] ?? DEFAULT_PROFILES[seat];
+
 const other = (family: string) => (family === "claude" ? "codex" : "claude");
 
 /**
@@ -82,6 +85,16 @@ export function problems(raw: Json): string[] {
     if (auditor === fam) out.push(`The auditor for a ${fam} Arbiter must be a ${other(fam)} model`);
   }
   familyOf(raw.tester, "Tester");
+  // The Writer is new: an older config without it is not a problem.
+  if (raw.writer !== undefined && raw.writer !== null && raw.writer !== "") familyOf(raw.writer, "Writer");
+  const hs = raw.humanizerSkill ?? "";
+  if (typeof hs !== "string" || (hs !== "" && !/^[\w:.-]+$/.test(hs)))
+    out.push("Humanizer skill must be a skill name, or empty");
+  const bp1 = browserProfile(raw, "c1");
+  const bp2 = browserProfile(raw, "c2");
+  if (typeof bp1 !== "string" || !bp1.trim() || typeof bp2 !== "string" || !bp2.trim())
+    out.push("Both browser profiles must be set");
+  else if (bp1 === bp2) out.push("The two seats need different browser profiles");
   const rounds = raw.maxRounds ?? 5;
   if (!Number.isInteger(rounds) || rounds < 3 || rounds > 10) out.push("Round cap must be 3 to 10");
   const o: Json | undefined = raw.orchestration;
@@ -140,6 +153,10 @@ export function readSettingsImpl(): SettingsView {
       auditorClaude: role(raw.auditors?.claude),
       auditorCodex: role(raw.auditors?.codex),
       tester: role(raw.tester),
+      writer: role(raw.writer),
+      humanizerSkill: typeof raw.humanizerSkill === "string" ? raw.humanizerSkill : "",
+      browserProfileC1: String(browserProfile(raw, "c1")),
+      browserProfileC2: String(browserProfile(raw, "c2")),
       maxRounds: Number.isInteger(raw.maxRounds) ? raw.maxRounds : 5,
       assumeGrowth: raw.assumeGrowth !== false,
     },
@@ -171,6 +188,10 @@ const WRITABLE = new Set([
   "auditors.claude",
   "auditors.codex",
   "tester",
+  "writer",
+  "humanizerSkill",
+  "browserProfiles.c1",
+  "browserProfiles.c2",
   "maxRounds",
   "assumeGrowth",
   "orchestration.implementer",

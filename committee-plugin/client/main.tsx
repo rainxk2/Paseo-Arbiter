@@ -357,32 +357,66 @@ function ModelPicker({
   );
 }
 
-/** A role's pick: the model, plus this role's own reasoning and Fast. */
-type Pick = { key: string; fast: boolean; effort: string };
+/** A role's pick: the model, plus this role's own reasoning, Fast and permission. */
+type Pick = { key: string; fast: boolean; effort: string; permission: string };
 
-// A model's own settings, the starting point when a role switches to it.
-const modelPick = (view: SettingsView, key: string): Pick => {
+// A model's own settings, the starting point when a role switches to it. The permission stays.
+const modelPick = (view: SettingsView, key: string, permission: string): Pick => {
   const m = view.models.find((e) => e.key === key);
-  return { key, fast: m?.family === "codex" ? Boolean(m?.fast) : false, effort: m?.effort ?? "" };
+  return { key, fast: m?.family === "codex" ? Boolean(m?.fast) : false, effort: m?.effort ?? "", permission };
 };
 
-const pickOf = (view: SettingsView, path: string, key: string): Pick => view.roles[path] ?? modelPick(view, key);
+const pickOf = (view: SettingsView, path: string, key: string): Pick => {
+  const r = view.roles[path];
+  return r ? { ...r, permission: r.permission ?? "read-only" } : modelPick(view, key, "read-only");
+};
 
-// Each role saves its own reasoning and Fast; other roles on the same model are untouched.
+// Each role saves its own reasoning, Fast and permission; other roles on the same model are untouched.
 const pickChanges = (path: string, pick: Pick): Change[] => [
-  { path, value: { use: pick.key, effort: pick.effort, fast: pick.fast } },
+  { path, value: { use: pick.key, effort: pick.effort, fast: pick.fast, permission: pick.permission } },
 ];
+
+// The same three levels for both families, named the way each CLI names them.
+const permissionOptions = (family: string, seat: boolean): Option[] => [
+  ...(seat ? [{ id: "auto", label: "Automatic" }] : []),
+  { id: "read-only", label: "Read-only" },
+  { id: "edit", label: family === "codex" ? "Workspace-write" : "Accept edits" },
+  { id: "full", label: family === "codex" ? "Full access" : "Bypass" },
+];
+
+// A fixed permission suggestion per role. It never blocks or changes with the pick.
+const PERMISSION_HINTS: Record<string, string> = {
+  "seats.c1": "Suggested: Automatic. Read-only in a decision, Bypass or Full access in research.",
+  "seats.c2": "Suggested: Automatic. Read-only in a decision, Bypass or Full access in research.",
+  checker: "Suggested: Read-only.",
+  auditor: "Suggested: Read-only.",
+  tester: "Suggested: Bypass or Full access.",
+  writer: "Suggested: Bypass or Full access.",
+  watcher: "Suggested: Bypass or Full access.",
+  "orchestration.orchestrator": "Suggested: Bypass or Full access.",
+  "orchestration.implementer": "Suggested: Bypass or Full access.",
+  "orchestration.reviewerA": "Suggested: Bypass or Full access.",
+  "orchestration.reviewerB": "Suggested: Bypass or Full access.",
+  "orchestration.merger": "Suggested: Read-only.",
+  "orchestration.watcher": "Suggested: Bypass or Full access.",
+};
 
 function RolePicker({
   view,
+  path,
   value,
   onPick,
   ...kit
-}: Kit & { view: SettingsView; value: Pick; onPick: (p: Pick) => void }) {
+}: Kit & { view: SettingsView; path: string; value: Pick; onPick: (p: Pick) => void }) {
   const m = view.models.find((e) => e.key === value.key);
   return (
     <View style={{ gap: 6 }}>
-      <ModelPicker {...kit} view={view} value={value.key} onPick={(key) => onPick(modelPick(view, key))} />
+      <ModelPicker
+        {...kit}
+        view={view}
+        value={value.key}
+        onPick={(key) => onPick(modelPick(view, key, value.permission))}
+      />
       {m ? (
         <>
           <Text style={kit.styles.muted}>Reasoning</Text>
@@ -398,6 +432,14 @@ function RolePicker({
               <Toggle {...kit} value={value.fast} onPick={(fast) => onPick({ ...value, fast })} />
             </>
           ) : null}
+          <Text style={kit.styles.muted}>Permission</Text>
+          {PERMISSION_HINTS[path] ? <Text style={kit.styles.muted}>{PERMISSION_HINTS[path]}</Text> : null}
+          <Choices
+            {...kit}
+            value={value.permission}
+            options={permissionOptions(m.family, path === "seats.c1" || path === "seats.c2")}
+            onPick={(permission) => onPick({ ...value, permission })}
+          />
         </>
       ) : null}
     </View>
@@ -450,7 +492,7 @@ function RoleCard({
       {(draft, setDraft) => (
         <>
           <Hint {...kit} path={path} />
-          <RolePicker {...kit} view={view} value={draft} onPick={setDraft} />
+          <RolePicker {...kit} view={view} path={path} value={draft} onPick={setDraft} />
         </>
       )}
     </SettingCard>
@@ -708,6 +750,7 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
                 <RolePicker
                   {...kit}
                   view={view}
+                  path={`orchestration.${k}`}
                   value={draft[k]}
                   onPick={(p) => setDraft({ ...draft, [k]: p })}
                 />

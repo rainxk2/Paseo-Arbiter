@@ -59,6 +59,11 @@ const SettingsViewSchema = z.object({
     prLanguage: z.string(),
     humanizer: z.string(),
   }),
+  loop: z.object({
+    present: z.boolean(),
+    lead: z.string(),
+    maxJudgements: z.number().int(),
+  }),
 });
 export type SettingsView = z.infer<typeof SettingsViewSchema>;
 

@@ -97,6 +97,12 @@ export function problems(raw: Json): string[] {
   else if (bp1 === bp2) out.push("The two seats need different browser profiles");
   const rounds = raw.maxRounds ?? 5;
   if (!Number.isInteger(rounds) || rounds < 3 || rounds > 10) out.push("Round cap must be 3 to 10");
+  const lp: Json | undefined = raw.loop;
+  if (lp && typeof lp === "object") {
+    familyOf(lp.lead, "Loop lead");
+    const mj = lp.maxJudgements ?? 3;
+    if (!Number.isInteger(mj) || mj < 1 || mj > 10) out.push("Judgements per Loop must be 1 to 10");
+  }
   const o: Json | undefined = raw.orchestration;
   if (!o || typeof o !== "object") {
     out.push("There is no orchestration section yet: run the skills installer once to add it");
@@ -176,6 +182,11 @@ export function readSettingsImpl(): SettingsView {
       prLanguage: typeof o.prLanguage === "string" ? o.prLanguage : "english",
       humanizer: typeof o.humanizer === "string" ? o.humanizer : "",
     },
+    loop: {
+      present: Boolean(raw.loop),
+      lead: role(raw.loop?.lead),
+      maxJudgements: Number.isInteger(raw.loop?.maxJudgements) ? raw.loop.maxJudgements : 3,
+    },
   };
 }
 
@@ -207,6 +218,8 @@ const WRITABLE = new Set([
   "orchestration.mergeMethod",
   "orchestration.prLanguage",
   "orchestration.humanizer",
+  "loop.lead",
+  "loop.maxJudgements",
 ]);
 
 function apply(raw: Json, change: Change): string | null {

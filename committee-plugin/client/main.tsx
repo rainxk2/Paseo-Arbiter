@@ -15,7 +15,7 @@ import {
   type SettingsView,
 } from "../shared/rpc";
 
-type Tab = "committee" | "orchestration" | "models";
+type Tab = "committee" | "orchestration" | "loop" | "models";
 type Layout = PluginSurfaceProps["layout"];
 type Option = { id: string; label: string };
 
@@ -628,6 +628,43 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
   );
 }
 
+function LoopTab({ view, ...kit }: Kit & { view: SettingsView }) {
+  const l = view.loop;
+  if (!l.present) {
+    return (
+      <Text style={kit.styles.danger}>
+        config.json has no loop section yet. Run the skills installer once to add it.
+      </Text>
+    );
+  }
+  return (
+    <>
+      <Text style={kit.styles.muted}>
+        The Loop runs a regular Committee judgement, then builds the agreed plan items with
+        Orchestration. A new judgement opens only when the Orchestration lead writes down a question
+        for the Committee. There are no time limits.
+      </Text>
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Lead"
+        help="Leads each Orchestration run in the Loop: plans the tasks, judges escalations and writes the report. The build team and limits come from the Orchestration tab."
+        path="loop.lead"
+        value={l.lead}
+      />
+      <NumberCard
+        {...kit}
+        title="Judgements per Loop"
+        help="The most Committee judgements one Loop may hold. A question from the lead past this goes to you."
+        path="loop.maxJudgements"
+        value={l.maxJudgements}
+        lo={1}
+        hi={10}
+      />
+    </>
+  );
+}
+
 type ModelDraft = Omit<ModelEntry, "key">;
 
 function ModelCard({ entry, ...kit }: Kit & { entry: ModelEntry }) {
@@ -812,6 +849,7 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
   const tabs: { id: Tab; label: string }[] = [
     { id: "committee", label: "Committee" },
     { id: "orchestration", label: "Orchestration" },
+    { id: "loop", label: "Loop" },
     { id: "models", label: "Models" },
   ];
 
@@ -847,6 +885,7 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
               <>
                 {tab === "committee" ? <CommitteeTab view={view} {...kit} /> : null}
                 {tab === "orchestration" ? <OrchestrationTab view={view} {...kit} /> : null}
+                {tab === "loop" ? <LoopTab view={view} {...kit} /> : null}
                 {tab === "models" ? <ModelsTab view={view} {...kit} /> : null}
               </>
             ) : null}

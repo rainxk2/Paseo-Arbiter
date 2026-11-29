@@ -374,6 +374,60 @@ function ModelPicker({
   );
 }
 
+/** A role's pick: the model, plus that model's Fast and reasoning, which can be changed here too. */
+type Pick = { key: string; fast: boolean; effort: string };
+
+const pickOf = (view: SettingsView, key: string): Pick => {
+  const m = view.models.find((e) => e.key === key);
+  return { key, fast: Boolean(m?.fast), effort: m?.effort ?? "" };
+};
+
+// Saves the role, and the model's Fast and reasoning when they changed. They belong to the model,
+// so every role on that model gets them.
+function pickChanges(view: SettingsView, path: string, pick: Pick): Change[] {
+  const changes: Change[] = [{ path, value: pick.key }];
+  const m = view.models.find((e) => e.key === pick.key);
+  if (m && (m.fast !== pick.fast || m.effort !== pick.effort)) {
+    const { key, account: _a, accountId: _i, ...entry } = m;
+    changes.push({ path: `models.${key}`, value: { ...entry, fast: pick.fast, effort: pick.effort } });
+  }
+  return changes;
+}
+
+function RolePicker({
+  view,
+  value,
+  onPick,
+  ...kit
+}: Kit & { view: SettingsView; value: Pick; onPick: (p: Pick) => void }) {
+  const m = view.models.find((e) => e.key === value.key);
+  return (
+    <View style={{ gap: 6 }}>
+      <ModelPicker {...kit} view={view} value={value.key} onPick={(key) => onPick(pickOf(view, key))} />
+      {m ? (
+        <>
+          <Text style={kit.styles.muted}>Reasoning</Text>
+          <Choices
+            {...kit}
+            value={value.effort || "default"}
+            options={[{ id: "default", label: "Default" }, ...EFFORTS.map((e) => ({ id: e, label: capital(e) }))]}
+            onPick={(e) => onPick({ ...value, effort: e === "default" ? "" : e })}
+          />
+          {m.family === "codex" ? (
+            <>
+              <Text style={kit.styles.muted}>Fast</Text>
+              <Toggle {...kit} value={value.fast} onPick={(fast) => onPick({ ...value, fast })} />
+            </>
+          ) : null}
+          <Text style={kit.styles.muted}>
+            {`Reasoning${m.family === "codex" ? " and Fast" : ""} belong to ${modelName(m)}, so every role on it changes too.`}
+          </Text>
+        </>
+      ) : null}
+    </View>
+  );
+}
+
 function RoleCard({
   view,
   title,
@@ -389,10 +443,14 @@ function RoleCard({
   value: string;
 }) {
   return (
-    <SettingCard title={title} help={help} path={path} value={value} {...kit}>
-      {(draft, setDraft) => (
-        <ModelPicker {...kit} view={view} value={draft} onPick={setDraft} />
-      )}
+    <SettingCard<Pick>
+      title={title}
+      help={help}
+      value={pickOf(view, value)}
+      toChanges={(p) => pickChanges(view, path, p)}
+      {...kit}
+    >
+      {(draft, setDraft) => <RolePicker {...kit} view={view} value={draft} onPick={setDraft} />}
     </SettingCard>
   );
 }
@@ -582,11 +640,15 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
         {...kit}
         title="Build team"
         help="The Implementer builds each task in its own worktree. Reviewer A reviews and fixes. Reviewer B is a fresh reviewer that must change nothing for the task to pass. The three save together."
-        value={{ implementer: o.implementer, reviewerA: o.reviewerA, reviewerB: o.reviewerB }}
+        value={{
+          implementer: pickOf(view, o.implementer),
+          reviewerA: pickOf(view, o.reviewerA),
+          reviewerB: pickOf(view, o.reviewerB),
+        }}
         toChanges={(t) => [
-          { path: "orchestration.implementer", value: t.implementer },
-          { path: "orchestration.reviewerA", value: t.reviewerA },
-          { path: "orchestration.reviewerB", value: t.reviewerB },
+          ...pickChanges(view, "orchestration.implementer", t.implementer),
+          ...pickChanges(view, "orchestration.reviewerA", t.reviewerA),
+          ...pickChanges(view, "orchestration.reviewerB", t.reviewerB),
         ]}
       >
         {(draft, setDraft) => (
@@ -596,11 +658,11 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
                 <Text style={kit.styles.muted}>
                   {k === "implementer" ? "Implementer" : k === "reviewerA" ? "Reviewer A" : "Reviewer B"}
                 </Text>
-                <ModelPicker
+                <RolePicker
                   {...kit}
                   view={view}
                   value={draft[k]}
-                  onPick={(id) => setDraft({ ...draft, [k]: id })}
+                  onPick={(p) => setDraft({ ...draft, [k]: p })}
                 />
               </View>
             ))}

@@ -284,6 +284,17 @@ function modelOptions(view: SettingsView, family?: string): Option[] {
     .map((m) => ({ id: m.key, label: `${modelLabel(m)} (${familyLabel(m.family)})` }));
 }
 
+// The account the picked model runs on, so a role card shows it without a trip to the Models tab.
+function AccountLine({ view, model, ...kit }: Kit & { view: SettingsView; model: string }) {
+  const m = view.models.find((e) => e.key === model);
+  if (!m) return null;
+  return (
+    <Text style={kit.styles.muted}>
+      {`${modelLabel(m)} runs on: ${m.account || "unknown"}`}
+    </Text>
+  );
+}
+
 function RoleCard({
   view,
   title,
@@ -303,7 +314,10 @@ function RoleCard({
   return (
     <SettingCard title={title} help={help} path={path} value={value} {...kit}>
       {(draft, setDraft) => (
-        <Choices value={draft} options={modelOptions(view, family)} onPick={setDraft} {...kit} />
+        <>
+          <Choices value={draft} options={modelOptions(view, family)} onPick={setDraft} {...kit} />
+          <AccountLine {...kit} view={view} model={draft} />
+        </>
       )}
     </SettingCard>
   );
@@ -534,6 +548,7 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
                   options={modelOptions(view)}
                   onPick={(id) => setDraft({ ...draft, [k]: id })}
                 />
+                <AccountLine {...kit} view={view} model={draft[k]} />
               </View>
             ))}
           </>

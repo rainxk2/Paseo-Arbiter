@@ -226,8 +226,27 @@ const role = (ref: unknown) =>
 // COMPAT(loop-lead): an older config names the Orchestrator as loop.lead; remove after 2027-03-01.
 const orchestrator = (raw: Json): unknown => raw.orchestration?.orchestrator ?? raw.loop?.lead;
 
-// Every role's own reasoning and Fast; a role without its own takes the model's.
-function roleOptions(raw: Json): Record<string, { key: string; effort: string; fast: boolean }> {
+// Each role's permission when the config sets none; the same defaults the committee scripts use.
+const PERMISSION_DEFAULTS: Record<string, string> = {
+  "seats.c1": "auto",
+  "seats.c2": "auto",
+  checker: "read-only",
+  auditor: "read-only",
+  tester: "full",
+  writer: "full",
+  watcher: "full",
+  "orchestration.orchestrator": "full",
+  "orchestration.implementer": "full",
+  "orchestration.reviewerA": "full",
+  "orchestration.reviewerB": "full",
+  "orchestration.merger": "read-only",
+  "orchestration.watcher": "full",
+};
+
+type RoleOption = { key: string; effort: string; fast: boolean; permission: string };
+
+// Every role's own reasoning, Fast and permission; a role without its own takes the model's.
+function roleOptions(raw: Json): Record<string, RoleOption> {
   const models: Json = raw.models ?? {};
   const o: Json = raw.orchestration ?? {};
   const refs: Record<string, unknown> = {
@@ -245,7 +264,7 @@ function roleOptions(raw: Json): Record<string, { key: string; effort: string; f
     "orchestration.merger": o.merger,
     "orchestration.watcher": o.watcher,
   };
-  const out: Record<string, { key: string; effort: string; fast: boolean }> = {};
+  const out: Record<string, RoleOption> = {};
   for (const [p, ref] of Object.entries(refs)) {
     const key = role(ref);
     const m: Json = models[key] ?? {};
@@ -254,6 +273,7 @@ function roleOptions(raw: Json): Record<string, { key: string; effort: string; f
       key,
       effort: String(own.effort ?? m.effort ?? ""),
       fast: m.family === "claude" ? false : Boolean(own.fast ?? m.fast),
+      permission: String(own.permission || PERMISSION_DEFAULTS[p] || "read-only"),
     };
   }
   return out;

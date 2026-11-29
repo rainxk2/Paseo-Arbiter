@@ -91,6 +91,8 @@ export function problems(raw: Json): string[] {
   familyOf(raw.tester, "Tester");
   // The Writer is new: an older config without it is not a problem.
   if (raw.writer !== undefined && raw.writer !== null && raw.writer !== "") familyOf(raw.writer, "Writer");
+  // The Watcher is optional: with none, nothing checks for hung agents.
+  if (raw.watcher !== undefined && raw.watcher !== null && raw.watcher !== "") familyOf(raw.watcher, "Watcher");
   const hs = raw.humanizerSkill ?? "";
   if (typeof hs !== "string" || (hs !== "" && !/^[\w:.-]+$/.test(hs)))
     out.push("Humanizer skill must be a skill name, or empty");
@@ -111,6 +113,7 @@ export function problems(raw: Json): string[] {
   familyOf(o.reviewerA, "Reviewer A");
   familyOf(o.reviewerB, "Reviewer B");
   familyOf(o.merger, "Merger");
+  if (o.watcher !== undefined && o.watcher !== null && o.watcher !== "") familyOf(o.watcher, "Watcher");
   const int = (v: unknown, lo: number, hi: number) => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
   if (!int(o.handoffCap ?? 5, 1, 20)) out.push("Handoff cap must be 1 to 20");
   if (!int(o.parallel ?? 3, 1, 10)) out.push("Parallel tasks must be 1 to 10");
@@ -233,11 +236,13 @@ function roleOptions(raw: Json): Record<string, { key: string; effort: string; f
     auditor: single(raw, "auditor"),
     tester: raw.tester,
     writer: raw.writer,
+    watcher: raw.watcher,
     "orchestration.orchestrator": orchestrator(raw),
     "orchestration.implementer": o.implementer,
     "orchestration.reviewerA": o.reviewerA,
     "orchestration.reviewerB": o.reviewerB,
     "orchestration.merger": o.merger,
+    "orchestration.watcher": o.watcher,
   };
   const out: Record<string, { key: string; effort: string; fast: boolean }> = {};
   for (const [p, ref] of Object.entries(refs)) {
@@ -284,6 +289,7 @@ export async function readSettingsImpl(): Promise<SettingsView> {
       auditor: role(single(raw, "auditor")),
       tester: role(raw.tester),
       writer: role(raw.writer),
+      watcher: role(raw.watcher),
       humanizerSkill: typeof raw.humanizerSkill === "string" ? raw.humanizerSkill : "",
       browserProfileC1: String(browserProfile(raw, "c1")),
       browserProfileC2: String(browserProfile(raw, "c2")),
@@ -298,6 +304,7 @@ export async function readSettingsImpl(): Promise<SettingsView> {
       reviewerA: role(o.reviewerA),
       reviewerB: role(o.reviewerB),
       merger: role(o.merger),
+      watcher: role(o.watcher),
       crossReview: o.crossReview !== false,
       handoffCap: Number.isInteger(o.handoffCap) ? o.handoffCap : 5,
       parallel: Number.isInteger(o.parallel) ? o.parallel : 3,
@@ -317,6 +324,7 @@ const WRITABLE = new Set([
   "auditor",
   "tester",
   "writer",
+  "watcher",
   "humanizerSkill",
   "browserProfiles.c1",
   "browserProfiles.c2",
@@ -328,6 +336,7 @@ const WRITABLE = new Set([
   "orchestration.reviewerA",
   "orchestration.reviewerB",
   "orchestration.merger",
+  "orchestration.watcher",
   "orchestration.crossReview",
   "orchestration.handoffCap",
   "orchestration.parallel",

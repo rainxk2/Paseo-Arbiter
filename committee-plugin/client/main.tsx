@@ -412,11 +412,13 @@ const HINTS: Record<string, string> = {
   checker: "Suggested: Low. It only confirms that quoted lines exist and match what is cited.",
   writer: "Suggested: Medium. It rewrites a finished report and decides nothing.",
   tester: "Suggested: Medium. It writes one small test; the runner runs it.",
+  watcher: "Suggested: Low. It only reads the agents' latest output.",
   "orchestration.orchestrator": "Suggested: Highest.",
   "orchestration.implementer": "Suggested: High. It writes the code.",
   "orchestration.reviewerA": "Suggested: High. It finds and fixes what the Implementer got wrong.",
   "orchestration.reviewerB": "Suggested: High. The last check before a merge.",
   "orchestration.merger": "Suggested: Low. It only writes the PR text.",
+  "orchestration.watcher": "Suggested: Low. It only reads the agents' latest output.",
 };
 
 function Hint({ path, styles }: Kit & { path: string }) {
@@ -572,6 +574,14 @@ function CommitteeTab({ view, ...kit }: Kit & { view: SettingsView }) {
         path="tester"
         value={c.tester}
       />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Watcher"
+        help="Checks every running agent every 5 minutes. When one looks hung, it messages the Arbiter. If the Arbiter itself dies, or hangs with no heartbeat for 20 minutes, it starts a new Arbiter that carries on. Crashes are restarted by the script, every time."
+        path="watcher"
+        value={c.watcher}
+      />
       <TextCard
         {...kit}
         title="Humanizer skill"
@@ -641,7 +651,7 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
   return (
     <>
       <Text style={kit.styles.muted}>
-        Who builds. In the Arbiter Loop the Orchestrator leads; with /orchestration the chat leads. Each task gets an Implementer,
+        Who builds. In the Arbiter Loop the Arbiter starts the Orchestrator; with /orchestration the chat is the Orchestrator. Each task gets an Implementer,
         then Reviewer A fixes until nothing is left, then a fresh Reviewer B must find nothing to
         change. The Merger writes the PR, and the script opens and merges it.
       </Text>
@@ -649,7 +659,7 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
         {...kit}
         view={view}
         title="Orchestrator"
-        help="When the Arbiter Loop reaches a verdict, the Arbiter starts the Orchestrator, which leads Orchestration: it plans the tasks, judges escalations and writes the report."
+        help="When the Arbiter Loop reaches a verdict, the Arbiter starts the Orchestrator, which runs Orchestration: it plans the tasks, judges escalations and writes the report."
         path="orchestration.orchestrator"
         value={o.orchestrator}
       />
@@ -694,6 +704,14 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
         help="Writes each task's PR in the language and style below."
         path="orchestration.merger"
         value={o.merger}
+      />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Watcher"
+        help="Checks every running agent every 5 minutes. When one looks hung, it messages the Orchestrator. If the Orchestrator itself dies, or hangs with no heartbeat for 20 minutes, it starts a new Orchestrator that carries on. Crashes are restarted by the script, every time."
+        path="orchestration.watcher"
+        value={o.watcher}
       />
       <SettingCard
         {...kit}

@@ -262,10 +262,26 @@ function SettingCard<T>({
 
 const familyLabel = (f: string) => (f === "claude" ? "Claude" : f === "codex" ? "Codex" : f);
 
+const capital = (w: string) => (w ? w[0].toUpperCase() + w.slice(1) : w);
+
+// The name a person reads, with its version: "claude-opus-5-5" is Opus 5.5, "gpt-6.2-astra" is
+// Astra 6.2, "gpt-6-luna" is Luna 6.0. The config keeps its ids; only the label changes.
+function modelName(m: ModelEntry): string {
+  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?$/.exec(m.model);
+  if (claude) return `${capital(claude[1])} ${claude[2]}.${claude[3] ?? "0"}`;
+  const gpt = /^gpt-(\d+)(?:\.(\d+))?-([a-z]+)$/.exec(m.model);
+  if (gpt) return `${capital(gpt[3])} ${gpt[1]}.${gpt[2] ?? "0"}`;
+  return capital(m.model.replace(/\[.*\]$/, "")) || capital(m.key);
+}
+
+export function modelLabel(m: ModelEntry): string {
+  return `${modelName(m)}${m.auth === "api" ? " API" : ""}`;
+}
+
 function modelOptions(view: SettingsView, family?: string): Option[] {
   return view.models
     .filter((m) => !family || m.family === family)
-    .map((m) => ({ id: m.key, label: `${m.key} (${familyLabel(m.family)})` }));
+    .map((m) => ({ id: m.key, label: `${modelLabel(m)} (${familyLabel(m.family)})` }));
 }
 
 function RoleCard({
@@ -684,8 +700,8 @@ function ModelCard({ entry, ...kit }: Kit & { entry: ModelEntry }) {
     <View style={{ gap: 6 }}>
       <SettingCard<ModelDraft>
         {...kit}
-        title={key}
-        help="A role names a model by this short name."
+        title={modelLabel(entry)}
+        help={`Roles name this model by its short name, "${key}".`}
         path={`models.${key}`}
         value={value}
       >

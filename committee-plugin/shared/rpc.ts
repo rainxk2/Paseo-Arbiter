@@ -18,8 +18,13 @@ const ModelEntrySchema = z.object({
   fast: z.boolean(),
   auth: z.enum(["subscription", "api"]),
   home: z.string(),
-  /** Who is signed in where this model runs: "name@x.com (Max 5x)", "API key" or "not signed in". */
+  /** The account this model runs on, as the account picker shows it: "Claude Max 5x (name@x.com)",
+   * "ChatGPT Business Prolite (name@x.com)", "Codex API" or "Claude (not signed in)". */
   account: z.string(),
+  /** Groups models that run on the same sign-in: family, auth and the folder the sign-in lives in. */
+  accountId: z.string(),
+  /** Relative price from the config (higher is more expensive); 0 when unset. Pickers sort by it. */
+  cost: z.number(),
 });
 export type ModelEntry = z.infer<typeof ModelEntrySchema>;
 
@@ -33,10 +38,8 @@ const SettingsViewSchema = z.object({
   committee: z.object({
     c1: z.string(),
     c2: z.string(),
-    checkerClaude: z.string(),
-    checkerCodex: z.string(),
-    auditorClaude: z.string(),
-    auditorCodex: z.string(),
+    checker: z.string(),
+    auditor: z.string(),
     tester: z.string(),
     writer: z.string(),
     humanizerSkill: z.string(),
@@ -51,8 +54,7 @@ const SettingsViewSchema = z.object({
     reviewerA: z.string(),
     reviewerB: z.string(),
     merger: z.string(),
-    planCheckerClaude: z.string(),
-    planCheckerCodex: z.string(),
+    planChecker: z.string(),
     crossReview: z.boolean(),
     handoffCap: z.number().int(),
     parallel: z.number().int(),
@@ -86,9 +88,8 @@ export type Change = z.infer<typeof ChangeSchema>;
 
 /**
  * Changes saved together into config.json. Refused when they would leave a config the runners
- * reject (a reviewer from the wrong family, a model nobody defined), with the reason. Several
- * changes go in one save when no single one of them is valid alone, such as swapping the families
- * of the Implementer and both Reviewers.
+ * reject (a model nobody defined, a bad number), with the reason. Picking any model for any role is
+ * always allowed.
  */
 export const writeSettings = defineRpc({
   // Paseo validates RPC names against /^[a-z][a-z0-9._-]*$/ at load.

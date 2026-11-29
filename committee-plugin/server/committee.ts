@@ -44,13 +44,16 @@ function readRaw(): { exists: boolean; raw: Json; error: string | null } {
 const DEFAULT_PROFILES: Record<string, string> = { c1: "Committee Seat 1", c2: "Committee Seat 2" };
 const browserProfile = (raw: Json, seat: string): unknown => raw.browserProfiles?.[seat] ?? DEFAULT_PROFILES[seat];
 
-const other = (family: string) => (family === "claude" ? "codex" : "claude");
-
 /**
  * The same rules the runners enforce (committee/lib/config.mjs and orchestration/lib/config.mjs),
  * repeated because a plugin cannot import the skills. A save that would add a problem is refused, so
  * the screen can never leave a config the runners reject.
  */
+// COMPAT(per-family-roles): configs before Skills PR 7 keyed checkers, auditors and plan checkers by
+// family. The runners read the claude entry first, so the screen does too. Remove after 2027-03-01.
+const single = (node: Json, key: string): unknown =>
+  node?.[key] ?? node?.[`${key}s`]?.claude ?? node?.[`${key}s`]?.codex;
+
 export function problems(raw: Json): string[] {
   const out: string[] = [];
   const models: Json = raw.models && typeof raw.models === "object" ? raw.models : {};
@@ -67,6 +70,8 @@ export function problems(raw: Json): string[] {
     if (m.family === "claude" && m.fast) out.push(`model ${key}: Fast is not available for Claude models`);
     if (m.auth !== undefined && !["subscription", "api"].includes(m.auth))
       out.push(`model ${key}: auth must be subscription or api`);
+    if (m.cost !== undefined && !(typeof m.cost === "number" && m.cost >= 0))
+      out.push(`model ${key}: cost must be a number of 0 or more`);
   }
   const familyOf = (ref: unknown, where: string): string | null => {
     if (ref && typeof ref === "object") return (ref as Json).family ?? null;
@@ -78,12 +83,9 @@ export function problems(raw: Json): string[] {
   };
   familyOf(raw.seats?.c1, "Seat C1");
   familyOf(raw.seats?.c2, "Seat C2");
-  for (const fam of FAMILIES) {
-    const checker = familyOf(raw.checkers?.[fam], `Checker for ${fam} seats`);
-    if (checker === fam) out.push(`The checker for ${fam} seats must be a ${other(fam)} model`);
-    const auditor = familyOf(raw.auditors?.[fam], `Auditor for a ${fam} Arbiter`);
-    if (auditor === fam) out.push(`The auditor for a ${fam} Arbiter must be a ${other(fam)} model`);
-  }
+  // Picking a model never blocks: any family may hold any role.
+  familyOf(single(raw, "checker"), "Checker");
+  familyOf(single(raw, "auditor"), "Auditor");
   familyOf(raw.tester, "Tester");
   // The Writer is new: an older config without it is not a problem.
   if (raw.writer !== undefined && raw.writer !== null && raw.writer !== "") familyOf(raw.writer, "Writer");
@@ -108,17 +110,11 @@ export function problems(raw: Json): string[] {
     out.push("There is no orchestration section yet: run the skills installer once to add it");
     return out;
   }
-  const impl = familyOf(o.implementer, "Implementer");
-  const a = familyOf(o.reviewerA, "Reviewer A");
-  const b = familyOf(o.reviewerB, "Reviewer B");
+  familyOf(o.implementer, "Implementer");
+  familyOf(o.reviewerA, "Reviewer A");
+  familyOf(o.reviewerB, "Reviewer B");
   familyOf(o.merger, "Merger");
-  if (impl && a && impl === a) out.push(`Reviewer A must be from the other family than the Implementer (${impl})`);
-  if ((o.crossReview ?? true) && a && b && a === b)
-    out.push(`Reviewer B must be from the other family than Reviewer A (${a})`);
-  for (const fam of FAMILIES) {
-    const pc = familyOf(o.planCheckers?.[fam], `Plan checker for a ${fam} lead`);
-    if (pc === fam) out.push(`The plan checker for a ${fam} lead must be a ${other(fam)} model`);
-  }
+  familyOf(single(o, "planChecker"), "Plan checker");
   const int = (v: unknown, lo: number, hi: number) => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
   if (!int(o.handoffCap ?? 5, 1, 20)) out.push("Handoff cap must be 1 to 20");
   if (!int(o.parallel ?? 3, 1, 10)) out.push("Parallel tasks must be 1 to 10");
@@ -161,37 +157,39 @@ const planName = (id: string) =>
     .join(" ");
 
 /**
- * Who a model runs as, read from the folder its sign-in lives in (its `home`, or the CLI's default).
- * Shows the email and the plan, since two Claude logins can share one email on different plans.
- * Never returns a token or key.
+ * The account a model runs on, read from the folder its sign-in lives in (its `home`, or the CLI's
+ * default), as "Plan (email)". Two Claude logins can share one email on different plans, so the
+ * plan always shows. Never returns a token or key.
  */
 export function accountOf(m: Json): string {
   const home = typeof m?.home === "string" && m.home ? path.resolve(expandHome(m.home)) : null;
   if (m?.family === "claude") {
-    if (m.auth === "api") return "API key (from the environment)";
+    if (m.auth === "api") return "Claude API";
     const dir = home ?? path.join(homedir(), ".claude");
     const profile = readJson(home ? path.join(dir, ".claude.json") : path.join(homedir(), ".claude.json"));
     const oauth = readJson(path.join(dir, ".credentials.json"))?.claudeAiOauth;
     const email = profile?.oauthAccount?.emailAddress;
-    if (!email && !oauth) return "not signed in";
+    if (!email && !oauth) return "Claude (not signed in)";
     const tier = /max_(\d+)x/i.exec(String(oauth?.rateLimitTier ?? ""));
     const plan = tier ? `Max ${tier[1]}x` : oauth?.subscriptionType ? capital(String(oauth.subscriptionType)) : "";
-    return `${email ?? "signed in"}${plan ? ` (${plan})` : ""}`;
+    return `Claude${plan ? ` ${plan}` : ""}${email ? ` (${email})` : ""}`;
   }
   if (m?.family === "codex") {
+    if (m.auth === "api") return "Codex API";
     const auth = readJson(path.join(home ?? path.join(homedir(), ".codex"), "auth.json"));
     const idToken = auth?.tokens?.id_token;
-    if (m.auth !== "api" && idToken) {
-      const claims = jwtClaims(idToken);
-      const plan = claims["https://api.openai.com/auth"]?.chatgpt_plan_type;
-      return `${claims.email ?? "ChatGPT sign-in"}${plan ? ` (ChatGPT ${planName(String(plan))})` : ""}`;
-    }
-    if (auth?.OPENAI_API_KEY) return "API key";
-    if (idToken) return "ChatGPT sign-in, but this model is set to API";
-    return m.auth === "api" ? "API key (from the environment)" : "not signed in";
+    if (!idToken) return "ChatGPT (not signed in)";
+    const claims = jwtClaims(idToken);
+    const plan = claims["https://api.openai.com/auth"]?.chatgpt_plan_type;
+    return `ChatGPT${plan ? ` ${planName(String(plan))}` : ""}${claims.email ? ` (${claims.email})` : ""}`;
   }
-  return "";
+  return capital(String(m?.family ?? ""));
 }
+
+const accountIdOf = (m: Json): string => {
+  const home = typeof m?.home === "string" && m.home ? path.resolve(expandHome(m.home)) : "";
+  return `${m?.family ?? ""}:${m?.auth === "api" ? "api" : "subscription"}:${home.toLowerCase()}`;
+};
 
 const role = (ref: unknown) => (typeof ref === "string" ? ref : ref ? "(written by hand)" : "");
 
@@ -206,6 +204,8 @@ export function readSettingsImpl(): SettingsView {
     auth: m?.auth === "api" ? "api" : "subscription",
     home: typeof m?.home === "string" ? m.home : "",
     account: accountOf(m),
+    accountId: accountIdOf(m),
+    cost: typeof m?.cost === "number" ? m.cost : 0,
   }));
   const o: Json = raw.orchestration ?? {};
   return {
@@ -217,10 +217,8 @@ export function readSettingsImpl(): SettingsView {
     committee: {
       c1: role(raw.seats?.c1),
       c2: role(raw.seats?.c2),
-      checkerClaude: role(raw.checkers?.claude),
-      checkerCodex: role(raw.checkers?.codex),
-      auditorClaude: role(raw.auditors?.claude),
-      auditorCodex: role(raw.auditors?.codex),
+      checker: role(single(raw, "checker")),
+      auditor: role(single(raw, "auditor")),
       tester: role(raw.tester),
       writer: role(raw.writer),
       humanizerSkill: typeof raw.humanizerSkill === "string" ? raw.humanizerSkill : "",
@@ -235,8 +233,7 @@ export function readSettingsImpl(): SettingsView {
       reviewerA: role(o.reviewerA),
       reviewerB: role(o.reviewerB),
       merger: role(o.merger),
-      planCheckerClaude: role(o.planCheckers?.claude),
-      planCheckerCodex: role(o.planCheckers?.codex),
+      planChecker: role(single(o, "planChecker")),
       crossReview: o.crossReview !== false,
       handoffCap: Number.isInteger(o.handoffCap) ? o.handoffCap : 5,
       parallel: Number.isInteger(o.parallel) ? o.parallel : 3,
@@ -257,10 +254,8 @@ export function readSettingsImpl(): SettingsView {
 const WRITABLE = new Set([
   "seats.c1",
   "seats.c2",
-  "checkers.claude",
-  "checkers.codex",
-  "auditors.claude",
-  "auditors.codex",
+  "checker",
+  "auditor",
   "tester",
   "writer",
   "humanizerSkill",
@@ -272,8 +267,7 @@ const WRITABLE = new Set([
   "orchestration.reviewerA",
   "orchestration.reviewerB",
   "orchestration.merger",
-  "orchestration.planCheckers.claude",
-  "orchestration.planCheckers.codex",
+  "orchestration.planChecker",
   "orchestration.crossReview",
   "orchestration.handoffCap",
   "orchestration.parallel",
@@ -305,6 +299,8 @@ function apply(raw: Json, change: Change): string | null {
     entry.auth = v.auth === "api" ? "api" : "subscription";
     if (v.home) entry.home = v.home;
     else delete entry.home;
+    if (typeof v.cost === "number" && v.cost > 0) entry.cost = v.cost;
+    else delete entry.cost;
     raw.models[key] = entry;
     return null;
   }
@@ -316,6 +312,8 @@ function apply(raw: Json, change: Change): string | null {
   }
   const last = parts[parts.length - 1];
   node[last] = change.path === "orchestration.humanizer" && change.value === "" ? null : change.value;
+  // Saving the single role retires the old per-family entry, so the runners read only the new one.
+  if (["checker", "auditor", "planChecker"].includes(last)) delete node[`${last}s`];
   return null;
 }
 

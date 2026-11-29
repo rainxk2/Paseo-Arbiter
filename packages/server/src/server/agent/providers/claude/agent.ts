@@ -51,6 +51,7 @@ import {
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
   CLAUDE_ULTRACODE_THINKING_OPTION_ID,
+  claudeManifestModelSupportsFastMode,
   claudeManifestModelSupportsUltracode,
   parseClaudeCodeVersion,
   resolveClaudeDisabledThinkingForModel,
@@ -4171,10 +4172,15 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private resolveFastModeSetting(): boolean | null {
-    if (!claudeModelSupportsFastMode(this.config.model)) {
+    // Fork: with Claude Fast off (fork-fast-mode.ts), a Fast-capable model still gets an explicit
+    // `fastMode: false`, so a Fast setting in the user's own Claude settings can't turn it on.
+    if (!claudeManifestModelSupportsFastMode(this.config.model)) {
       return null;
     }
-    return this.config.providerOptions.fast_mode === true;
+    return (
+      claudeModelSupportsFastMode(this.config.model) &&
+      this.config.providerOptions.fast_mode === true
+    );
   }
 
   private normalizeMcpServers(

@@ -3,6 +3,7 @@ import {
   claudeManifestModelSupportsFastMode,
   claudeManifestModelSupportsUltracode,
 } from "./model-manifest.js";
+import { CLAUDE_FAST_MODE_ENABLED } from "./fork-fast-mode.js";
 
 export const CLAUDE_FAST_MODE_CONTROL: AgentOptionToggleControl = {
   type: "toggle",
@@ -22,7 +23,7 @@ const CLAUDE_ULTRACODE_CONTROL: AgentOptionToggleControl = {
 };
 
 export function claudeModelSupportsFastMode(modelId: string | null | undefined): boolean {
-  return claudeManifestModelSupportsFastMode(modelId);
+  return CLAUDE_FAST_MODE_ENABLED && claudeManifestModelSupportsFastMode(modelId);
 }
 
 export function buildClaudeControls(

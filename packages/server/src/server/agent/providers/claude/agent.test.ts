@@ -36,6 +36,10 @@ import { buildAgentPrompt, renderPromptAttachmentAsText } from "../../prompt-att
 import { applyProviderOptionsPatch } from "../../option-controls.js";
 import { mergeProviderOptions } from "../../provider-options.js";
 
+// Fork: Claude Fast is off by default (fork-fast-mode.ts). These upstream tests cover the Fast
+// code path, so they run with it on.
+vi.mock("./fork-fast-mode.js", () => ({ CLAUDE_FAST_MODE_ENABLED: true }));
+
 interface TestClaudeSession {
   translateMessageToEvents(message: SDKMessage): Promise<AgentStreamEvent[]>;
   close(): Promise<void>;

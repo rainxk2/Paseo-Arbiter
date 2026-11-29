@@ -93,6 +93,7 @@ export function problems(raw: Json): string[] {
   if (raw.writer !== undefined && raw.writer !== null && raw.writer !== "") familyOf(raw.writer, "Writer");
   // The Watcher is optional: with none, nothing checks for hung agents.
   if (raw.watcher !== undefined && raw.watcher !== null && raw.watcher !== "") familyOf(raw.watcher, "Watcher");
+  if (!["english", "korean"].includes(raw.reportLanguage ?? "english")) out.push("Report language must be English or Korean");
   const hs = raw.humanizerSkill ?? "";
   if (typeof hs !== "string" || (hs !== "" && !/^[\w:.-]+$/.test(hs)))
     out.push("Humanizer skill must be a skill name, or empty");
@@ -296,6 +297,7 @@ export async function readSettingsImpl(): Promise<SettingsView> {
       maxRounds: Number.isInteger(raw.maxRounds) ? raw.maxRounds : 5,
       assumeGrowth: raw.assumeGrowth !== false,
       researchMode: raw.researchMode === true,
+      reportLanguage: raw.reportLanguage === "korean" ? "korean" : "english",
     },
     orchestration: {
       present: Boolean(raw.orchestration),
@@ -331,6 +333,7 @@ const WRITABLE = new Set([
   "maxRounds",
   "assumeGrowth",
   "researchMode",
+  "reportLanguage",
   "orchestration.orchestrator",
   "orchestration.implementer",
   "orchestration.reviewerA",

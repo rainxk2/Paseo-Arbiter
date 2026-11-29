@@ -47,6 +47,8 @@ const SettingsViewSchema = z.object({
     browserProfileC2: z.string(),
     maxRounds: z.number().int(),
     assumeGrowth: z.boolean(),
+    /** The Research mode switch: on, /committee runs research mode; off, a decision. */
+    researchMode: z.boolean(),
   }),
   orchestration: z.object({
     present: z.boolean(),

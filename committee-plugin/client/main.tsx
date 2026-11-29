@@ -555,6 +555,15 @@ function CommitteeTab({ view, ...kit }: Kit & { view: SettingsView }) {
         path="tester"
         value={c.tester}
       />
+      <SettingCard
+        {...kit}
+        title="Research mode"
+        help="On: /committee runs research mode. Members browse, run experiments and the result is a research report with no round limit. Off: /committee judges a decision. The Loop always runs decisions. Research mode needs the Writer below."
+        path="researchMode"
+        value={c.researchMode}
+      >
+        {(draft, setDraft) => <Toggle {...kit} value={draft} onPick={setDraft} />}
+      </SettingCard>
       <RoleCard
         {...kit}
         view={view}

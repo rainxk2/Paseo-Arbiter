@@ -1,5 +1,5 @@
 import { Gift } from "lucide-react-native";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useUnistyles } from "react-native-unistyles";
 import {
@@ -15,6 +15,8 @@ import {
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { openChangelog } from "@/changelog";
+
+const CHECK_INTERVAL_MS = 30 * 60 * 1000;
 
 function renderBody(body: UpdateCalloutBody, t: ReturnType<typeof useTranslation>["t"]): ReactNode {
   if (body.kind === "installing") return t("desktop.updates.callout.installingDescription");
@@ -47,12 +49,30 @@ export function UpdateCalloutSource() {
     installUpdate,
     isInstalling,
   } = useDesktopAppUpdater();
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
   const install = useStableEvent(() => {
     void installUpdate();
   });
   const retry = useStableEvent(() => {
     void checkForUpdates();
   });
+  useEffect(() => {
+    if (!isDesktopApp) return;
+
+    void checkForUpdates({ intent: "automatic", silent: true });
+
+    intervalRef.current = setInterval(() => {
+      void checkForUpdates({ intent: "automatic", silent: true });
+    }, CHECK_INTERVAL_MS);
+
+    return () => {
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current);
+      }
+    };
+  }, [isDesktopApp, checkForUpdates]);
+
   useEffect(() => {
     const descriptor = resolveUpdateCalloutDescriptor({
       isDesktopApp,

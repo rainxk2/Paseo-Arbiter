@@ -131,6 +131,59 @@ export function problems(raw: Json): string[] {
   return out;
 }
 
+const readJson = (file: string): Json | null => {
+  try {
+    return JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+  } catch {
+    return null;
+  }
+};
+
+// A JWT's claims, unverified: only the email and plan are read from it, never shown whole.
+const jwtClaims = (token: unknown): Json => {
+  try {
+    const part = String(token).split(".")[1];
+    return JSON.parse(Buffer.from(part.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"));
+  } catch {
+    return {};
+  }
+};
+
+const capital = (w: string) => (w ? w[0].toUpperCase() + w.slice(1) : w);
+
+/**
+ * Who a model runs as, read from the folder its sign-in lives in (its `home`, or the CLI's default).
+ * Shows the email and the plan, since two Claude logins can share one email on different plans.
+ * Never returns a token or key.
+ */
+export function accountOf(m: Json): string {
+  const home = typeof m?.home === "string" && m.home ? path.resolve(expandHome(m.home)) : null;
+  if (m?.family === "claude") {
+    if (m.auth === "api") return "API key (from the environment)";
+    const dir = home ?? path.join(homedir(), ".claude");
+    const profile = readJson(home ? path.join(dir, ".claude.json") : path.join(homedir(), ".claude.json"));
+    const oauth = readJson(path.join(dir, ".credentials.json"))?.claudeAiOauth;
+    const email = profile?.oauthAccount?.emailAddress;
+    if (!email && !oauth) return "not signed in";
+    const tier = /max_(\d+)x/i.exec(String(oauth?.rateLimitTier ?? ""));
+    const plan = tier ? `Max ${tier[1]}x` : oauth?.subscriptionType ? capital(String(oauth.subscriptionType)) : "";
+    return `${email ?? "signed in"}${plan ? ` (${plan})` : ""}`;
+  }
+  if (m?.family === "codex") {
+    const auth = readJson(path.join(home ?? path.join(homedir(), ".codex"), "auth.json"));
+    const idToken = auth?.tokens?.id_token;
+    if (m.auth !== "api" && idToken) {
+      const claims = jwtClaims(idToken);
+      const plan = claims["https://api.openai.com/auth"]?.chatgpt_plan_type;
+      return `${claims.email ?? "ChatGPT sign-in"}${plan ? ` (ChatGPT ${capital(String(plan))})` : ""}`;
+    }
+    if (auth?.OPENAI_API_KEY) return "API key";
+    if (idToken) return "ChatGPT sign-in, but this model is set to API";
+    return m.auth === "api" ? "API key (from the environment)" : "not signed in";
+  }
+  return "";
+}
+
 const role = (ref: unknown) => (typeof ref === "string" ? ref : ref ? "(written by hand)" : "");
 
 export function readSettingsImpl(): SettingsView {
@@ -143,6 +196,7 @@ export function readSettingsImpl(): SettingsView {
     fast: Boolean(m?.fast),
     auth: m?.auth === "api" ? "api" : "subscription",
     home: typeof m?.home === "string" ? m.home : "",
+    account: accountOf(m),
   }));
   const o: Json = raw.orchestration ?? {};
   return {

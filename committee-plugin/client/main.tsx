@@ -681,10 +681,10 @@ function LoopTab({ view, ...kit }: Kit & { view: SettingsView }) {
   );
 }
 
-type ModelDraft = Omit<ModelEntry, "key">;
+type ModelDraft = Omit<ModelEntry, "key" | "account">;
 
 function ModelCard({ entry, ...kit }: Kit & { entry: ModelEntry }) {
-  const { key, ...value } = entry;
+  const { key, account, ...value } = entry;
   const change = useChange();
   const [error, setError] = useState<string | null>(null);
   const { styles } = kit;
@@ -701,7 +701,7 @@ function ModelCard({ entry, ...kit }: Kit & { entry: ModelEntry }) {
       <SettingCard<ModelDraft>
         {...kit}
         title={modelLabel(entry)}
-        help={`Roles name this model by its short name, "${key}".`}
+        help={`Signed in as: ${account || "unknown"}. Roles name this model by its short name, "${key}".`}
         path={`models.${key}`}
         value={value}
       >

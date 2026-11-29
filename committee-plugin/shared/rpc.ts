@@ -18,6 +18,8 @@ const ModelEntrySchema = z.object({
   fast: z.boolean(),
   auth: z.enum(["subscription", "api"]),
   home: z.string(),
+  /** Who is signed in where this model runs: "name@x.com (Max 5x)", "API key" or "not signed in". */
+  account: z.string(),
 });
 export type ModelEntry = z.infer<typeof ModelEntrySchema>;
 

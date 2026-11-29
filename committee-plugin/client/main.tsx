@@ -5,7 +5,6 @@ import React, { createContext, useContext, useEffect, useMemo, useRef, useState 
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   EFFORTS,
-  FAMILIES,
   MERGE_METHODS,
   PR_LANGUAGES,
   readSettings,
@@ -15,7 +14,7 @@ import {
   type SettingsView,
 } from "../shared/rpc";
 
-type Tab = "committee" | "orchestration" | "loop" | "models";
+type Tab = "committee" | "orchestration";
 type Layout = PluginSurfaceProps["layout"];
 type Option = { id: string; label: string };
 
@@ -254,7 +253,6 @@ function SettingCard<T>({
   );
 }
 
-const familyLabel = (f: string) => (f === "claude" ? "Claude" : f === "codex" ? "Codex" : f);
 
 const capital = (w: string) => (w ? w[0].toUpperCase() + w.slice(1) : w);
 
@@ -418,7 +416,6 @@ const HINTS: Record<string, string> = {
   "orchestration.reviewerA": "Suggested: High. It finds and fixes what the Implementer got wrong.",
   "orchestration.reviewerB": "Suggested: High. The last check before a merge.",
   "orchestration.merger": "Suggested: Low. It only writes the PR text.",
-  "loop.lead": "Suggested: Highest. It plans the tasks and decides when to ask the Committee again.",
 };
 
 function Hint({ path, styles }: Kit & { path: string }) {
@@ -768,227 +765,6 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
   );
 }
 
-function LoopTab({ view, ...kit }: Kit & { view: SettingsView }) {
-  const l = view.loop;
-  if (!l.present) {
-    return (
-      <Text style={kit.styles.danger}>
-        config.json has no loop section yet. Run the skills installer once to add it.
-      </Text>
-    );
-  }
-  return (
-    <>
-      <Text style={kit.styles.muted}>
-        The Loop runs a regular Committee judgement, then builds the agreed plan items with
-        Orchestration. A new judgement opens only when the Orchestration lead writes down a question
-        for the Committee. There are no time limits.
-      </Text>
-      <RoleCard
-        {...kit}
-        view={view}
-        title="Lead"
-        help="Leads each Orchestration run in the Loop: plans the tasks, judges escalations and writes the report. The build team and limits come from the Orchestration tab."
-        path="loop.lead"
-        value={l.lead}
-      />
-      <NumberCard
-        {...kit}
-        title="Judgements per Loop"
-        help="The most Committee judgements one Loop may hold. A question from the lead past this goes to you."
-        path="loop.maxJudgements"
-        value={l.maxJudgements}
-        lo={1}
-        hi={10}
-      />
-    </>
-  );
-}
-
-type ModelDraft = Omit<ModelEntry, "key" | "account" | "accountId">;
-
-function ModelCard({ entry, ...kit }: Kit & { entry: ModelEntry }) {
-  const { key, account, accountId: _accountId, ...value } = entry;
-  const change = useChange();
-  const [error, setError] = useState<string | null>(null);
-  const { styles } = kit;
-  const remove = () =>
-    change.mutate(
-      { path: `models.${key}`, value: null },
-      {
-        onSuccess: (res) => setError(res.ok ? null : (res.error ?? "The removal failed")),
-        onError: (e) => setError(String(e)),
-      },
-    );
-  return (
-    <View style={{ gap: 6 }}>
-      <SettingCard<ModelDraft>
-        {...kit}
-        title={modelLabel(entry)}
-        help={`${account}. Roles name this model by its short name, "${key}".`}
-        path={`models.${key}`}
-        value={value}
-      >
-        {(draft, setDraft) => (
-          <>
-            <Text style={styles.muted}>Family</Text>
-            <Choices
-              {...kit}
-              value={draft.family}
-              options={FAMILIES.map((f) => ({ id: f, label: familyLabel(f) }))}
-              onPick={(family) =>
-                setDraft({ ...draft, family, fast: family === "claude" ? false : draft.fast })
-              }
-            />
-            <Text style={styles.muted}>Model id</Text>
-            <TextInput
-              value={draft.model}
-              onChangeText={(model) => setDraft({ ...draft, model })}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={styles.input}
-            />
-            <Text style={styles.muted}>Reasoning</Text>
-            <Choices
-              {...kit}
-              value={draft.effort || "default"}
-              options={[
-                { id: "default", label: "Default" },
-                ...EFFORTS.map((e) => ({ id: e, label: e })),
-              ]}
-              onPick={(e) => setDraft({ ...draft, effort: e === "default" ? "" : e })}
-            />
-            {draft.family === "codex" ? (
-              <>
-                <Text style={styles.muted}>Fast (priority tier)</Text>
-                <Toggle {...kit} value={draft.fast} onPick={(fast) => setDraft({ ...draft, fast })} />
-              </>
-            ) : (
-              <Text style={styles.muted}>Fast is off for Claude models.</Text>
-            )}
-            <Text style={styles.muted}>Sign-in</Text>
-            <Choices
-              {...kit}
-              value={draft.auth}
-              options={[
-                { id: "subscription", label: "Subscription" },
-                { id: "api", label: "API key" },
-              ]}
-              onPick={(auth) => setDraft({ ...draft, auth: auth === "api" ? "api" : "subscription" })}
-            />
-            <Text style={styles.muted}>Config folder (optional, e.g. ~/.claude-school)</Text>
-            <TextInput
-              value={draft.home}
-              onChangeText={(home) => setDraft({ ...draft, home })}
-              placeholder="the CLI's own default"
-              placeholderTextColor={kit.theme.colors.foregroundMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={styles.input}
-            />
-            <Text style={styles.muted}>Price rank (higher is more expensive; pickers list the most expensive first)</Text>
-            <TextInput
-              value={draft.cost ? String(draft.cost) : ""}
-              onChangeText={(t) => setDraft({ ...draft, cost: Number(t.replace(/[^0-9.]/g, "")) || 0 })}
-              placeholder="0"
-              placeholderTextColor={kit.theme.colors.foregroundMuted}
-              keyboardType="numeric"
-              style={styles.input}
-            />
-          </>
-        )}
-      </SettingCard>
-      <View style={styles.row}>
-        <Button label={`Remove ${key}`} ghost busy={change.isPending} onPress={remove} styles={styles} />
-        {error ? <Text style={styles.danger}>{error}</Text> : null}
-      </View>
-    </View>
-  );
-}
-
-function AddModel({ view, ...kit }: Kit & { view: SettingsView }) {
-  const change = useChange();
-  const [name, setName] = useState("");
-  const [family, setFamily] = useState("codex");
-  const [model, setModel] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const { styles } = kit;
-  const taken = view.models.some((m) => m.key === name.trim());
-  const add = () =>
-    change.mutate(
-      {
-        path: `models.${name.trim()}`,
-        value: { family, model: model.trim(), effort: "", fast: false, auth: "subscription", home: "" },
-      },
-      {
-        onSuccess: (res) => {
-          setError(res.ok ? null : (res.error ?? "The save failed"));
-          if (res.ok) {
-            setName("");
-            setModel("");
-          }
-        },
-        onError: (e) => setError(String(e)),
-      },
-    );
-  return (
-    <View style={styles.card}>
-      <Text style={styles.h2}>Add a model</Text>
-      <Text style={styles.muted}>Short name</Text>
-      <TextInput
-        value={name}
-        onChangeText={setName}
-        placeholder="e.g. sonnet"
-        placeholderTextColor={kit.theme.colors.foregroundMuted}
-        autoCapitalize="none"
-        autoCorrect={false}
-        style={styles.input}
-      />
-      <Text style={styles.muted}>Family</Text>
-      <Choices
-        {...kit}
-        value={family}
-        options={FAMILIES.map((f) => ({ id: f, label: familyLabel(f) }))}
-        onPick={setFamily}
-      />
-      <Text style={styles.muted}>Model id</Text>
-      <TextInput
-        value={model}
-        onChangeText={setModel}
-        autoCapitalize="none"
-        autoCorrect={false}
-        style={styles.input}
-      />
-      {taken ? <Text style={styles.danger}>{name.trim()} already exists.</Text> : null}
-      {error ? <Text style={styles.danger}>{error}</Text> : null}
-      <View style={styles.row}>
-        <Button
-          label="Add"
-          busy={change.isPending}
-          disabled={!name.trim() || !model.trim() || taken}
-          onPress={add}
-          styles={styles}
-        />
-      </View>
-    </View>
-  );
-}
-
-function ModelsTab({ view, ...kit }: Kit & { view: SettingsView }) {
-  return (
-    <>
-      <Text style={kit.styles.muted}>
-        The models the roles can use. A model in use by a role cannot be removed until that role
-        names another one.
-      </Text>
-      {[...view.models].sort(byCost).map((m) => (
-        <ModelCard key={m.key} entry={m} {...kit} />
-      ))}
-      <AddModel view={view} {...kit} />
-    </>
-  );
-}
-
 export function MainSurface({ theme, layout }: PluginSurfaceProps) {
   const styles = useStyles(theme, layout);
   const [tab, setTab] = useState<Tab>("committee");
@@ -998,8 +774,6 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
   const tabs: { id: Tab; label: string }[] = [
     { id: "committee", label: "Committee" },
     { id: "orchestration", label: "Orchestration" },
-    { id: "loop", label: "Loop" },
-    { id: "models", label: "Models" },
   ];
 
   const [pending, setPending] = useState<Record<string, Pending>>({});
@@ -1062,8 +836,6 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
               <>
                 {tab === "committee" ? <CommitteeTab view={view} {...kit} /> : null}
                 {tab === "orchestration" ? <OrchestrationTab view={view} {...kit} /> : null}
-                {tab === "loop" ? <LoopTab view={view} {...kit} /> : null}
-                {tab === "models" ? <ModelsTab view={view} {...kit} /> : null}
               </>
             ) : null}
           </>

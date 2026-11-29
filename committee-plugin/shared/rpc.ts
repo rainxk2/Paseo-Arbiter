@@ -66,11 +66,6 @@ const SettingsViewSchema = z.object({
     prLanguage: z.string(),
     humanizer: z.string(),
   }),
-  loop: z.object({
-    present: z.boolean(),
-    lead: z.string(),
-    maxJudgements: z.number().int(),
-  }),
 });
 export type SettingsView = z.infer<typeof SettingsViewSchema>;
 
@@ -82,9 +77,9 @@ export const readSettings = defineRpc({
 });
 
 const ChangeSchema = z.object({
-  /** A dotted place in the config, e.g. "orchestration.handoffCap" or "models.opus". */
+  /** A dotted place in the config, e.g. "orchestration.handoffCap". */
   path: z.string().min(1),
-  /** The new value. For "models.<name>": a model entry, or null to remove it. */
+  /** The new value. */
   value: z.unknown(),
 });
 export type Change = z.infer<typeof ChangeSchema>;

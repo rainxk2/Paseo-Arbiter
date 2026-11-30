@@ -63,3 +63,12 @@ export const resolveFlag = defineRpc({
   }),
   output: ResultSchema,
 });
+
+/** The host's projects, for the Memory screen's project list. `root` is the repo the memory belongs to. */
+export const listProjects = defineRpc({
+  name: "memory.projects",
+  input: z.object({}),
+  output: z.object({
+    projects: z.array(z.object({ id: z.string(), name: z.string(), root: z.string() })),
+  }),
+});

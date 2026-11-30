@@ -49,13 +49,15 @@ talk to about that repo.
 
 - Pick a project, then **Open coordinator chat**. The first press starts the chat with the model on
   the Coordinator card (Arbiter panel, **Coordinator** tab); later presses open the same chat.
-- The screen lists the chats the coordinator started, each Working, Needs you or Done.
+- The screen lists the chats the coordinator started, each Working, Needs you or Done. Press one to
+  open its chat. A chat that needs you shows its question under its title.
 - When a chat the coordinator started ends a turn, the plugin tells the coordinator. Paseo's own
   tool injection (`daemon.mcp.injectIntoAgents`) stays off: turning it on would hand every chat on
   the host Paseo's agent tools.
-- The **Coordinator** tab has three cards: Coordinator, Thread (the normal chats it starts) and
-  Arbiter (a Committee or Arbiter Loop it starts when asked). Fast on a Codex model is applied by
-  the plugin when the chat is created, because the `paseo` CLI has no switch for it.
+- The **Coordinator** tab has four cards: Coordinator, Thread (the normal chats it starts), Arbiter
+  (a Committee or Arbiter Loop it starts when asked) and Watcher (tells the coordinator when a chat
+  it started looks hung). Fast on a Codex model is applied by the plugin when the chat is created,
+  because the `paseo` CLI has no switch for it.
 - What the coordinator does and may not do is the `coordinator` skill in
   [rainxk2/Skills](https://github.com/rainxk2/Skills). `memory-plugin/server/coordinator.ts`
   repeats that skill's file layout and its model-to-provider mapping.

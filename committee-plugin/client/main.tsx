@@ -402,6 +402,7 @@ const PERMISSION_HINTS: Record<string, string> = {
   "coordinator.coordinator": "Suggested: Bypass or Full access.",
   "coordinator.thread": "Suggested: Bypass or Full access.",
   "coordinator.arbiter": "Suggested: Bypass or Full access.",
+  "coordinator.watcher": "Suggested: Bypass or Full access.",
 };
 
 function RolePicker({
@@ -467,6 +468,7 @@ const HINTS: Record<string, string> = {
   "coordinator.coordinator": "Suggested: High.",
   "coordinator.thread": "Suggested: High.",
   "coordinator.arbiter": "Suggested: High.",
+  "coordinator.watcher": "Suggested: Low. It only reads the threads' latest output.",
 };
 
 function Hint({ path, styles }: Kit & { path: string }) {
@@ -892,6 +894,14 @@ function CoordinatorTab({ view, ...kit }: Kit & { view: SettingsView }) {
         help="The Arbiter chat the coordinator starts when you ask it for a Committee or an Arbiter Loop. An Orchestration it starts uses the Orchestrator card on the Orchestration tab."
         path="coordinator.arbiter"
         value={c.arbiter}
+      />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Watcher"
+        help="Checks every running agent every 5 minutes. When a thread looks hung, it messages the coordinator. If the coordinator itself dies, or hangs with no heartbeat for 20 minutes, it gets the coordinator going again."
+        path="coordinator.watcher"
+        value={c.watcher}
       />
     </>
   );

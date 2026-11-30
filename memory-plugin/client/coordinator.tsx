@@ -43,6 +43,8 @@ function useStyles(theme: PluginTheme, compact: boolean) {
       },
       openText: { color: theme.colors.accentForeground, fontSize: 14, fontWeight: "600" as const },
       state: { fontSize: 12, fontWeight: "600" as const },
+      thread: { gap: 4, paddingVertical: 4 },
+      question: { color: theme.colors.foregroundMuted, fontSize: 13 },
     }),
     [theme, compact],
   );
@@ -118,14 +120,40 @@ function ProjectCoordinator({
         {query.data && threads.length === 0 ? (
           <Text style={styles.muted}>The coordinator has not started anything yet.</Text>
         ) : null}
-        {threads.map((thread) => (
-          <View key={thread.id} style={styles.row}>
-            <Text style={styles.text}>{thread.title}</Text>
-            <Text style={[styles.state, { color: stateColor(theme, thread.state) }]}>
-              {STATE_LABEL[thread.state]}
-            </Text>
-          </View>
-        ))}
+        {threads.map((thread) => {
+          const agentId = thread.agentId;
+          const line = (
+            <>
+              <View style={styles.row}>
+                <Text style={styles.text}>{thread.title}</Text>
+                <Text style={[styles.state, { color: stateColor(theme, thread.state) }]}>
+                  {STATE_LABEL[thread.state]}
+                </Text>
+              </View>
+              {thread.questions.map((question) => (
+                <Text key={question} style={styles.question}>
+                  {question}
+                </Text>
+              ))}
+            </>
+          );
+          // An older app cannot open a chat from a plugin screen: the row is then only a line.
+          return navigation && agentId ? (
+            <Pressable
+              key={thread.id}
+              accessibilityRole="button"
+              accessibilityLabel={`Open ${thread.title}`}
+              onPress={() => navigation.openAgent({ agentId })}
+              style={styles.thread}
+            >
+              {line}
+            </Pressable>
+          ) : (
+            <View key={thread.id} style={styles.thread}>
+              {line}
+            </View>
+          );
+        })}
       </View>
     </>
   );

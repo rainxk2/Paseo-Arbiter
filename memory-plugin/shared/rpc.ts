@@ -92,7 +92,11 @@ const ThreadSchema = z.object({
   /** "T1": the coordinator's own name for it. */
   id: z.string(),
   title: z.string(),
+  /** The thread's chat, or null when Paseo no longer knows it. */
+  agentId: z.string().nullable(),
   state: z.enum(THREAD_STATES),
+  /** What the thread is waiting on Andy for; empty unless the state is "needs-you". */
+  questions: z.array(z.string()),
 });
 export type CoordinatorThread = z.infer<typeof ThreadSchema>;
 

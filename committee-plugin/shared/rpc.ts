@@ -80,6 +80,8 @@ const SettingsViewSchema = z.object({
     coordinator: z.string(),
     thread: z.string(),
     arbiter: z.string(),
+    /** The Watcher's model, or "" for none. */
+    watcher: z.string(),
   }),
 });
 export type SettingsView = z.infer<typeof SettingsViewSchema>;

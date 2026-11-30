@@ -51,15 +51,15 @@ interface Thread {
 interface ShortTerm {
   repo: string;
   threads: Thread[];
-  /** Thread ids that have something waiting on Andy. */
-  waiting: Set<string>;
+  /** What is waiting on Andy, by thread id: the questions as the coordinator wrote them down. */
+  waiting: Map<string, string[]>;
 }
 
 const THREAD = /^- \*\*(T\d+)\*\* `([^`]*)` (.*?) :: (.*?) _\(([a-z]+), (\d{4}-\d{2}-\d{2})\)_$/;
 const WAITING = /^- \*\*(Q\d+)\*\* `([^`]*)` (.*?) _\((\d{4}-\d{2}-\d{2})\)_$/;
 
 function parseShortTerm(text: string): ShortTerm {
-  const st: ShortTerm = { repo: "", threads: [], waiting: new Set() };
+  const st: ShortTerm = { repo: "", threads: [], waiting: new Map() };
   let section: "threads" | "waiting" | null = null;
   for (const raw of text.replace(/^﻿/, "").split(/\r?\n/)) {
     const line = raw.trimEnd();
@@ -72,7 +72,7 @@ function parseShortTerm(text: string): ShortTerm {
       if (m) st.threads.push({ id: m[1], agentId: m[2], title: m[3] });
     } else if (section === "waiting") {
       const m = WAITING.exec(line);
-      if (m?.[2]) st.waiting.add(m[2]);
+      if (m?.[2]) st.waiting.set(m[2], [...(st.waiting.get(m[2]) ?? []), m[3]]);
     }
   }
   return st;
@@ -320,15 +320,23 @@ export async function coordinatorViewImpl(
   const st = shortTerm(folder);
   const threads = await Promise.all(
     (st?.threads ?? []).map(async (thread): Promise<CoordinatorThread> => {
-      const base = { id: thread.id, title: thread.title };
-      if (st?.waiting.has(thread.id)) return { ...base, state: "needs-you" };
+      const questions = st?.waiting.get(thread.id) ?? [];
+      let known = false;
+      let working = false;
       try {
         const status = (await paseo.agents.ref(thread.agentId).refresh())?.agent.status;
-        if (status === "running" || status === "initializing") return { ...base, state: "working" };
+        known = status !== undefined;
+        working = status === "running" || status === "initializing";
       } catch {
-        /* Paseo no longer knows the chat: it is not working */
+        /* Paseo no longer knows the chat: it is not working, and there is nothing to open */
       }
-      return { ...base, state: "done" };
+      return {
+        id: thread.id,
+        title: thread.title,
+        agentId: known ? thread.agentId : null,
+        state: questions.length ? "needs-you" : working ? "working" : "done",
+        questions,
+      };
     }),
   );
   return { agentId, threads };

@@ -59,6 +59,7 @@ const COORDINATOR_ROLES = [
   ["coordinator", "Coordinator"],
   ["thread", "Thread"],
   ["arbiter", "Arbiter"],
+  ["watcher", "Watcher"],
 ] as const;
 
 export function problems(raw: Json): string[] {
@@ -255,6 +256,7 @@ const PERMISSION_DEFAULTS: Record<string, string> = {
   "coordinator.coordinator": "full",
   "coordinator.thread": "full",
   "coordinator.arbiter": "full",
+  "coordinator.watcher": "full",
 };
 
 type RoleOption = { key: string; effort: string; fast: boolean; permission: string };
@@ -280,6 +282,7 @@ function roleOptions(raw: Json): Record<string, RoleOption> {
     "coordinator.coordinator": raw.coordinator?.coordinator,
     "coordinator.thread": raw.coordinator?.thread,
     "coordinator.arbiter": raw.coordinator?.arbiter,
+    "coordinator.watcher": raw.coordinator?.watcher,
   };
   const out: Record<string, RoleOption> = {};
   for (const [p, ref] of Object.entries(refs)) {
@@ -356,6 +359,7 @@ export async function readSettingsImpl(): Promise<SettingsView> {
       coordinator: role(raw.coordinator?.coordinator),
       thread: role(raw.coordinator?.thread),
       arbiter: role(raw.coordinator?.arbiter),
+      watcher: role(raw.coordinator?.watcher),
     },
   };
 }
@@ -392,6 +396,7 @@ const WRITABLE = new Set([
   "coordinator.coordinator",
   "coordinator.thread",
   "coordinator.arbiter",
+  "coordinator.watcher",
 ]);
 
 function apply(raw: Json, change: Change): string | null {

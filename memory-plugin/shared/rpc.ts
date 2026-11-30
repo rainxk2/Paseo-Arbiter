@@ -21,6 +21,8 @@ const MemoryViewSchema = z.object({
   map: z.array(ItemSchema),
   access: z.array(ItemSchema),
   decisions: z.array(ItemSchema),
+  /** Files the coordinator wrote for agents. `ref` is the file's name in the notes folder. */
+  notes: z.array(ItemSchema),
   work: z.array(ItemSchema),
   flags: z.array(ItemSchema),
 });
@@ -29,7 +31,10 @@ export type MemoryView = z.infer<typeof MemoryViewSchema>;
 export const EDITABLE_SECTIONS = ["map", "access", "decisions"] as const;
 export type EditableSection = (typeof EDITABLE_SECTIONS)[number];
 
-/** One edit Andy made in the Memory section. Ongoing work is never edited here. */
+/**
+ * One edit Andy made in the Memory section. Ongoing work is never edited here. Removing a note
+ * ("N1") also deletes its file.
+ */
 const EditSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("goal"), text: z.string() }),
   z.object({ op: z.literal("add"), section: z.enum(EDITABLE_SECTIONS), text: z.string() }),
@@ -70,5 +75,45 @@ export const listProjects = defineRpc({
   input: z.object({}),
   output: z.object({
     projects: z.array(z.object({ id: z.string(), name: z.string(), root: z.string() })),
+  }),
+});
+
+/** The text of one file in the notes folder, for the Notes card. */
+export const readNote = defineRpc({
+  name: "memory.note.read",
+  input: z.object({ repoRoot: z.string().min(1), name: z.string().min(1) }),
+  output: z.object({ ok: z.boolean(), error: z.string().nullable(), text: z.string() }),
+});
+
+export const THREAD_STATES = ["working", "needs-you", "done"] as const;
+export type ThreadState = (typeof THREAD_STATES)[number];
+
+const ThreadSchema = z.object({
+  /** "T1": the coordinator's own name for it. */
+  id: z.string(),
+  title: z.string(),
+  state: z.enum(THREAD_STATES),
+});
+export type CoordinatorThread = z.infer<typeof ThreadSchema>;
+
+/** One repo's coordinator and the chats it started, for the Coordinator screen. */
+export const coordinatorView = defineRpc({
+  name: "coordinator.view",
+  input: z.object({ repoRoot: z.string().min(1) }),
+  output: z.object({
+    /** The coordinator chat, or null when this repo has none. */
+    agentId: z.string().nullable(),
+    threads: z.array(ThreadSchema),
+  }),
+});
+
+/** The repo's coordinator chat. Starts one, with the Coordinator card's model, when there is none. */
+export const openCoordinator = defineRpc({
+  name: "coordinator.open",
+  input: z.object({ repoRoot: z.string().min(1) }),
+  output: z.object({
+    ok: z.boolean(),
+    error: z.string().nullable(),
+    agentId: z.string().nullable(),
   }),
 });

@@ -17,13 +17,14 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { MemoryEdit, MemoryItem, MemoryView } from "../shared/rpc";
 
-type Section = "map" | "access" | "decisions" | "work" | "flags";
+type Section = "map" | "access" | "decisions" | "notes" | "work" | "flags";
 type Memory = Omit<MemoryView, "file" | "exists"> & { name: string; repo: string };
 
 const PREFIX: Record<Section, string> = {
   map: "M",
   access: "A",
   decisions: "D",
+  notes: "N",
   work: "W",
   flags: "F",
 };
@@ -31,6 +32,7 @@ const HEADING: Record<Section, string> = {
   map: "## Map",
   access: "### Access",
   decisions: "## Decisions",
+  notes: "## Notes",
   work: "## Ongoing work",
   flags: "## Flags",
 };
@@ -43,6 +45,10 @@ export function memoryHome(): string {
 
 export const memoryFile = (repo: string) =>
   path.join(memoryHome(), path.basename(path.resolve(repo)), "memory.md");
+
+/** The folder of extra files the coordinator writes for agents, beside memory.md. */
+const notesDir = (repo: string) => path.join(path.dirname(memoryFile(repo)), "notes");
+const NOTE_NAME = /^[a-z0-9][a-z0-9-]{0,59}\.md$/;
 
 /**
  * The main checkout of the repo `dir` is in, without running git: a worktree's `.git` is a file
@@ -115,6 +121,7 @@ function emptyMemory(repo: string): Memory {
     map: [],
     access: [],
     decisions: [],
+    notes: [],
     work: [],
     flags: [],
   };
@@ -183,7 +190,7 @@ function render(mem: Memory): string {
     "",
     `Repo: ${mem.repo}`,
     "",
-    "Every agent reads this file before it starts and whenever it is unsure. Only the Orchestrator, the Arbiter and the coordinator change it, with the project-memory command (Andy edits it in Paseo's Project settings). Never write a key, password or token here: write where it is kept.",
+    "Every agent reads this file before it starts and whenever it is unsure. Only the Orchestrator, the Arbiter and the coordinator change it, with the project-memory command (Andy edits it in Paseo, on the Memory screen). Never write a key, password or token here: write where it is kept.",
     "",
     "## Goal",
     "",
@@ -203,17 +210,24 @@ function render(mem: Memory): string {
     HEADING.decisions,
     "",
     ...list(mem.decisions),
-    "",
-    HEADING.work,
-    "",
-    ...list(mem.work),
   );
+  if (mem.notes.length) {
+    out.push(
+      "",
+      HEADING.notes,
+      "",
+      "Other files the coordinator wrote for agents, in the notes folder beside this file. Read one when its line fits your work.",
+      "",
+      ...mem.notes.map(itemLine),
+    );
+  }
+  out.push("", HEADING.work, "", ...list(mem.work));
   if (mem.flags.length) {
     out.push(
       "",
       HEADING.flags,
       "",
-      "Changes made during unattended runs that replaced an earlier entry. Andy keeps or undoes each one in Project settings.",
+      "Changes made during unattended runs that replaced an earlier entry. Andy keeps or undoes each one on the Memory screen.",
       "",
       ...mem.flags.map(itemLine),
     );
@@ -313,6 +327,14 @@ export function saveMemoryImpl(repoRootPath: string, edits: MemoryEdit[]): Promi
         const index = mem[section].findIndex((item) => item.id === edit.id);
         // An agent removed it since the screen loaded: nothing left to change.
         if (index < 0) continue;
+        if (section === "notes") {
+          // Only the coordinator writes a note. Andy can delete one: its line and its file.
+          if (edit.op !== "remove") throw new Error("A note is written by the coordinator.");
+          const [note] = mem.notes.splice(index, 1);
+          if (NOTE_NAME.test(note.ref))
+            rmSync(path.join(notesDir(repoRootPath), note.ref), { force: true });
+          continue;
+        }
         const text = edit.op === "set" ? oneLine(edit.text) : "";
         if (text) mem[section][index] = { ...mem[section][index], text, by: USER, date: today() };
         else mem[section].splice(index, 1);
@@ -343,13 +365,28 @@ export function resolveFlagImpl(
         return;
       }
       const section = sectionOf(flag.ref);
-      if (!section || section === "work" || section === "flags") return;
+      if (!section || section === "work" || section === "flags" || section === "notes") return;
       const index = mem[section].findIndex((item) => item.id === flag.ref);
       const restored = { id: flag.ref, ref: "", text: old, by: USER, date: today() };
       if (index < 0) mem[section].push(restored);
       else mem[section][index] = restored;
     }),
   );
+}
+
+/** The text of one note file. The name comes from the memory's own line, never from a path. */
+export function readNoteImpl(
+  repoRootPath: string,
+  name: string,
+): { ok: boolean; error: string | null; text: string } {
+  if (!NOTE_NAME.test(name)) return { ok: false, error: "That is not a note.", text: "" };
+  const file = path.join(notesDir(repoRootPath), name);
+  if (!existsSync(file)) return { ok: false, error: `The file is gone: ${file}`, text: "" };
+  try {
+    return { ok: true, error: null, text: readFileSync(file, "utf8") };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message, text: "" };
+  }
 }
 
 /** What a Paseo chat is told when it opens in a repo that has a memory, or null. */
@@ -365,7 +402,7 @@ export function chatNote(cwd: string): string | null {
     return null;
   }
   return [
-    `This repo has a project memory, at ${file}. It holds the project's goal, where each part lives and how to reach it (Map and Access), the decisions already made and the work in progress. Use it before you assume anything. It can change while you work, so read the file again when you are unsure. Never change that file yourself: only the Orchestrator, the Arbiter and the coordinator do, through the project-memory skill.`,
+    `This repo has a project memory, at ${file}. It holds the project's goal, where each part lives and how to reach it (Map and Access), the decisions already made, the notes written for agents and the work in progress. Use it before you assume anything. It can change while you work, so read the file again when you are unsure. Never change that file yourself: only the Orchestrator, the Arbiter and the coordinator do, through the project-memory skill.`,
     "",
     "The memory as it is now:",
     "",

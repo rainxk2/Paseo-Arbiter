@@ -5,6 +5,7 @@ import React, { useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import {
   readMemory,
+  readNote,
   resolveFlag,
   saveMemory,
   type EditableSection,
@@ -347,6 +348,91 @@ function Flags({
   );
 }
 
+/** The files the coordinator wrote for agents. Andy opens one to read it, or deletes it (on Save). */
+function Notes({
+  styles,
+  view,
+  repoRoot,
+  draft,
+  setDraft,
+}: {
+  styles: Styles;
+  view: MemoryView;
+  repoRoot: string;
+  draft: Draft;
+  setDraft: (change: (draft: Draft) => Draft) => void;
+}) {
+  const read = useRpc(readNote);
+  const [open, setOpen] = useState<string | null>(null);
+  const text = useQuery({
+    queryKey: ["memory-note", repoRoot, open],
+    queryFn: () => read({ repoRoot, name: open ?? "" }),
+    enabled: open !== null,
+  });
+  const changed = view.notes.some((note) => draft.removed[note.id]);
+  return (
+    <View style={styles.card}>
+      <CardHead
+        styles={styles}
+        title="Notes"
+        changed={changed}
+        note="Only the coordinator writes these"
+      />
+      <Text style={styles.muted}>Other files the coordinator wrote for agents to read.</Text>
+      {view.notes.length === 0 ? <Text style={styles.muted}>No notes yet.</Text> : null}
+      {view.notes.map((note) => {
+        if (draft.removed[note.id]) {
+          return (
+            <View key={note.id} style={styles.row}>
+              <Text style={styles.struck}>{note.ref}</Text>
+              <Button
+                styles={styles}
+                label="Undo"
+                onPress={() =>
+                  setDraft((d) => {
+                    const removed = { ...d.removed };
+                    delete removed[note.id];
+                    return { ...d, removed };
+                  })
+                }
+              />
+            </View>
+          );
+        }
+        const shown = open === note.ref;
+        return (
+          <View key={note.id} style={{ gap: 6 }}>
+            <View style={styles.row}>
+              <View style={styles.grow}>
+                <Text style={styles.sub}>{note.ref}</Text>
+                <Text style={styles.body}>{note.text}</Text>
+                <Text style={styles.muted}>{byLine(note)}</Text>
+              </View>
+              <Button
+                styles={styles}
+                label={shown ? "Close" : "Open"}
+                onPress={() => setOpen(shown ? null : note.ref)}
+              />
+              <Button
+                styles={styles}
+                label="Delete"
+                onPress={() =>
+                  setDraft((d) => ({ ...d, removed: { ...d.removed, [note.id]: true } }))
+                }
+              />
+            </View>
+            {shown && text.data ? (
+              <Text selectable style={text.data.ok ? styles.body : styles.danger}>
+                {text.data.ok ? text.data.text.trimEnd() : text.data.error}
+              </Text>
+            ) : null}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
 export function MemorySection({ theme, layout, repoRoot }: MemorySectionProps) {
   const styles = useStyles(theme, layout.compact);
   const read = useRpc(readMemory);
@@ -447,6 +533,8 @@ export function MemorySection({ theme, layout, repoRoot }: MemorySectionProps) {
           placeholder="What was decided, and why"
         />
       </View>
+
+      <Notes styles={styles} view={view} repoRoot={repoRoot} draft={draft} setDraft={setDraft} />
 
       <View style={[styles.card, styles.locked]}>
         <CardHead

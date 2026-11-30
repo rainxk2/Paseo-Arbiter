@@ -35,7 +35,7 @@ const SettingsViewSchema = z.object({
   error: z.string().nullable(),
   problems: z.array(z.string()),
   models: z.array(ModelEntrySchema),
-  /** Each role's model and its own reasoning, Fast and permission, by config path ("seats.c1", "orchestration.merger"). */
+  /** Each role's model and its own reasoning, Fast and permission, by config path ("seats.c1", "orchestration.merger", "coordinator.thread"). */
   roles: z.record(
     z.string(),
     z.object({ key: z.string(), effort: z.string(), fast: z.boolean(), permission: z.string().optional() }),
@@ -74,6 +74,14 @@ const SettingsViewSchema = z.object({
     mergeMethod: z.string(),
     prLanguage: z.string(),
     humanizer: z.string(),
+  }),
+  /** The Coordinator tab: each role's model, or "" while none is picked. */
+  coordinator: z.object({
+    coordinator: z.string(),
+    thread: z.string(),
+    arbiter: z.string(),
+    /** The Watcher's model, or "" for none. */
+    watcher: z.string(),
   }),
 });
 export type SettingsView = z.infer<typeof SettingsViewSchema>;

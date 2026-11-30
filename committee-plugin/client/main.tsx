@@ -14,7 +14,7 @@ import {
   type SettingsView,
 } from "../shared/rpc";
 
-type Tab = "committee" | "orchestration";
+type Tab = "committee" | "orchestration" | "coordinator";
 type Layout = PluginSurfaceProps["layout"];
 type Option = { id: string; label: string };
 
@@ -399,6 +399,10 @@ const PERMISSION_HINTS: Record<string, string> = {
   "orchestration.reviewerB": "Suggested: Bypass or Full access.",
   "orchestration.merger": "Suggested: Read-only.",
   "orchestration.watcher": "Suggested: Bypass or Full access.",
+  "coordinator.coordinator": "Suggested: Bypass or Full access.",
+  "coordinator.thread": "Suggested: Bypass or Full access.",
+  "coordinator.arbiter": "Suggested: Bypass or Full access.",
+  "coordinator.watcher": "Suggested: Bypass or Full access.",
 };
 
 function RolePicker({
@@ -461,6 +465,10 @@ const HINTS: Record<string, string> = {
   "orchestration.reviewerB": "Suggested: High. The last check before a merge.",
   "orchestration.merger": "Suggested: Low. It only writes the PR text.",
   "orchestration.watcher": "Suggested: Low. It only reads the agents' latest output.",
+  "coordinator.coordinator": "Suggested: High.",
+  "coordinator.thread": "Suggested: High.",
+  "coordinator.arbiter": "Suggested: High.",
+  "coordinator.watcher": "Suggested: Low. It only reads the threads' latest output.",
 };
 
 function Hint({ path, styles }: Kit & { path: string }) {
@@ -854,6 +862,51 @@ function OrchestrationTab({ view, ...kit }: Kit & { view: SettingsView }) {
   );
 }
 
+function CoordinatorTab({ view, ...kit }: Kit & { view: SettingsView }) {
+  const c = view.coordinator;
+  return (
+    <>
+      <Text style={kit.styles.muted}>
+        One coordinator per repo: the chat you talk to about that repo. Open it from Coordinator in
+        the sidebar. It answers quick things itself and starts normal chats and simple fixes on its
+        own. It starts a Committee, an Orchestration or an Arbiter Loop only when you ask.
+      </Text>
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Coordinator"
+        help="The coordinator chat itself. A change applies to the next coordinator chat that is opened; one that is already open keeps its model."
+        path="coordinator.coordinator"
+        value={c.coordinator}
+      />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Thread"
+        help="The normal chats and simple fixes the coordinator starts on its own."
+        path="coordinator.thread"
+        value={c.thread}
+      />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Arbiter"
+        help="The Arbiter chat the coordinator starts when you ask it for a Committee or an Arbiter Loop. An Orchestration it starts uses the Orchestrator card on the Orchestration tab."
+        path="coordinator.arbiter"
+        value={c.arbiter}
+      />
+      <RoleCard
+        {...kit}
+        view={view}
+        title="Watcher"
+        help="Checks every running agent every 5 minutes. When a thread looks hung, it messages the coordinator. If the coordinator itself dies, or hangs with no heartbeat for 20 minutes, it gets the coordinator going again."
+        path="coordinator.watcher"
+        value={c.watcher}
+      />
+    </>
+  );
+}
+
 export function MainSurface({ theme, layout }: PluginSurfaceProps) {
   const styles = useStyles(theme, layout);
   const [tab, setTab] = useState<Tab>("committee");
@@ -863,6 +916,7 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
   const tabs: { id: Tab; label: string }[] = [
     { id: "committee", label: "Committee" },
     { id: "orchestration", label: "Orchestration" },
+    { id: "coordinator", label: "Coordinator" },
   ];
 
   const [pending, setPending] = useState<Record<string, Pending>>({});
@@ -925,6 +979,7 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
               <>
                 {tab === "committee" ? <CommitteeTab view={view} {...kit} /> : null}
                 {tab === "orchestration" ? <OrchestrationTab view={view} {...kit} /> : null}
+                {tab === "coordinator" ? <CoordinatorTab view={view} {...kit} /> : null}
               </>
             ) : null}
           </>

@@ -1,5 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import type { ComponentType } from "react";
+import { CoordinatorScreen } from "./client/coordinator";
 import { MemoryScreen } from "./client/screen";
 import { MemorySection, type MemorySectionProps } from "./client/section";
 
@@ -23,6 +24,13 @@ export default function contribute(client: PluginClientContext) {
     icon: "BookOpen",
     surface: "memory",
   });
+  const removeCoordinatorSurface = client.addSurface("coordinator", CoordinatorScreen);
+  const removeCoordinatorItem = client.addSidebarItem({
+    id: "coordinator",
+    title: "Coordinator",
+    icon: "Network",
+    surface: "coordinator",
+  });
   const fork = client as PluginClientContext & ForkClient;
   const removeSection = fork.addProjectSettingsSection?.({
     id: "memory",
@@ -31,6 +39,8 @@ export default function contribute(client: PluginClientContext) {
   });
   return () => {
     removeSection?.();
+    removeCoordinatorItem();
+    removeCoordinatorSurface();
     removeItem();
     removeSurface();
   };

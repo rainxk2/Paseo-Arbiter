@@ -55,6 +55,13 @@ const browserProfile = (raw: Json, seat: string): unknown => raw.browserProfiles
 const single = (node: Json, key: string): unknown =>
   node?.[key] ?? node?.[`${key}s`]?.claude ?? node?.[`${key}s`]?.codex;
 
+const COORDINATOR_ROLES = [
+  ["coordinator", "Coordinator"],
+  ["thread", "Thread"],
+  ["arbiter", "Arbiter"],
+  ["watcher", "Watcher"],
+] as const;
+
 export function problems(raw: Json): string[] {
   const out: string[] = [];
   const models: Json = raw.models && typeof raw.models === "object" ? raw.models : {};
@@ -104,6 +111,11 @@ export function problems(raw: Json): string[] {
   else if (bp1 === bp2) out.push("The two seats need different browser profiles");
   const rounds = raw.maxRounds ?? 5;
   if (!Number.isInteger(rounds) || rounds < 3 || rounds > 10) out.push("Round cap must be 3 to 10");
+  // The coordinator's roles are optional: none is filled in until Andy picks it on its card.
+  for (const [key, label] of COORDINATOR_ROLES) {
+    const ref = raw.coordinator?.[key];
+    if (ref !== undefined && ref !== null && ref !== "") familyOf(ref, label);
+  }
   const o: Json | undefined = raw.orchestration;
   if (!o || typeof o !== "object") {
     out.push("There is no orchestration section yet: run the skills installer once to add it");
@@ -241,6 +253,10 @@ const PERMISSION_DEFAULTS: Record<string, string> = {
   "orchestration.reviewerB": "full",
   "orchestration.merger": "read-only",
   "orchestration.watcher": "full",
+  "coordinator.coordinator": "full",
+  "coordinator.thread": "full",
+  "coordinator.arbiter": "full",
+  "coordinator.watcher": "full",
 };
 
 type RoleOption = { key: string; effort: string; fast: boolean; permission: string };
@@ -263,6 +279,10 @@ function roleOptions(raw: Json): Record<string, RoleOption> {
     "orchestration.reviewerB": o.reviewerB,
     "orchestration.merger": o.merger,
     "orchestration.watcher": o.watcher,
+    "coordinator.coordinator": raw.coordinator?.coordinator,
+    "coordinator.thread": raw.coordinator?.thread,
+    "coordinator.arbiter": raw.coordinator?.arbiter,
+    "coordinator.watcher": raw.coordinator?.watcher,
   };
   const out: Record<string, RoleOption> = {};
   for (const [p, ref] of Object.entries(refs)) {
@@ -335,6 +355,12 @@ export async function readSettingsImpl(): Promise<SettingsView> {
       prLanguage: typeof o.prLanguage === "string" ? o.prLanguage : "english",
       humanizer: typeof o.humanizer === "string" ? o.humanizer : "",
     },
+    coordinator: {
+      coordinator: role(raw.coordinator?.coordinator),
+      thread: role(raw.coordinator?.thread),
+      arbiter: role(raw.coordinator?.arbiter),
+      watcher: role(raw.coordinator?.watcher),
+    },
   };
 }
 
@@ -367,6 +393,10 @@ const WRITABLE = new Set([
   "orchestration.mergeMethod",
   "orchestration.prLanguage",
   "orchestration.humanizer",
+  "coordinator.coordinator",
+  "coordinator.thread",
+  "coordinator.arbiter",
+  "coordinator.watcher",
 ]);
 
 function apply(raw: Json, change: Change): string | null {

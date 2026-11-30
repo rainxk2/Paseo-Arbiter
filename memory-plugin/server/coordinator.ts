@@ -224,7 +224,7 @@ export const FAST = { service_tier: "fast" };
 
 // ---- opening it -------------------------------------------------------------------------------------
 
-/** What the coordinator chat is told on every open, so it holds through a compaction. */
+/** What the coordinator chat is told on every open: its role and its whole skill, so both hold through a compaction. */
 export function coordinatorNote(
   cwd: string,
   labels: Readonly<Record<string, string>>,
@@ -234,11 +234,42 @@ export function coordinatorNote(
   if (typeof spec === "string") return null;
   const skill = skillDir(spec);
   const repo = path.resolve(cwd);
-  return [
+  const head = [
     `You are the coordinator of ${path.basename(repo)} (${repo}): the one chat Andy talks to about this repo.`,
-    `Your instructions are the coordinator skill: ${path.join(skill, "SKILL.md")}. Read that file before you answer your first message, and again right after this chat is compacted. Each time, then run: node "${path.join(skill, "coordinator.mjs")}" status --repo "${repo}"`,
+  ];
+  const run = `node "${path.join(skill, "coordinator.mjs")}" status --repo "${repo}"`;
+  const text = skillText(skill);
+  if (!text) {
+    // No readable skill text: point at the file instead.
+    return [
+      ...head,
+      `Your instructions are the coordinator skill: ${path.join(skill, "SKILL.md")}. Read that file before you answer your first message, and again right after this chat is compacted. Each time, then run: ${run}`,
+      "Follow the skill exactly. You never change code yourself.",
+    ].join("\n");
+  }
+  // The whole skill goes into the chat's instructions, read from disk on every open, so the chat
+  // never depends on choosing to read the file and a changed skill reaches it on the next open.
+  return [
+    ...head,
+    `Your instructions are the coordinator skill below, copied from ${path.join(skill, "SKILL.md")}. The skill's folder is ${skill}; its commands are: node "${path.join(skill, "coordinator.mjs")}" <command> --repo "${repo}".`,
+    `Before you answer your first message, and again right after this chat is compacted, run: ${run}`,
     "Follow the skill exactly. You never change code yourself.",
+    "",
+    "<coordinator-skill>",
+    text,
+    "</coordinator-skill>",
   ].join("\n");
+}
+
+/** SKILL.md without its front matter, or null when it cannot be read. */
+function skillText(skill: string): string | null {
+  try {
+    const raw = readFileSync(path.join(skill, "SKILL.md"), "utf8").replace(/^\uFEFF/, "");
+    const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
+    return body || null;
+  } catch {
+    return null;
+  }
 }
 
 async function isOpenable(paseo: PaseoApi, agentId: string): Promise<boolean> {

@@ -1028,6 +1028,20 @@ function GroupChatTab({ view, ...kit }: Kit & { view: SettingsView }) {
           </SettingCard>
         );
       })}
+      <SettingCard<string>
+        {...kit}
+        title="You"
+        help="The colour of your own bubbles in the group chat."
+        path="groupChat.colors.andy"
+        value={g.colors.andy}
+      >
+        {(draft, setDraft) => (
+          <>
+            <Text style={kit.styles.muted}>Bubble colour</Text>
+            <ColorPicker {...kit} value={draft} onPick={setDraft} />
+          </>
+        )}
+      </SettingCard>
     </>
   );
 }

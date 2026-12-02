@@ -88,7 +88,7 @@ const SettingsViewSchema = z.object({
     claude: z.string(),
     gpt: z.string(),
     third: z.string(),
-    colors: z.object({ claude: z.string(), gpt: z.string(), third: z.string() }),
+    colors: z.object({ claude: z.string(), gpt: z.string(), third: z.string(), andy: z.string() }),
   }),
 });
 export type SettingsView = z.infer<typeof SettingsViewSchema>;
@@ -174,6 +174,8 @@ const GroupChatViewSchema = z.object({
     })
     .nullable(),
   debate: z.boolean(),
+  /** The colour of Andy's own bubbles, or "" for the theme's accent. */
+  andyColor: z.string(),
   error: z.string().nullable(),
 });
 export type GroupChatView = z.infer<typeof GroupChatViewSchema>;

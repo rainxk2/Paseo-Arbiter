@@ -3,7 +3,7 @@ import { useRpc, useWorkspace, type PluginWorkspacePanelProps } from "@getpaseo/
 import { Markdown } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { groupChatDebate, groupChatSend, groupChatView, type ChatMessage, type GroupChatView } from "../shared/rpc";
 
 function useStyles(theme: PluginTheme, compact: boolean) {
@@ -100,8 +100,8 @@ function Bubble({
   if (message.from === "andy") {
     return (
       <View style={styles.right}>
-        <View style={[styles.bubble, { backgroundColor: theme.colors.accent }]}>
-          <Text selectable style={[styles.text, { color: theme.colors.accentForeground }]}>
+        <View style={[styles.bubble, { backgroundColor: view.andyColor || theme.colors.accent }]}>
+          <Text selectable style={[styles.text, { color: view.andyColor ? "#FFFFFF" : theme.colors.accentForeground }]}>
             {message.text}
           </Text>
         </View>
@@ -186,6 +186,18 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
     const text = draft.trim();
     if (text && !busy && !waiting) sending.mutate(text);
   };
+  // In a browser on a wide screen Enter sends and Shift+Enter makes a new line, as in a normal chat.
+  // An Enter that finishes Korean (IME) composition is left alone.
+  const enterSends = Platform.OS === "web" && !layout.compact;
+  const onKeyPress = (e: {
+    nativeEvent: { key: string; shiftKey?: boolean; isComposing?: boolean; keyCode?: number };
+    preventDefault: () => void;
+  }) => {
+    const k = e.nativeEvent;
+    if (!enterSends || k.key !== "Enter" || k.shiftKey || k.isComposing || k.keyCode === 229) return;
+    e.preventDefault();
+    submit();
+  };
 
   return (
     <View style={styles.screen}>
@@ -242,17 +254,9 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
           placeholder={waiting ? "답을 기다리는 중" : "메시지 (@claude, @gpt)"}
           placeholderTextColor={theme.colors.foregroundMuted}
           multiline
+          onKeyPress={onKeyPress}
           style={styles.input}
         />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={view?.debate ? "토론 멈춤" : "토론 시작"}
-          disabled={busy}
-          onPress={() => toggling.mutate({ on: !view?.debate, text: view?.debate ? "" : draft })}
-          style={[styles.ghost, busy ? { opacity: 0.5 } : null]}
-        >
-          <Text style={styles.ghostText}>{view?.debate ? "토론 멈춤" : "토론 시작"}</Text>
-        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="보내기"
@@ -261,6 +265,15 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
           style={[styles.send, busy || waiting || !draft.trim() ? { opacity: 0.5 } : null]}
         >
           <Text style={styles.sendText}>보내기</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={view?.debate ? "토론 멈춤" : "토론 시작"}
+          disabled={busy}
+          onPress={() => toggling.mutate({ on: !view?.debate, text: view?.debate ? "" : draft })}
+          style={[styles.ghost, busy ? { opacity: 0.5 } : null]}
+        >
+          <Text style={styles.ghostText}>{view?.debate ? "토론 멈춤" : "토론 시작"}</Text>
         </Pressable>
       </View>
     </View>

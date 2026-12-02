@@ -80,6 +80,12 @@ function seatName(seat: Seat, family: string): string {
   return family === "gemini" ? "Gemini" : capital(family);
 }
 
+/** The colour Andy picked for his own bubbles, or "" for the theme's accent. */
+function andyColor(): string {
+  const color = (readJson(configFile()) ?? {}).groupChat?.colors?.andy;
+  return typeof color === "string" ? color : "";
+}
+
 /** The seats with a model on their card, in seat order. An empty card leaves its seat out. */
 function seatsInRoom(): SeatInfo[] {
   const config = readJson(configFile()) ?? {};
@@ -502,6 +508,7 @@ export function groupChatViewImpl(folder: string, paseo: PaseoApi): GroupChatVie
         }
       : null,
     debate: room.debate.on,
+    andyColor: andyColor(),
     error: inRoom.length ? null : "No model is picked yet: pick them on the Group Chat tab in Arbiter.",
   };
 }

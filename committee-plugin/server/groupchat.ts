@@ -9,7 +9,7 @@
 //   - A model never answers another model. Every message in the room is queued for each seat that
 //     did not write it, and handed to that model, marked "for reading", at the start of its next turn.
 //   - A debate runs round after round, each round on the same wait list, until Andy stops it.
-//   - A model that crashes, or shows no progress for 20 minutes, is restarted with the same message,
+//   - A model that crashes is restarted with the same message,
 //     every time, and the wait list keeps waiting for it.
 //
 // The room is saved after every change in ~/.committee/groupchat/, so a daemon restart picks up a
@@ -27,9 +27,7 @@ import { committeeHome, configFile } from "./committee";
 type PaseoApi = PluginHandlerContext["paseo"];
 type Json = Record<string, any>;
 
-/** No new output for this long while a model is answering means it hung: it is restarted. */
-const HANG_MS = 20 * 60_000;
-/** How long one wait for a turn lasts before the progress check. Not a limit: the wait goes on. */
+/** How long one wait for a turn lasts before the next one. Not a limit: the wait goes on until the turn ends. */
 const WAIT_SLICE_MS = 60_000;
 /** A fresh model is told the room's earlier messages, up to this many. */
 const RECAP_MESSAGES = 100;
@@ -361,16 +359,7 @@ async function answer(paseo: PaseoApi, room: Room, seat: Seat): Promise<void> {
         } else {
           result = await chat.waitForFinish(WAIT_SLICE_MS);
         }
-        let lastSeq = -1;
-        let lastProgress = Date.now();
         while (result.status === "timeout" || result.status === "permission") {
-          const page = await chat.timeline.refetch({ direction: "tail", limit: 1 });
-          if (page.window.nextSeq !== lastSeq) {
-            lastSeq = page.window.nextSeq;
-            lastProgress = Date.now();
-          } else if (Date.now() - lastProgress > HANG_MS) {
-            throw new Error("no progress for 20 minutes");
-          }
           result = await chat.waitForFinish(WAIT_SLICE_MS);
         }
         if (result.status === "error") throw new Error(result.error ?? "the turn failed");
@@ -380,7 +369,7 @@ async function answer(paseo: PaseoApi, room: Room, seat: Seat): Promise<void> {
         finishIfDone(paseo, room);
         return;
       } catch (e) {
-        // Crashed or hung: the same message goes to the model again, every time.
+        // Crashed: the same message goes to the model again, every time.
         failures++;
         const st = seatState(room, seat);
         if (st.agentId) {

@@ -148,6 +148,9 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
     refetchInterval: (q) => (q.state.data?.round ? 1500 : 5000),
   });
   const [draft, setDraft] = useState("");
+  // Where the cursor is, so Tab completes the @name being typed; and where to put it after a completion.
+  const cursor = useRef(0);
+  const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const after = (res: { ok: boolean; error: string | null }) => {
     setError(res.ok ? null : (res.error ?? "Something went wrong"));
@@ -189,11 +192,31 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
   // In a browser on a wide screen Enter sends and Shift+Enter makes a new line, as in a normal chat.
   // An Enter that finishes Korean (IME) composition is left alone.
   const enterSends = Platform.OS === "web" && !layout.compact;
+  // Tab after "@c" or "@g" (the start of a seat's @name) completes it to "@claude " / "@gpt ".
+  const complete = (): boolean => {
+    const at = Math.min(cursor.current, draft.length);
+    const typed = /@(\w+)$/.exec(draft.slice(0, at));
+    if (!typed) return false;
+    const prefix = typed[1].toLowerCase();
+    const handle = (view?.seats ?? []).map((s) => s.handle).find((h) => h.startsWith(prefix));
+    if (!handle) return false;
+    const start = at - typed[1].length;
+    const next = `${draft.slice(0, start)}${handle} ${draft.slice(at)}`;
+    const end = start + handle.length + 1;
+    setDraft(next);
+    cursor.current = end;
+    setSelection({ start: end, end });
+    return true;
+  };
   const onKeyPress = (e: {
     nativeEvent: { key: string; shiftKey?: boolean; isComposing?: boolean; keyCode?: number };
     preventDefault: () => void;
   }) => {
     const k = e.nativeEvent;
+    if (k.key === "Tab" && !k.shiftKey && !k.isComposing && complete()) {
+      e.preventDefault();
+      return;
+    }
     if (!enterSends || k.key !== "Enter" || k.shiftKey || k.isComposing || k.keyCode === 229) return;
     e.preventDefault();
     submit();
@@ -255,6 +278,11 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
           placeholderTextColor={theme.colors.foregroundMuted}
           multiline
           onKeyPress={onKeyPress}
+          selection={selection}
+          onSelectionChange={(e) => {
+            cursor.current = e.nativeEvent.selection.end;
+            if (selection) setSelection(undefined);
+          }}
           style={styles.input}
         />
         <Pressable

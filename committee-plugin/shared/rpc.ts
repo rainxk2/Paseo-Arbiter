@@ -83,6 +83,13 @@ const SettingsViewSchema = z.object({
     /** The Watcher's model, or "" for none. */
     watcher: z.string(),
   }),
+  /** The Group Chat tab: each seat's model ("" while empty) and its bubble colour ("" for the default). */
+  groupChat: z.object({
+    claude: z.string(),
+    gpt: z.string(),
+    third: z.string(),
+    colors: z.object({ claude: z.string(), gpt: z.string(), third: z.string() }),
+  }),
 });
 export type SettingsView = z.infer<typeof SettingsViewSchema>;
 
@@ -111,4 +118,85 @@ export const writeSettings = defineRpc({
   name: "committee.settings.change",
   input: z.object({ changes: z.array(ChangeSchema).min(1) }),
   output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+});
+
+// ---- Group Chat ---------------------------------------------------------------------------------
+
+/** The three seats: one Claude model, one GPT model, and one model from a third company. */
+export const SEATS = ["claude", "gpt", "third"] as const;
+export type Seat = (typeof SEATS)[number];
+
+/** The bubble colours a seat card offers. "" is the theme's own colour. */
+export const BUBBLE_COLORS = [
+  "#D97757",
+  "#10A37F",
+  "#4285F4",
+  "#8E44AD",
+  "#E0A800",
+  "#E74C3C",
+  "#16A085",
+  "#7F8C8D",
+];
+
+const ChatMessageSchema = z.object({
+  id: z.string(),
+  /** "andy", or the seat that wrote it. */
+  from: z.enum(["andy", ...SEATS]),
+  /** "Claude", "GPT"; empty for Andy. */
+  name: z.string(),
+  /** The model that wrote it, as "Opus 5.5"; empty for Andy. */
+  model: z.string(),
+  text: z.string(),
+  at: z.string(),
+  /** Written in a debate round. */
+  debate: z.boolean(),
+});
+export type ChatMessage = z.infer<typeof ChatMessageSchema>;
+
+const SeatViewSchema = z.object({
+  seat: z.enum(SEATS),
+  name: z.string(),
+  /** What Andy types after @ to call this seat alone. */
+  handle: z.string(),
+  model: z.string(),
+  color: z.string(),
+});
+
+const GroupChatViewSchema = z.object({
+  /** The seats with a model on their card. An empty seat is not in the room. */
+  seats: z.array(SeatViewSchema),
+  messages: z.array(ChatMessageSchema),
+  /** The wait list of the round now running, or null when nobody is answering. */
+  round: z
+    .object({
+      debate: z.boolean(),
+      waiting: z.array(z.object({ seat: z.enum(SEATS), status: z.enum(["writing", "done"]) })),
+    })
+    .nullable(),
+  debate: z.boolean(),
+  error: z.string().nullable(),
+});
+export type GroupChatView = z.infer<typeof GroupChatViewSchema>;
+
+/** One workspace's room. Each workspace folder has its own; the models work in that folder. */
+export const groupChatView = defineRpc({
+  name: "groupchat.view",
+  input: z.object({ folder: z.string().min(1) }),
+  output: GroupChatViewSchema,
+});
+
+const ResultSchema = z.object({ ok: z.boolean(), error: z.string().nullable() });
+
+/** Andy's message. No @: every seat in the room answers. @claude / @gpt: only those answer. */
+export const groupChatSend = defineRpc({
+  name: "groupchat.send",
+  input: z.object({ folder: z.string().min(1), text: z.string().min(1) }),
+  output: ResultSchema,
+});
+
+/** Starts or stops a debate. A debate runs round after round until Andy stops it. */
+export const groupChatDebate = defineRpc({
+  name: "groupchat.debate",
+  input: z.object({ folder: z.string().min(1), on: z.boolean(), text: z.string() }),
+  output: ResultSchema,
 });

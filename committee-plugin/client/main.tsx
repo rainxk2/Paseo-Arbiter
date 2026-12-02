@@ -28,7 +28,7 @@ function useStyles(theme: PluginTheme, layout: Layout) {
     () => ({
       screen: { flex: 1, backgroundColor: theme.colors.surface0 },
       body: { padding: pad, gap: layout.compact ? 10 : 14 },
-      tabs: { flexDirection: "row" as const, gap: 8, padding: pad, paddingBottom: 0 },
+      tabs: { flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 8, padding: pad, paddingBottom: 0 },
       tab: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8 },
       tabOn: { backgroundColor: theme.colors.accent },
       tabOff: { backgroundColor: "transparent" },

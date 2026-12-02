@@ -171,8 +171,11 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
   const scroll = useRef<ScrollView>(null);
   const view = query.data;
   const count = view?.messages.length ?? 0;
+  // A new message scrolls to the end only while Andy is already at the end; if he scrolled up to
+  // read, his view stays where it is.
+  const atEnd = useRef(true);
   useEffect(() => {
-    scroll.current?.scrollToEnd({ animated: count > 0 });
+    if (atEnd.current) scroll.current?.scrollToEnd({ animated: count > 0 });
   }, [count]);
 
   if (!folder) {
@@ -234,7 +237,15 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
         {view?.debate ? <Text style={[styles.member, { color: theme.colors.statusWarning }]}>토론 중</Text> : null}
       </View>
 
-      <ScrollView ref={scroll} contentContainerStyle={styles.list}>
+      <ScrollView
+        ref={scroll}
+        contentContainerStyle={styles.list}
+        scrollEventThrottle={100}
+        onScroll={(e) => {
+          const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+          atEnd.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 40;
+        }}
+      >
         {query.isPending ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
         {query.error ? <Text style={styles.muted}>{String(query.error)}</Text> : null}
         {view && view.messages.length === 0 && !view.error ? (

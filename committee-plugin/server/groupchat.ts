@@ -288,7 +288,7 @@ const running = new Set<string>();
 async function openable(paseo: PaseoApi, agentId: string): Promise<boolean> {
   try {
     const found = await paseo.agents.ref(agentId).refresh();
-    return Boolean(found && !found.agent.archivedAt && found.agent.status !== "closed");
+    return Boolean(found && !found.agent.archivedAt);
   } catch {
     return false;
   }
@@ -344,7 +344,7 @@ async function answer(paseo: PaseoApi, room: Room, seat: Seat): Promise<void> {
           turn.status = "done";
           turn.reply = null;
           save(room);
-          finishIfDone(paseo, room);
+          later(paseo, room);
           return;
         }
         const { agentId, fresh } = await chatFor(paseo, room, info, inRoom);
@@ -366,7 +366,7 @@ async function answer(paseo: PaseoApi, room: Room, seat: Seat): Promise<void> {
         turn.reply = (result.lastMessage ?? "").trim();
         turn.status = "done";
         save(room);
-        finishIfDone(paseo, room);
+        later(paseo, room);
         return;
       } catch (e) {
         // Crashed: the same message goes to the model again, every time.
@@ -388,6 +388,14 @@ async function answer(paseo: PaseoApi, room: Room, seat: Seat): Promise<void> {
   } finally {
     running.delete(key);
   }
+}
+
+/**
+ * Checks the wait list once this seat's wait has let go of its key, so the next debate round can
+ * start this seat again right away instead of skipping it.
+ */
+function later(paseo: PaseoApi, room: Room): void {
+  setImmediate(() => finishIfDone(paseo, room));
 }
 
 /** The wait list is empty: every reply posts together, in seat order, then a debate goes on. */

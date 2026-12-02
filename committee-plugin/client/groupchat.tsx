@@ -1,5 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, useWorkspace, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { Markdown } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
@@ -20,7 +21,8 @@ function useStyles(theme: PluginTheme, compact: boolean) {
       },
       member: { color: theme.colors.foregroundMuted, fontSize: 12 },
       list: { padding: compact ? 12 : 20, gap: 12 },
-      left: { alignSelf: "flex-start" as const, maxWidth: "82%" as const, gap: 4 },
+      // Model replies take a fixed width so Markdown tables and code blocks have room.
+      left: { alignSelf: "flex-start" as const, width: "88%" as const, gap: 4 },
       right: { alignSelf: "flex-end" as const, maxWidth: "82%" as const, gap: 4 },
       name: { color: theme.colors.foreground, fontSize: 12, fontWeight: "600" as const },
       bubble: { borderRadius: 14, paddingVertical: 9, paddingHorizontal: 13 },
@@ -122,9 +124,8 @@ function Bubble({
             : { backgroundColor: theme.colors.surface1, borderWidth: 1, borderColor: theme.colors.border },
         ]}
       >
-        <Text selectable style={[styles.text, { color: color ? "#FFFFFF" : theme.colors.foreground }]}>
-          {message.text}
-        </Text>
+        {/* Paseo's own Markdown renderer: tables, bold, lists and code show as in a normal chat. */}
+        <Markdown>{message.text}</Markdown>
       </View>
     </View>
   );

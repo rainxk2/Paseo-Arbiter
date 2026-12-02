@@ -245,6 +245,11 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
           const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
           atEnd.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 40;
         }}
+        // Replies lay out after they arrive (Markdown, long text), so the list keeps growing after
+        // the first scroll. While at the end, follow it, so the chat opens at the newest message.
+        onContentSizeChange={() => {
+          if (atEnd.current) scroll.current?.scrollToEnd({ animated: false });
+        }}
       >
         {query.isPending ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
         {query.error ? <Text style={styles.muted}>{String(query.error)}</Text> : null}

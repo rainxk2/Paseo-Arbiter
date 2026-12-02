@@ -8,7 +8,9 @@
 //     model called the list empties as soon as it finishes, so its reply shows then.
 //   - A model never answers another model. Every message in the room is queued for each seat that
 //     did not write it, and handed to that model, marked "for reading", at the start of its next turn.
-//   - A debate runs round after round, each round on the same wait list, until Andy stops it.
+//   - A debate runs round after round, each round on the same wait list, until Andy stops it or
+//     every model that answered a round ends its reply with the line [끝]. Then each model writes
+//     a summary of what the models agreed on, and the debate stops. One model ending it is not enough.
 //   - A model that crashes is restarted with the same message,
 //     every time, and the wait list keeps waiting for it.
 //
@@ -192,7 +194,8 @@ interface Room {
   folder: string;
   messages: ChatMessage[];
   seats: Partial<Record<Seat, SeatState>>;
-  round: { debate: boolean; order: Seat[]; turns: Partial<Record<Seat, Turn>> } | null;
+  /** summary: the last round of a debate, where every model wrote what the models agreed on. */
+  round: { debate: boolean; summary?: boolean; order: Seat[]; turns: Partial<Record<Seat, Turn>> } | null;
   debate: { on: boolean; round: number };
 }
 
@@ -242,18 +245,32 @@ function line(m: ChatMessage, me: Seat): string {
   return `[${who}] ${m.text}`;
 }
 
-function promptFor(room: Room, me: Seat, debate: boolean): { prompt: string; ids: string[] } {
+/** The line a model ends its debate reply with when it judges the debate finished. */
+const END_MARK = "[끝]";
+
+const endsDebate = (reply: string) => reply.trim().split("\n").at(-1)?.trim() === END_MARK;
+
+function promptFor(room: Room, me: Seat, debate: boolean, summary = false): { prompt: string; ids: string[] } {
   const st = seatState(room, me);
   const byId = new Map(room.messages.map((m) => [m.id, m]));
   const unseen = st.unseen.map((id) => byId.get(id)).filter((m): m is ChatMessage => Boolean(m));
   st.unseen = [];
   const ids = unseen.map((m) => m.id);
   if (debate) {
-    const head =
-      room.debate.round === 1
+    const head = summary
+      ? "Every model ended the debate. Write a summary for Andy of what the models agreed on through the debate: the points you reached together, not your own conclusion. Do not end this reply with " +
+        END_MARK +
+        "."
+      : room.debate.round === 1
         ? "Andy started a debate between the models and is reading along. Give your position on the topic."
         : `Debate round ${room.debate.round}. Andy is reading along. Reply to the other models' latest points: say where you agree, where you disagree and why.`;
     const parts = [head];
+    if (!summary) {
+      parts.push(
+        "",
+        `When you judge the debate finished, end your reply with a last line that is only ${END_MARK}. The debate stops only when every model ends its reply this way in the same round; otherwise it goes on.`,
+      );
+    }
     if (unseen.length) parts.push("", "Since your last turn:", ...unseen.map((m) => line(m, me)));
     return { ids, prompt: parts.join("\n") };
   }
@@ -414,16 +431,21 @@ function finishIfDone(paseo: PaseoApi, room: Room): void {
     );
   }
   room.round = null;
+  if (round.summary) room.debate.on = false;
   save(room);
-  if (room.debate.on) startRound(paseo, room, inRoom.map((s) => s.seat), true);
+  if (!room.debate.on) return;
+  // Every model that answered ended its reply with the end mark: each writes what they agreed on, then the debate stops.
+  const replies = round.order.map((s) => round.turns[s]!.reply).filter((r): r is string => r !== null);
+  const allEnded = round.debate && replies.length >= 2 && replies.every(endsDebate);
+  startRound(paseo, room, inRoom.map((s) => s.seat), true, allEnded);
 }
 
-function startRound(paseo: PaseoApi, room: Room, called: Seat[], debate: boolean): void {
-  if (debate) room.debate.round++;
+function startRound(paseo: PaseoApi, room: Room, called: Seat[], debate: boolean, summary = false): void {
+  if (debate && !summary) room.debate.round++;
   const turns: Partial<Record<Seat, Turn>> = {};
   const labels = new Map(seatsInRoom().map((s) => [s.seat, s.label]));
   for (const seat of called) {
-    const { prompt, ids } = promptFor(room, seat, debate);
+    const { prompt, ids } = promptFor(room, seat, debate, summary);
     turns[seat] = {
       status: "writing",
       prompt,
@@ -433,7 +455,7 @@ function startRound(paseo: PaseoApi, room: Room, called: Seat[], debate: boolean
       label: labels.get(seat) ?? "",
     };
   }
-  room.round = { debate, order: called, turns };
+  room.round = summary ? { debate, summary, order: called, turns } : { debate, order: called, turns };
   save(room);
   // Every called model starts now, at the same moment.
   for (const seat of called) void answer(paseo, room, seat);

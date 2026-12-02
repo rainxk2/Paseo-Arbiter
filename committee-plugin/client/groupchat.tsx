@@ -1,0 +1,267 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { useRpc, useWorkspace, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { groupChatDebate, groupChatSend, groupChatView, type ChatMessage, type GroupChatView } from "../shared/rpc";
+
+function useStyles(theme: PluginTheme, compact: boolean) {
+  return useMemo(
+    () => ({
+      screen: { flex: 1, backgroundColor: theme.colors.surface0 },
+      members: {
+        flexDirection: "row" as const,
+        flexWrap: "wrap" as const,
+        gap: 12,
+        paddingHorizontal: compact ? 12 : 20,
+        paddingVertical: 10,
+        borderBottomWidth: 1,
+        borderColor: theme.colors.border,
+      },
+      member: { color: theme.colors.foregroundMuted, fontSize: 12 },
+      list: { padding: compact ? 12 : 20, gap: 12 },
+      left: { alignSelf: "flex-start" as const, maxWidth: "82%" as const, gap: 4 },
+      right: { alignSelf: "flex-end" as const, maxWidth: "82%" as const, gap: 4 },
+      name: { color: theme.colors.foreground, fontSize: 12, fontWeight: "600" as const },
+      bubble: { borderRadius: 14, paddingVertical: 9, paddingHorizontal: 13 },
+      text: { fontSize: 14, lineHeight: 20 },
+      tag: { color: theme.colors.foregroundMuted, fontSize: 11 },
+      status: {
+        flexDirection: "row" as const,
+        flexWrap: "wrap" as const,
+        gap: 14,
+        paddingHorizontal: compact ? 12 : 20,
+        paddingVertical: 8,
+        borderTopWidth: 1,
+        borderColor: theme.colors.border,
+      },
+      statusText: { color: theme.colors.foreground, fontSize: 13 },
+      composer: {
+        flexDirection: "row" as const,
+        alignItems: "flex-end" as const,
+        gap: 8,
+        padding: compact ? 10 : 14,
+        borderTopWidth: 1,
+        borderColor: theme.colors.border,
+      },
+      input: {
+        flex: 1,
+        minHeight: 40,
+        maxHeight: 160,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        borderRadius: 10,
+        paddingHorizontal: 12,
+        paddingVertical: 9,
+        color: theme.colors.foreground,
+        fontSize: 14,
+      },
+      send: { paddingVertical: 10, paddingHorizontal: 16, borderRadius: 10, backgroundColor: theme.colors.accent },
+      sendText: { color: theme.colors.accentForeground, fontSize: 14, fontWeight: "600" as const },
+      ghost: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.border },
+      ghostText: { color: theme.colors.foreground, fontSize: 14 },
+      muted: { color: theme.colors.foregroundMuted, fontSize: 13 },
+      danger: { color: theme.colors.statusDanger, fontSize: 13, paddingHorizontal: compact ? 12 : 20 },
+    }),
+    [theme, compact],
+  );
+}
+
+type Styles = ReturnType<typeof useStyles>;
+
+/** "작성 중" with three dots that fill in one by one. */
+function Typing({ styles }: { styles: Styles }) {
+  const [dots, setDots] = useState(1);
+  useEffect(() => {
+    const timer = setInterval(() => setDots((d) => (d % 3) + 1), 450);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <Text style={styles.statusText}>
+      작성 중<Text style={{ opacity: 1 }}>{".".repeat(dots)}</Text>
+      <Text style={{ opacity: 0 }}>{".".repeat(3 - dots)}</Text>
+    </Text>
+  );
+}
+
+function Bubble({
+  message,
+  view,
+  theme,
+  styles,
+}: {
+  message: ChatMessage;
+  view: GroupChatView;
+  theme: PluginTheme;
+  styles: Styles;
+}) {
+  if (message.from === "andy") {
+    return (
+      <View style={styles.right}>
+        <View style={[styles.bubble, { backgroundColor: theme.colors.accent }]}>
+          <Text selectable style={[styles.text, { color: theme.colors.accentForeground }]}>
+            {message.text}
+          </Text>
+        </View>
+        {message.debate ? <Text style={[styles.tag, { alignSelf: "flex-end" }]}>토론</Text> : null}
+      </View>
+    );
+  }
+  const color = view.seats.find((s) => s.seat === message.from)?.color ?? "";
+  return (
+    <View style={styles.left}>
+      <Text style={styles.name}>
+        {message.name}
+        <Text style={styles.tag}>{`  ${message.model}${message.debate ? " · 토론" : ""}`}</Text>
+      </Text>
+      <View
+        style={[
+          styles.bubble,
+          color
+            ? { backgroundColor: color }
+            : { backgroundColor: theme.colors.surface1, borderWidth: 1, borderColor: theme.colors.border },
+        ]}
+      >
+        <Text selectable style={[styles.text, { color: color ? "#FFFFFF" : theme.colors.foreground }]}>
+          {message.text}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+/** The group chat of one workspace: opened from the new tab menu, next to a new chat. */
+export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProps) {
+  const styles = useStyles(theme, layout.compact);
+  const folder = useWorkspace(workspaceId, (w) => w.directory);
+  const read = useRpc(groupChatView);
+  const send = useRpc(groupChatSend);
+  const debate = useRpc(groupChatDebate);
+  const qc = useQueryClient();
+  const queryKey = ["groupchat", folder];
+  const query = useQuery({
+    queryKey,
+    queryFn: () => read({ folder: folder! }),
+    enabled: Boolean(folder),
+    // Fast while a reply is coming, slower when the room is quiet.
+    refetchInterval: (q) => (q.state.data?.round ? 1500 : 5000),
+  });
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const after = (res: { ok: boolean; error: string | null }) => {
+    setError(res.ok ? null : (res.error ?? "Something went wrong"));
+    if (res.ok) setDraft("");
+    qc.invalidateQueries({ queryKey });
+  };
+  const sending = useMutation({
+    mutationFn: (text: string) => send({ folder: folder!, text }),
+    onSuccess: after,
+    onError: (e) => setError(String(e)),
+  });
+  const toggling = useMutation({
+    mutationFn: (input: { on: boolean; text: string }) => debate({ folder: folder!, ...input }),
+    onSuccess: after,
+    onError: (e) => setError(String(e)),
+  });
+
+  const scroll = useRef<ScrollView>(null);
+  const view = query.data;
+  const count = view?.messages.length ?? 0;
+  useEffect(() => {
+    scroll.current?.scrollToEnd({ animated: count > 0 });
+  }, [count]);
+
+  if (!folder) {
+    return (
+      <View style={[styles.screen, { padding: 20 }]}>
+        <ActivityIndicator color={theme.colors.foregroundMuted} />
+      </View>
+    );
+  }
+
+  const waiting = Boolean(view?.round) && !view?.debate;
+  const busy = sending.isPending || toggling.isPending;
+  const submit = () => {
+    const text = draft.trim();
+    if (text && !busy && !waiting) sending.mutate(text);
+  };
+
+  return (
+    <View style={styles.screen}>
+      <View style={styles.members}>
+        {view?.seats.map((s) => (
+          <Text key={s.seat} style={styles.member}>
+            <Text style={{ color: s.color || theme.colors.foreground, fontWeight: "600" }}>{s.name}</Text>
+            {` ${s.model} · @${s.handle}`}
+          </Text>
+        ))}
+        {view?.debate ? <Text style={[styles.member, { color: theme.colors.statusWarning }]}>토론 중</Text> : null}
+      </View>
+
+      <ScrollView ref={scroll} contentContainerStyle={styles.list}>
+        {query.isPending ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
+        {query.error ? <Text style={styles.muted}>{String(query.error)}</Text> : null}
+        {view && view.messages.length === 0 && !view.error ? (
+          <Text style={styles.muted}>
+            아직 대화가 없어요. @ 없이 보내면 모두가 답하고, @claude나 @gpt를 붙이면 그 모델만 답해요.
+          </Text>
+        ) : null}
+        {view?.messages.map((m) => (
+          <Bubble key={m.id} message={m} view={view} theme={theme} styles={styles} />
+        ))}
+      </ScrollView>
+
+      {view?.round ? (
+        <View style={styles.status}>
+          {view.round.waiting.map((w) => {
+            const seat = view.seats.find((s) => s.seat === w.seat);
+            return (
+              <View key={w.seat} style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+                <Text style={[styles.statusText, { fontWeight: "600", color: seat?.color || theme.colors.foreground }]}>
+                  {seat?.name ?? w.seat}
+                </Text>
+                {w.status === "writing" ? (
+                  <Typing styles={styles} />
+                ) : (
+                  <Text style={[styles.statusText, { color: theme.colors.statusSuccess }]}>답변 완료</Text>
+                )}
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {view?.error ? <Text style={styles.danger}>{view.error}</Text> : null}
+      {error ? <Text style={styles.danger}>{error}</Text> : null}
+
+      <View style={styles.composer}>
+        <TextInput
+          value={draft}
+          onChangeText={setDraft}
+          placeholder={waiting ? "답을 기다리는 중" : "메시지 (@claude, @gpt)"}
+          placeholderTextColor={theme.colors.foregroundMuted}
+          multiline
+          style={styles.input}
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={view?.debate ? "토론 멈춤" : "토론 시작"}
+          disabled={busy}
+          onPress={() => toggling.mutate({ on: !view?.debate, text: view?.debate ? "" : draft })}
+          style={[styles.ghost, busy ? { opacity: 0.5 } : null]}
+        >
+          <Text style={styles.ghostText}>{view?.debate ? "토론 멈춤" : "토론 시작"}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="보내기"
+          disabled={busy || waiting || !draft.trim()}
+          onPress={submit}
+          style={[styles.send, busy || waiting || !draft.trim() ? { opacity: 0.5 } : null]}
+        >
+          <Text style={styles.sendText}>보내기</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}

@@ -116,6 +116,14 @@ export function problems(raw: Json): string[] {
     const ref = raw.coordinator?.[key];
     if (ref !== undefined && ref !== null && ref !== "") familyOf(ref, label);
   }
+  // The Group Chat seats are optional: an empty seat is not in the room.
+  for (const seat of ["claude", "gpt", "third"]) {
+    const ref = raw.groupChat?.[seat];
+    if (ref !== undefined && ref !== null && ref !== "") familyOf(ref, `Group Chat ${seat} seat`);
+    const color = raw.groupChat?.colors?.[seat];
+    if (color !== undefined && color !== "" && !(typeof color === "string" && /^#[0-9A-Fa-f]{6}$/.test(color)))
+      out.push(`Group Chat ${seat} colour must be a colour like #D97757, or empty`);
+  }
   const o: Json | undefined = raw.orchestration;
   if (!o || typeof o !== "object") {
     out.push("There is no orchestration section yet: run the skills installer once to add it");
@@ -257,6 +265,9 @@ const PERMISSION_DEFAULTS: Record<string, string> = {
   "coordinator.thread": "full",
   "coordinator.arbiter": "full",
   "coordinator.watcher": "full",
+  "groupChat.claude": "full",
+  "groupChat.gpt": "full",
+  "groupChat.third": "full",
 };
 
 type RoleOption = { key: string; effort: string; fast: boolean; permission: string };
@@ -283,6 +294,9 @@ function roleOptions(raw: Json): Record<string, RoleOption> {
     "coordinator.thread": raw.coordinator?.thread,
     "coordinator.arbiter": raw.coordinator?.arbiter,
     "coordinator.watcher": raw.coordinator?.watcher,
+    "groupChat.claude": raw.groupChat?.claude,
+    "groupChat.gpt": raw.groupChat?.gpt,
+    "groupChat.third": raw.groupChat?.third,
   };
   const out: Record<string, RoleOption> = {};
   for (const [p, ref] of Object.entries(refs)) {
@@ -298,6 +312,9 @@ function roleOptions(raw: Json): Record<string, RoleOption> {
   }
   return out;
 }
+
+const color = (raw: Json, seat: string): string =>
+  typeof raw.groupChat?.colors?.[seat] === "string" ? raw.groupChat.colors[seat] : "";
 
 export async function readSettingsImpl(): Promise<SettingsView> {
   const { exists, raw, error } = readRaw();
@@ -361,6 +378,16 @@ export async function readSettingsImpl(): Promise<SettingsView> {
       arbiter: role(raw.coordinator?.arbiter),
       watcher: role(raw.coordinator?.watcher),
     },
+    groupChat: {
+      claude: role(raw.groupChat?.claude),
+      gpt: role(raw.groupChat?.gpt),
+      third: role(raw.groupChat?.third),
+      colors: {
+        claude: color(raw, "claude"),
+        gpt: color(raw, "gpt"),
+        third: color(raw, "third"),
+      },
+    },
   };
 }
 
@@ -397,6 +424,12 @@ const WRITABLE = new Set([
   "coordinator.thread",
   "coordinator.arbiter",
   "coordinator.watcher",
+  "groupChat.claude",
+  "groupChat.gpt",
+  "groupChat.third",
+  "groupChat.colors.claude",
+  "groupChat.colors.gpt",
+  "groupChat.colors.third",
 ]);
 
 function apply(raw: Json, change: Change): string | null {

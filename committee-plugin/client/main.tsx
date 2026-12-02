@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
+  BUBBLE_COLORS,
   EFFORTS,
   MERGE_METHODS,
   PR_LANGUAGES,
@@ -13,8 +14,9 @@ import {
   type ModelEntry,
   type SettingsView,
 } from "../shared/rpc";
+import { modelName } from "../shared/models";
 
-type Tab = "committee" | "orchestration" | "coordinator";
+type Tab = "committee" | "orchestration" | "coordinator" | "groupChat";
 type Layout = PluginSurfaceProps["layout"];
 type Option = { id: string; label: string };
 
@@ -256,16 +258,6 @@ function SettingCard<T>({
 
 const capital = (w: string) => (w ? w[0].toUpperCase() + w.slice(1) : w);
 
-// The name a person reads, with its version: "claude-opus-5-5" is Opus 5.5, "gpt-6.2-astra" is
-// Astra 6.2, "gpt-6-luna" is Luna 6.0. The config keeps its ids; only the label changes.
-function modelName(m: ModelEntry): string {
-  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?$/.exec(m.model);
-  if (claude) return `${capital(claude[1])} ${claude[2]}.${claude[3] ?? "0"}`;
-  const gpt = /^gpt-(\d+)(?:\.(\d+))?-([a-z]+)$/.exec(m.model);
-  if (gpt) return `${capital(gpt[3])} ${gpt[1]}.${gpt[2] ?? "0"}`;
-  return capital(m.model.replace(/\[.*\]$/, "")) || capital(m.key);
-}
-
 export function modelLabel(m: ModelEntry): string {
   return `${modelName(m)}${m.auth === "api" ? " API" : ""}`;
 }
@@ -320,11 +312,19 @@ const byCost = (a: ModelEntry, b: ModelEntry) => b.cost - a.cost;
  * that account's most expensive model, so the draft always names a real model.
  */
 function ModelPicker({
-  view,
+  view: all,
   value,
   onPick,
+  family,
   ...kit
-}: Kit & { view: SettingsView; value: string; onPick: (key: string) => void }) {
+}: Kit & {
+  view: SettingsView;
+  value: string;
+  onPick: (key: string) => void;
+  /** Only the models this returns true for are offered (a Group Chat seat holds one company). */
+  family?: (family: string) => boolean;
+}) {
+  const view = family ? { ...all, models: all.models.filter((m) => family(m.family)) } : all;
   const accounts: Option[] = [];
   for (const m of [...view.models].sort(byCost)) {
     if (!accounts.some((a) => a.id === m.accountId)) accounts.push({ id: m.accountId, label: m.account });
@@ -410,13 +410,21 @@ function RolePicker({
   path,
   value,
   onPick,
+  family,
   ...kit
-}: Kit & { view: SettingsView; path: string; value: Pick; onPick: (p: Pick) => void }) {
+}: Kit & {
+  view: SettingsView;
+  path: string;
+  value: Pick;
+  onPick: (p: Pick) => void;
+  family?: (family: string) => boolean;
+}) {
   const m = view.models.find((e) => e.key === value.key);
   return (
     <View style={{ gap: 6 }}>
       <ModelPicker
         {...kit}
+        family={family}
         view={view}
         value={value.key}
         onPick={(key) => onPick(modelPick(view, key, value.permission))}
@@ -907,6 +915,123 @@ function CoordinatorTab({ view, ...kit }: Kit & { view: SettingsView }) {
   );
 }
 
+type SeatPick = { pick: Pick; color: string };
+
+const SEAT_CARDS: {
+  seat: "claude" | "gpt" | "third";
+  title: string;
+  help: string;
+  family: (f: string) => boolean;
+}[] = [
+  {
+    seat: "claude",
+    title: "Claude",
+    help: "The Claude model in the room. Call it alone with @claude.",
+    family: (f) => f === "claude",
+  },
+  {
+    seat: "gpt",
+    title: "GPT",
+    help: "The GPT model in the room. Call it alone with @gpt.",
+    family: (f) => f === "codex",
+  },
+  {
+    seat: "third",
+    title: "Third model",
+    help: "A model from a third company. While this card is empty, this seat is not in the room.",
+    family: (f) => f !== "claude" && f !== "codex",
+  },
+];
+
+/** The bubble colour: the theme's own, or one of the fixed colours. */
+function ColorPicker({ value, onPick, styles, theme }: Kit & { value: string; onPick: (c: string) => void }) {
+  return (
+    <View style={styles.row}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Default colour"
+        onPress={() => onPick("")}
+        style={[styles.tab, value === "" ? styles.tabOn : styles.ghost]}
+      >
+        <Text style={value === "" ? styles.tabTextOn : styles.ghostText}>Default</Text>
+      </Pressable>
+      {BUBBLE_COLORS.map((c) => (
+        <Pressable
+          key={c}
+          accessibilityRole="button"
+          accessibilityLabel={c}
+          onPress={() => onPick(c)}
+          style={{
+            width: 30,
+            height: 30,
+            borderRadius: 15,
+            backgroundColor: c,
+            borderWidth: c === value ? 3 : 1,
+            borderColor: c === value ? theme.colors.foreground : theme.colors.border,
+          }}
+        />
+      ))}
+    </View>
+  );
+}
+
+function GroupChatTab({ view, ...kit }: Kit & { view: SettingsView }) {
+  const g = view.groupChat;
+  return (
+    <>
+      <Text style={kit.styles.muted}>
+        Who is in the group chat. Open it in a workspace from the new tab menu, next to a new chat.
+        A message with no @ goes to every model here; @claude or @gpt goes only to that model. Every
+        called model answers at the same time, and their replies show together once all are done.
+      </Text>
+      {SEAT_CARDS.map((card) => {
+        const path = `groupChat.${card.seat}`;
+        const offered = view.models.filter((m) => card.family(m.family));
+        return (
+          <SettingCard<SeatPick>
+            {...kit}
+            key={card.seat}
+            title={card.title}
+            help={card.help}
+            value={{ pick: pickOf(view, path, g[card.seat]), color: g.colors[card.seat] }}
+            toChanges={(d) => [
+              ...(d.pick.key ? pickChanges(path, d.pick) : [{ path, value: "" }]),
+              { path: `groupChat.colors.${card.seat}`, value: d.color },
+            ]}
+          >
+            {(draft, setDraft) => (
+              <>
+                {offered.length ? (
+                  <RolePicker
+                    {...kit}
+                    view={view}
+                    path={path}
+                    family={card.family}
+                    value={draft.pick}
+                    onPick={(pick) => setDraft({ ...draft, pick })}
+                  />
+                ) : (
+                  <Text style={kit.styles.muted}>No models from a third company are set up yet.</Text>
+                )}
+                {card.seat === "third" && draft.pick.key ? (
+                  <Button
+                    ghost
+                    label="Leave empty"
+                    styles={kit.styles}
+                    onPress={() => setDraft({ ...draft, pick: { ...draft.pick, key: "" } })}
+                  />
+                ) : null}
+                <Text style={kit.styles.muted}>Bubble colour</Text>
+                <ColorPicker {...kit} value={draft.color} onPick={(color) => setDraft({ ...draft, color })} />
+              </>
+            )}
+          </SettingCard>
+        );
+      })}
+    </>
+  );
+}
+
 export function MainSurface({ theme, layout }: PluginSurfaceProps) {
   const styles = useStyles(theme, layout);
   const [tab, setTab] = useState<Tab>("committee");
@@ -917,6 +1042,7 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
     { id: "committee", label: "Committee" },
     { id: "orchestration", label: "Orchestration" },
     { id: "coordinator", label: "Coordinator" },
+    { id: "groupChat", label: "Group Chat" },
   ];
 
   const [pending, setPending] = useState<Record<string, Pending>>({});
@@ -980,6 +1106,7 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
                 {tab === "committee" ? <CommitteeTab view={view} {...kit} /> : null}
                 {tab === "orchestration" ? <OrchestrationTab view={view} {...kit} /> : null}
                 {tab === "coordinator" ? <CoordinatorTab view={view} {...kit} /> : null}
+                {tab === "groupChat" ? <GroupChatTab view={view} {...kit} /> : null}
               </>
             ) : null}
           </>

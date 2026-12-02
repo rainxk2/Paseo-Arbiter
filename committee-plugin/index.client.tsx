@@ -1,4 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { GroupChatPanel } from "./client/groupchat";
 import { MainSurface } from "./client/main";
 
 export default function contribute(client: PluginClientContext) {
@@ -17,6 +18,13 @@ export default function contribute(client: PluginClientContext) {
     onSelect({ openSurface }) {
       openSurface("main");
     },
+  });
+  // In a workspace's new tab menu, next to a new chat: the group chat of that workspace.
+  client.addWorkspacePanel({
+    id: "group-chat",
+    title: "Group Chat",
+    icon: "MessagesSquare",
+    Component: GroupChatPanel,
   });
   return () => {};
 }

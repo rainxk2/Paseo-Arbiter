@@ -124,6 +124,9 @@ export function problems(raw: Json): string[] {
     if (color !== undefined && color !== "" && !(typeof color === "string" && /^#[0-9A-Fa-f]{6}$/.test(color)))
       out.push(`Group Chat ${seat} colour must be a colour like #D97757, or empty`);
   }
+  const andyColor = raw.groupChat?.colors?.andy;
+  if (andyColor !== undefined && andyColor !== "" && !(typeof andyColor === "string" && /^#[0-9A-Fa-f]{6}$/.test(andyColor)))
+    out.push("Group Chat colour of your bubbles must be a colour like #D97757, or empty");
   const o: Json | undefined = raw.orchestration;
   if (!o || typeof o !== "object") {
     out.push("There is no orchestration section yet: run the skills installer once to add it");
@@ -386,6 +389,7 @@ export async function readSettingsImpl(): Promise<SettingsView> {
         claude: color(raw, "claude"),
         gpt: color(raw, "gpt"),
         third: color(raw, "third"),
+        andy: color(raw, "andy"),
       },
     },
   };
@@ -430,6 +434,7 @@ const WRITABLE = new Set([
   "groupChat.colors.claude",
   "groupChat.colors.gpt",
   "groupChat.colors.third",
+  "groupChat.colors.andy",
 ]);
 
 function apply(raw: Json, change: Change): string | null {

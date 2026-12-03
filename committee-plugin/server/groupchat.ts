@@ -629,6 +629,32 @@ export function groupChatSendImpl(folder: string, text: string, paseo: PaseoApi)
   return { ok: true, error: null };
 }
 
+/**
+ * The stop button: every answer still being written is interrupted and dropped, replies already
+ * finished post as usual, and a debate ends.
+ */
+export function groupChatStopImpl(folder: string, paseo: PaseoApi): Result {
+  const room = load(folder);
+  room.debate.on = false;
+  const round = room.round;
+  if (round) {
+    for (const seat of round.order) {
+      const turn = round.turns[seat];
+      if (!turn || turn.status === "done") continue;
+      turn.rev = (turn.rev ?? 0) + 1;
+      turn.status = "done";
+      turn.reply = null;
+      turn.next = undefined;
+      const agentId = seatState(room, seat).agentId;
+      // Reopening the chat interrupts its running turn.
+      if (agentId) void paseo.agents.ref(agentId).reload().catch(() => {});
+    }
+  }
+  save(room);
+  finishIfDone(paseo, room);
+  return { ok: true, error: null };
+}
+
 export function groupChatDebateImpl(folder: string, on: boolean, text: string, paseo: PaseoApi): Result {
   const room = load(folder);
   const inRoom = seatsInRoom();

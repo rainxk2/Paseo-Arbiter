@@ -197,6 +197,13 @@ export const groupChatSend = defineRpc({
 });
 
 /** Starts or stops a debate. A debate runs round after round until Andy stops it. */
+/** Stops the answers being written now, as the stop button of a Paseo chat does. Ends a debate too. */
+export const groupChatStop = defineRpc({
+  name: "groupchat.stop",
+  input: z.object({ folder: z.string().min(1) }),
+  output: ResultSchema,
+});
+
 export const groupChatDebate = defineRpc({
   name: "groupchat.debate",
   input: z.object({ folder: z.string().min(1), on: z.boolean(), text: z.string() }),

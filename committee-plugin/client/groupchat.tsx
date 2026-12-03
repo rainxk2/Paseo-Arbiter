@@ -1,10 +1,10 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, useWorkspace, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { Markdown } from "@getpaseo/plugin/client/ui";
+import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { groupChatDebate, groupChatSend, groupChatView, type ChatMessage, type GroupChatView } from "../shared/rpc";
+import { groupChatDebate, groupChatSend, groupChatStop, groupChatView, type ChatMessage, type GroupChatView } from "../shared/rpc";
 
 function useStyles(theme: PluginTheme, compact: boolean) {
   return useMemo(
@@ -58,8 +58,15 @@ function useStyles(theme: PluginTheme, compact: boolean) {
         color: theme.colors.foreground,
         fontSize: 14,
       },
-      send: { paddingVertical: 10, paddingHorizontal: 16, borderRadius: 10, backgroundColor: theme.colors.accent },
-      sendText: { color: theme.colors.accentForeground, fontSize: 14, fontWeight: "600" as const },
+      // The round send / stop button of a Paseo chat.
+      round: {
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        alignItems: "center" as const,
+        justifyContent: "center" as const,
+        backgroundColor: theme.colors.accent,
+      },
       ghost: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.border },
       ghostText: { color: theme.colors.foreground, fontSize: 14 },
       muted: { color: theme.colors.foregroundMuted, fontSize: 13 },
@@ -138,6 +145,7 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
   const read = useRpc(groupChatView);
   const send = useRpc(groupChatSend);
   const debate = useRpc(groupChatDebate);
+  const stop = useRpc(groupChatStop);
   const qc = useQueryClient();
   const queryKey = ["groupchat", folder];
   const query = useQuery({
@@ -160,6 +168,14 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
   const sending = useMutation({
     mutationFn: (text: string) => send({ folder: folder!, text }),
     onSuccess: after,
+    onError: (e) => setError(String(e)),
+  });
+  const stopping = useMutation({
+    mutationFn: () => stop({ folder: folder! }),
+    onSuccess: (res) => {
+      setError(res.ok ? null : (res.error ?? "Something went wrong"));
+      qc.invalidateQueries({ queryKey });
+    },
     onError: (e) => setError(String(e)),
   });
   const toggling = useMutation({
@@ -300,15 +316,28 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
           }}
           style={styles.input}
         />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="보내기"
-          disabled={busy || !draft.trim()}
-          onPress={submit}
-          style={[styles.send, busy || !draft.trim() ? { opacity: 0.5 } : null]}
-        >
-          <Text style={styles.sendText}>보내기</Text>
-        </Pressable>
+        {/* As in a Paseo chat: ↑ sends when there is text; with no text while models answer, ■ stops them. */}
+        {draft.trim() ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="보내기"
+            disabled={busy}
+            onPress={submit}
+            style={[styles.round, busy ? { opacity: 0.5 } : null]}
+          >
+            <Icon name="ArrowUp" size={20} color={theme.colors.accentForeground} />
+          </Pressable>
+        ) : view?.round ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="멈춤"
+            disabled={stopping.isPending}
+            onPress={() => stopping.mutate()}
+            style={[styles.round, stopping.isPending ? { opacity: 0.5 } : null]}
+          >
+            <Icon name="Square" size={14} color={theme.colors.accentForeground} />
+          </Pressable>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={view?.debate ? "토론 멈춤" : "토론 시작"}

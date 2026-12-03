@@ -194,6 +194,10 @@ interface Turn {
   sent: boolean;
   reply: string | null;
   label: string;
+  /** What to send next instead of the whole prompt: Andy's message added while the seat answered. */
+  next?: string;
+  /** Goes up each time Andy adds a message mid-answer, so a wait that ends on an older turn goes on. */
+  rev?: number;
 }
 
 interface Room {
@@ -408,9 +412,13 @@ async function answer(paseo: PaseoApi, room: Room, seat: Seat): Promise<void> {
         const { agentId, fresh } = await chatFor(paseo, room, info, inRoom);
         const chat = paseo.agents.ref(agentId);
         let result;
+        const rev = turn.rev ?? 0;
         if (!turn.sent || fresh) {
-          const text = fresh ? recap(room, seat, new Set(turn.promptIds)) + turn.prompt : turn.prompt;
+          const text = fresh
+            ? recap(room, seat, new Set(turn.promptIds)) + turn.prompt
+            : (turn.next ?? turn.prompt);
           turn.sent = true;
+          turn.next = undefined;
           turn.label = info.label;
           save(room);
           result = await chat.run(text, { timeoutMs: WAIT_SLICE_MS });
@@ -420,6 +428,8 @@ async function answer(paseo: PaseoApi, room: Room, seat: Seat): Promise<void> {
         while (result.status === "timeout" || result.status === "permission") {
           result = await chat.waitForFinish(WAIT_SLICE_MS);
         }
+        // Andy added a message while this turn ran: the answer to wait for is the new turn's.
+        if ((turn.rev ?? 0) !== rev) continue;
         if (result.status === "error") throw new Error(result.error ?? "the turn failed");
         turn.reply = (result.lastMessage ?? "").trim();
         turn.status = "done";
@@ -550,6 +560,47 @@ export function groupChatViewImpl(folder: string, paseo: PaseoApi): GroupChatVie
 
 type Result = { ok: boolean; error: string | null };
 
+/**
+ * Andy wrote while the models were still answering. Every seat on the wait list gets the new
+ * message on top of the one it was answering: a seat still writing is interrupted and handed the
+ * new message (its chat already holds the earlier one); a seat that had finished, with its reply
+ * not shown yet, answers again with both in mind. The replies still post together.
+ */
+function addToRound(paseo: PaseoApi, room: Room, message: ChatMessage): void {
+  const round = room.round!;
+  const added = `Andy added a message while you were answering. Answer his earlier message and this one together:\n${message.text}`;
+  for (const seat of round.order) {
+    const turn = round.turns[seat];
+    if (!turn) continue;
+    const st = seatState(room, seat);
+    st.unseen = st.unseen.filter((id) => id !== message.id);
+    turn.prompt = `${turn.prompt}\n\n${added}`;
+    turn.promptIds = [...turn.promptIds, message.id];
+    turn.rev = (turn.rev ?? 0) + 1;
+    const writing = turn.status === "writing" && turn.sent && st.agentId;
+    turn.status = "writing";
+    turn.reply = null;
+    if (writing) {
+      // Sending to a running chat interrupts its turn and starts one with the new message.
+      turn.next = undefined;
+      void paseo.agents
+        .ref(st.agentId!)
+        .send(added)
+        .catch(() => {
+          // Not delivered: the seat's own loop sends it again.
+          turn.sent = false;
+          turn.next = added;
+          save(room);
+        });
+    } else {
+      turn.sent = false;
+      turn.next = added;
+    }
+  }
+  save(room);
+  for (const seat of round.order) void answer(paseo, room, seat);
+}
+
 export function groupChatSendImpl(folder: string, text: string, paseo: PaseoApi): Result {
   const room = load(folder);
   const inRoom = seatsInRoom();
@@ -562,8 +613,11 @@ export function groupChatSendImpl(folder: string, text: string, paseo: PaseoApi)
     const missing = at.called.filter((s) => !inRoomSeats.has(s));
     return { ok: false, error: `Not in this room: ${missing.join(", ")}. Pick a model on its card first.` };
   }
-  if (room.round && !room.debate.on) return { ok: false, error: "Still waiting for the replies to your last message." };
-  post(room, { from: "andy", name: "", model: "", text: body, debate: room.debate.on }, inRoom);
+  const full = post(room, { from: "andy", name: "", model: "", text: body, debate: room.debate.on }, inRoom);
+  if (room.round && !room.round.debate && !room.debate.on) {
+    addToRound(paseo, room, full);
+    return { ok: true, error: null };
+  }
   save(room);
   // In a debate Andy's message goes into the next round, which every model answers.
   if (room.debate.on) {

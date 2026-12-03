@@ -203,6 +203,8 @@ interface Room {
   /** summary: the last round of a debate, where every model wrote what the models agreed on. */
   round: { debate: boolean; summary?: boolean; order: Seat[]; turns: Partial<Record<Seat, Turn>> } | null;
   debate: { on: boolean; round: number };
+  /** The Paseo workspace that holds every seat's chat, so the sidebar shows the room once. */
+  workspaceId?: string | null;
 }
 
 const roomFile = (folder: string) => {
@@ -317,6 +319,37 @@ async function openable(paseo: PaseoApi, agentId: string): Promise<boolean> {
   }
 }
 
+/**
+ * The room's own workspace, made once and reused. A chat created with only a folder gets a new
+ * workspace of its own every time, which filled the sidebar with one "main" row per seat chat.
+ * Seats start together, so the first call's promise is shared.
+ */
+const placing = new Map<string, Promise<string>>();
+
+function roomWorkspace(paseo: PaseoApi, room: Room): Promise<string> {
+  const key = sameFolder(room.folder);
+  const busy = placing.get(key);
+  if (busy) return busy;
+  const run = (async () => {
+    if (room.workspaceId) {
+      const found = await paseo.workspaces
+        .ref(room.workspaceId)
+        .refresh()
+        .catch(() => null);
+      if (found && !found.archivingAt) return room.workspaceId;
+    }
+    const workspace = await paseo.workspaces.create({
+      source: { kind: "directory", path: room.folder },
+      title: "Group Chat",
+    });
+    room.workspaceId = workspace.id;
+    save(room);
+    return workspace.id;
+  })().finally(() => placing.delete(key));
+  placing.set(key, run);
+  return run;
+}
+
 /** The seat's chat on the card's model: the one it has, or a new one told the chat so far. */
 async function chatFor(
   paseo: PaseoApi,
@@ -329,7 +362,8 @@ async function chatFor(
     return { agentId: st.agentId, fresh: false };
   }
   const { spec } = info;
-  const agent = await paseo.agents.create({
+  const workspaceId = await roomWorkspace(paseo, room);
+  const agent = await paseo.workspaces.ref(workspaceId).agents.create({
     config: {
       provider: `${paseoProvider(spec)}/${spec.model}`,
       modeId: paseoMode(spec),
@@ -337,7 +371,6 @@ async function chatFor(
       ...(spec.family === "codex" && spec.fast ? { options: { service_tier: "fast" } } : {}),
       systemPrompt: instructions(info, inRoom),
     },
-    cwd: room.folder,
     title: `Group Chat: ${info.name}`,
     labels: { "arbiter-groupchat": info.seat },
   });

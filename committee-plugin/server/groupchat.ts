@@ -310,10 +310,12 @@ function recap(room: Room, me: Seat, skip: Set<string>): string {
 /** The seats whose wait is running in this process, so a resume never starts a second one. */
 const running = new Set<string>();
 
-async function openable(paseo: PaseoApi, agentId: string): Promise<boolean> {
+async function openable(paseo: PaseoApi, agentId: string, workspaceId?: string): Promise<boolean> {
   try {
     const found = await paseo.agents.ref(agentId).refresh();
-    return Boolean(found && !found.agent.archivedAt);
+    if (!found || found.agent.archivedAt) return false;
+    // A chat made before the room had its own workspace sits in a workspace of its own: replace it.
+    return !workspaceId || found.agent.workspaceId === workspaceId;
   } catch {
     return false;
   }
@@ -358,11 +360,11 @@ async function chatFor(
   inRoom: SeatInfo[],
 ): Promise<{ agentId: string; fresh: boolean }> {
   const st = seatState(room, info.seat);
-  if (st.agentId && st.signature === info.signature && (await openable(paseo, st.agentId))) {
+  const workspaceId = await roomWorkspace(paseo, room);
+  if (st.agentId && st.signature === info.signature && (await openable(paseo, st.agentId, workspaceId))) {
     return { agentId: st.agentId, fresh: false };
   }
   const { spec } = info;
-  const workspaceId = await roomWorkspace(paseo, room);
   const agent = await paseo.workspaces.ref(workspaceId).agents.create({
     config: {
       provider: `${paseoProvider(spec)}/${spec.model}`,

@@ -186,11 +186,10 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
     );
   }
 
-  const waiting = Boolean(view?.round) && !view?.debate;
   const busy = sending.isPending || toggling.isPending;
   const submit = () => {
     const text = draft.trim();
-    if (text && !busy && !waiting) sending.mutate(text);
+    if (text && !busy) sending.mutate(text);
   };
   // In a browser on a wide screen Enter sends and Shift+Enter makes a new line, as in a normal chat.
   // An Enter that finishes Korean (IME) composition is left alone.
@@ -290,7 +289,7 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
         <TextInput
           value={draft}
           onChangeText={setDraft}
-          placeholder={waiting ? "답을 기다리는 중" : "메시지 (@claude, @gpt)"}
+          placeholder="메시지 (@claude, @gpt)"
           placeholderTextColor={theme.colors.foregroundMuted}
           multiline
           onKeyPress={onKeyPress}
@@ -304,9 +303,9 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="보내기"
-          disabled={busy || waiting || !draft.trim()}
+          disabled={busy || !draft.trim()}
           onPress={submit}
-          style={[styles.send, busy || waiting || !draft.trim() ? { opacity: 0.5 } : null]}
+          style={[styles.send, busy || !draft.trim() ? { opacity: 0.5 } : null]}
         >
           <Text style={styles.sendText}>보내기</Text>
         </Pressable>

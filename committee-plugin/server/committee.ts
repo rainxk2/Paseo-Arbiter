@@ -70,18 +70,31 @@ export function problems(raw: Json): string[] {
       out.push(`model ${key} is not an object`);
       continue;
     }
-    if (!FAMILIES.includes(m.family)) out.push(`model ${key}: family must be claude or codex`);
+    if (!FAMILIES.includes(m.family)) out.push(`model ${key}: family must be claude, codex or gemini`);
     if (typeof m.model !== "string" || !/^[A-Za-z0-9._:/[\]-]+$/.test(m.model))
       out.push(`model ${key}: the model name is missing or has characters a model name cannot have`);
     if (m.effort !== undefined && !EFFORTS.includes(m.effort))
       out.push(`model ${key}: reasoning must be one of ${EFFORTS.join(", ")}`);
     if (m.family === "claude" && m.fast) out.push(`model ${key}: Fast is not available for Claude models`);
+    if (m.family === "gemini" && m.fast) out.push(`model ${key}: Fast is not available for Gemini models`);
+    // agy keeps its sign-in in the system keyring, so a Gemini model has no folder to pick.
+    if (m.family === "gemini" && m.home) out.push(`model ${key}: a folder is not available for Gemini models`);
+    const efforts: unknown = m.efforts;
+    if (efforts !== undefined && !(Array.isArray(efforts) && efforts.length && efforts.every((e) => EFFORTS.includes(String(e)))))
+      out.push(`model ${key}: efforts must be a list of ${EFFORTS.join(", ")}`);
+    else if (Array.isArray(efforts) && m.effort && !efforts.includes(m.effort))
+      out.push(`model ${key}: reasoning must be one of ${efforts.join(", ")}`);
     if (m.auth !== undefined && !["subscription", "api"].includes(m.auth))
       out.push(`model ${key}: auth must be subscription or api`);
     if (m.cost !== undefined && !(typeof m.cost === "number" && m.cost >= 0))
       out.push(`model ${key}: cost must be a number of 0 or more`);
   }
   const familyOf = (ref: unknown, where: string): string | null => {
+    // A role's own reasoning must be one its model takes (agy refuses any other).
+    const allowed: unknown = ref && typeof ref === "object" ? models[(ref as Json).use]?.efforts : undefined;
+    const own = ref && typeof ref === "object" ? (ref as Json).effort : undefined;
+    if (own && Array.isArray(allowed) && !allowed.includes(own))
+      out.push(`${where}: reasoning must be one of ${allowed.join(", ")}`);
     if (ref && typeof ref === "object" && typeof (ref as Json).use === "string") ref = (ref as Json).use;
     else if (ref && typeof ref === "object") return (ref as Json).family ?? null;
     if (typeof ref !== "string" || !models[ref]) {
@@ -309,7 +322,7 @@ function roleOptions(raw: Json): Record<string, RoleOption> {
     out[p] = {
       key,
       effort: String(own.effort ?? m.effort ?? ""),
-      fast: m.family === "claude" ? false : Boolean(own.fast ?? m.fast),
+      fast: m.family === "codex" ? Boolean(own.fast ?? m.fast) : false,
       permission: String(own.permission || PERMISSION_DEFAULTS[p] || "read-only"),
     };
   }
@@ -328,6 +341,7 @@ export async function readSettingsImpl(): Promise<SettingsView> {
     family: String(m?.family ?? ""),
     model: String(m?.model ?? ""),
     effort: String(m?.effort ?? ""),
+    ...(Array.isArray(m?.efforts) ? { efforts: m.efforts.map(String) } : {}),
     fast: Boolean(m?.fast),
     auth: m?.auth === "api" ? "api" : "subscription",
     home: typeof m?.home === "string" ? m.home : "",

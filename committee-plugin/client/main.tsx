@@ -376,12 +376,12 @@ const pickChanges = (path: string, pick: Pick): Change[] => [
   { path, value: { use: pick.key, effort: pick.effort, fast: pick.fast, permission: pick.permission } },
 ];
 
-// The same three levels for both families, named the way each CLI names them.
+// The same three levels for every family, named the way each CLI names them.
 const permissionOptions = (family: string, seat: boolean): Option[] => [
   ...(seat ? [{ id: "auto", label: "Automatic" }] : []),
   { id: "read-only", label: "Read-only" },
   { id: "edit", label: family === "codex" ? "Workspace-write" : "Accept edits" },
-  { id: "full", label: family === "codex" ? "Full access" : "Bypass" },
+  { id: "full", label: family === "claude" ? "Bypass" : "Full access" },
 ];
 
 // A fixed permission suggestion per role. It never blocks or changes with the pick.
@@ -435,7 +435,10 @@ function RolePicker({
           <Choices
             {...kit}
             value={value.effort || "default"}
-            options={[{ id: "default", label: "Default" }, ...EFFORTS.map((e) => ({ id: e, label: capital(e) }))]}
+            options={[
+              { id: "default", label: "Default" },
+              ...(m.efforts?.length ? m.efforts : EFFORTS).map((e) => ({ id: e, label: capital(e) })),
+            ]}
             onPick={(e) => onPick({ ...value, effort: e === "default" ? "" : e })}
           />
           {m.family === "codex" ? (

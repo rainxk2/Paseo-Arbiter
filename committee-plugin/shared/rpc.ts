@@ -5,7 +5,8 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export const FAMILIES = ["claude", "codex"];
+// gemini runs on the Antigravity CLI (`agy`), Google's successor to the Gemini CLI.
+export const FAMILIES = ["claude", "codex", "gemini"];
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const MERGE_METHODS = ["squash", "merge", "rebase"];
 export const PR_LANGUAGES = ["english", "korean"];
@@ -15,6 +16,8 @@ const ModelEntrySchema = z.object({
   family: z.string(),
   model: z.string(),
   effort: z.string(),
+  /** The reasoning levels the model takes, when it takes fewer than all five (Gemini models). */
+  efforts: z.array(z.string()).optional(),
   fast: z.boolean(),
   auth: z.enum(["subscription", "api"]),
   home: z.string(),

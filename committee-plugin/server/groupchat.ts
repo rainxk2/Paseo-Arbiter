@@ -135,6 +135,8 @@ const usualHome = (spec: Spec) => path.join(homedir(), spec.family === "claude" 
 /** The Paseo provider that runs on the same sign-in folder as the card's model. */
 function paseoProvider(spec: Spec): string {
   if (spec.paseoProvider) return spec.paseoProvider;
+  // Gemini models run in Paseo's Antigravity provider, which has one sign-in and no folder to match.
+  if (spec.family === "gemini") return "antigravity";
   const key = spec.family === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
   const usual = sameFolder(usualHome(spec));
   const want = spec.home ? sameFolder(spec.home) : usual;
@@ -162,6 +164,9 @@ function paseoMode(spec: Spec): string {
   const level = spec.permission && spec.permission !== "auto" ? spec.permission : "full";
   if (spec.family === "claude") {
     return level === "read-only" ? "default" : level === "edit" ? "acceptEdits" : "bypassPermissions";
+  }
+  if (spec.family === "gemini") {
+    return level === "read-only" ? "default" : level === "edit" ? "accept-edits" : "full-access";
   }
   return level === "full" ? "full-access" : "auto";
 }

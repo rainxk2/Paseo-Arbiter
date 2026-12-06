@@ -116,7 +116,7 @@ const coordinatorOf = (folder: string): string | null => {
 // ---- the Coordinator card -------------------------------------------------------------------------
 
 interface Spec {
-  family: "claude" | "codex";
+  family: "claude" | "codex" | "gemini";
   model: string;
   home?: string;
   effort?: string;
@@ -152,7 +152,7 @@ function coordinatorSpec(): Spec | string {
     if (role.use && role.fast !== undefined) spec.fast = role.fast;
     if (role.use && role.permission) spec.permission = role.permission;
   }
-  if ((spec.family !== "claude" && spec.family !== "codex") || !spec.model) return pick;
+  if (!["claude", "codex", "gemini"].includes(String(spec.family)) || !spec.model) return pick;
   return spec as Spec;
 }
 
@@ -167,6 +167,8 @@ const usualHome = (spec: Spec) =>
 /** The Paseo provider that runs on the same sign-in folder as the card's model. */
 function paseoProvider(spec: Spec): string {
   if (spec.paseoProvider) return spec.paseoProvider;
+  // Gemini models run in Paseo's Antigravity provider, which has one sign-in and no folder to match.
+  if (spec.family === "gemini") return "antigravity";
   const key = spec.family === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
   const usual = sameFolder(usualHome(spec));
   const want = spec.home ? sameFolder(spec.home) : usual;
@@ -209,6 +211,9 @@ function paseoMode(spec: Spec): string {
       : level === "edit"
         ? "acceptEdits"
         : "bypassPermissions";
+  }
+  if (spec.family === "gemini") {
+    return level === "read-only" ? "default" : level === "edit" ? "accept-edits" : "full-access";
   }
   return level === "full" ? "full-access" : "auto";
 }

@@ -2,6 +2,7 @@ import type { PluginButtonRegistration, PluginClientContext } from "@getpaseo/pl
 import { Platform } from "react-native";
 import { GroupChatPanel } from "./client/groupchat";
 import { MainSurface } from "./client/main";
+import { debateRequest } from "./shared/rpc";
 
 interface MediaQueryLike {
   matches: boolean;
@@ -24,6 +25,17 @@ export default function contribute(client: PluginClientContext) {
     context: "global",
     onSelect({ openSurface }) {
       openSurface("main");
+    },
+  });
+  // /debate in a coordinator chat or one of its threads: that chat starts a debate on the topic.
+  const removeDebate = client.addSlashCommand({
+    name: "debate",
+    description: "토론해서 정해: the models debate it, and you get a short summary",
+    argumentHint: "[topic]",
+    context: "agent",
+    async onSubmit({ args, agent, rpc }) {
+      const res = await rpc(debateRequest, { agentId: agent.id, topic: args });
+      if (!res.ok) throw new Error(res.error ?? "The debate could not be started");
     },
   });
   // In a workspace's new tab menu, next to a new chat: the group chat of that workspace.
@@ -76,6 +88,7 @@ export default function contribute(client: PluginClientContext) {
     else removeButton(update.id);
   });
   return () => {
+    removeDebate();
     stopped = true;
     stopUpdates();
     narrow?.removeEventListener("change", onResize);

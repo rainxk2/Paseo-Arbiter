@@ -85,6 +85,9 @@ const SettingsViewSchema = z.object({
     arbiter: z.string(),
     /** The Watcher's model, or "" for none. */
     watcher: z.string(),
+    /** The Subagent card's model, or "" to use the Thread card's. */
+    subagent: z.string(),
+    subagentOn: z.boolean(),
   }),
   /** The Group Chat tab: each seat's model ("" while empty) and its bubble colour ("" for the default). */
   groupChat: z.object({
@@ -210,5 +213,15 @@ export const groupChatStop = defineRpc({
 export const groupChatDebate = defineRpc({
   name: "groupchat.debate",
   input: z.object({ folder: z.string().min(1), on: z.boolean(), text: z.string() }),
+  output: ResultSchema,
+});
+
+/**
+ * /debate in a coordinator chat or one of its threads: that chat is told Andy asked for a debate,
+ * and starts it with its start_debate tool.
+ */
+export const debateRequest = defineRpc({
+  name: "groupchat.debate.request",
+  input: z.object({ agentId: z.string().min(1), topic: z.string() }),
   output: ResultSchema,
 });

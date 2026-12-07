@@ -129,6 +129,8 @@ export function problems(raw: Json): string[] {
     const ref = raw.coordinator?.[key];
     if (ref !== undefined && ref !== null && ref !== "") familyOf(ref, label);
   }
+  // The Subagent card may be saved with no model (only its on/off): it then uses the Thread card's.
+  if (subagentKey(raw)) familyOf(raw.coordinator.subagent, "Subagent");
   // The Group Chat seats are optional: an empty seat is not in the room.
   for (const seat of ["claude", "gpt", "third"]) {
     const ref = raw.groupChat?.[seat];
@@ -257,7 +259,19 @@ const accountIdOf = (m: Json): string => {
 
 // A role is a model's short name, or { use, effort, fast } with this role's own reasoning and Fast.
 const role = (ref: unknown) =>
-  typeof ref === "string" ? ref : (ref as Json)?.use ? String((ref as Json).use) : ref ? "(written by hand)" : "";
+  typeof ref === "string"
+    ? ref
+    : ref && typeof ref === "object" && "use" in ref
+      ? String((ref as Json).use ?? "")
+      : ref
+        ? "(written by hand)"
+        : "";
+
+/** The Subagent card's model, or "" when it has none of its own. */
+function subagentKey(raw: Json): string {
+  const ref = raw.coordinator?.subagent;
+  return ref && typeof ref === "object" ? String((ref as Json).use ?? "") : role(ref);
+}
 
 // COMPAT(loop-lead): an older config names the Orchestrator as loop.lead; remove after 2027-03-01.
 const orchestrator = (raw: Json): unknown => raw.orchestration?.orchestrator ?? raw.loop?.lead;
@@ -281,6 +295,7 @@ const PERMISSION_DEFAULTS: Record<string, string> = {
   "coordinator.thread": "full",
   "coordinator.arbiter": "full",
   "coordinator.watcher": "full",
+  "coordinator.subagent": "read-only",
   "groupChat.claude": "full",
   "groupChat.gpt": "full",
   "groupChat.third": "full",
@@ -310,6 +325,7 @@ function roleOptions(raw: Json): Record<string, RoleOption> {
     "coordinator.thread": raw.coordinator?.thread,
     "coordinator.arbiter": raw.coordinator?.arbiter,
     "coordinator.watcher": raw.coordinator?.watcher,
+    "coordinator.subagent": raw.coordinator?.subagent,
     "groupChat.claude": raw.groupChat?.claude,
     "groupChat.gpt": raw.groupChat?.gpt,
     "groupChat.third": raw.groupChat?.third,
@@ -394,6 +410,9 @@ export async function readSettingsImpl(): Promise<SettingsView> {
       thread: role(raw.coordinator?.thread),
       arbiter: role(raw.coordinator?.arbiter),
       watcher: role(raw.coordinator?.watcher),
+      subagent: subagentKey(raw),
+      // On unless its card says off: the coordinator then calls no subagent.
+      subagentOn: raw.coordinator?.subagent?.on !== false,
     },
     groupChat: {
       claude: role(raw.groupChat?.claude),
@@ -442,6 +461,7 @@ const WRITABLE = new Set([
   "coordinator.thread",
   "coordinator.arbiter",
   "coordinator.watcher",
+  "coordinator.subagent",
   "groupChat.claude",
   "groupChat.gpt",
   "groupChat.third",

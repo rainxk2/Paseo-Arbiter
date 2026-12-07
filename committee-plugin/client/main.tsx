@@ -413,6 +413,7 @@ function RolePicker({
   value,
   onPick,
   family,
+  noPermission,
   ...kit
 }: Kit & {
   view: SettingsView;
@@ -420,6 +421,8 @@ function RolePicker({
   value: Pick;
   onPick: (p: Pick) => void;
   family?: (family: string) => boolean;
+  /** The role's permission is fixed (the Subagent only reads), so no picker shows. */
+  noPermission?: boolean;
 }) {
   const m = view.models.find((e) => e.key === value.key);
   return (
@@ -449,14 +452,18 @@ function RolePicker({
               <Toggle {...kit} value={value.fast} onPick={(fast) => onPick({ ...value, fast })} />
             </>
           ) : null}
-          <Text style={kit.styles.muted}>Permission</Text>
-          {PERMISSION_HINTS[path] ? <Text style={kit.styles.muted}>{PERMISSION_HINTS[path]}</Text> : null}
-          <Choices
-            {...kit}
-            value={value.permission}
-            options={permissionOptions(m.family, path === "seats.c1" || path === "seats.c2")}
-            onPick={(permission) => onPick({ ...value, permission })}
-          />
+          {noPermission ? null : (
+            <>
+              <Text style={kit.styles.muted}>Permission</Text>
+              {PERMISSION_HINTS[path] ? <Text style={kit.styles.muted}>{PERMISSION_HINTS[path]}</Text> : null}
+              <Choices
+                {...kit}
+                value={value.permission}
+                options={permissionOptions(m.family, path === "seats.c1" || path === "seats.c2")}
+                onPick={(permission) => onPick({ ...value, permission })}
+              />
+            </>
+          )}
         </>
       ) : null}
     </View>
@@ -482,6 +489,7 @@ const HINTS: Record<string, string> = {
   "coordinator.thread": "Suggested: High.",
   "coordinator.arbiter": "Suggested: High.",
   "coordinator.watcher": "Suggested: Low. It only reads the threads' latest output.",
+  "coordinator.subagent": "Suggested: a fast model on Medium. It answers quick lookups and checks.",
 };
 
 function Hint({ path, styles }: Kit & { path: string }) {
@@ -916,7 +924,49 @@ function CoordinatorTab({ view, ...kit }: Kit & { view: SettingsView }) {
         path="coordinator.watcher"
         value={c.watcher}
       />
+      <SubagentCard {...kit} view={view} />
     </>
+  );
+}
+
+type SubagentPick = { pick: Pick; on: boolean };
+
+/**
+ * One subagent slot: the model and reasoning the coordinator calls for quick asks (lookups, checks,
+ * short questions), up to 10 copies at once, instead of opening a thread. It only reads. With no
+ * model picked it uses the Thread card's model.
+ */
+function SubagentCard({ view, ...kit }: Kit & { view: SettingsView }) {
+  const path = "coordinator.subagent";
+  const c = view.coordinator;
+  return (
+    <SettingCard<SubagentPick>
+      {...kit}
+      title="Subagent"
+      help="For quick asks (a lookup, a check, a short question) the coordinator calls copies of this model, up to 10 at once, and answers you itself instead of opening a thread. Subagents only read. With no model picked, it uses the Thread card's model. Off: the coordinator calls none."
+      value={{ pick: { ...pickOf(view, path, c.subagent), permission: "read-only" }, on: c.subagentOn }}
+      toChanges={({ pick, on }) => [
+        {
+          path,
+          value: { use: pick.key, effort: pick.effort, fast: pick.fast, permission: "read-only", on },
+        },
+      ]}
+    >
+      {(draft, setDraft) => (
+        <>
+          <Toggle {...kit} value={draft.on} onPick={(on) => setDraft({ ...draft, on })} />
+          <Hint {...kit} path={path} />
+          <RolePicker
+            {...kit}
+            view={view}
+            path={path}
+            value={draft.pick}
+            onPick={(pick) => setDraft({ ...draft, pick })}
+            noPermission
+          />
+        </>
+      )}
+    </SettingCard>
   );
 }
 

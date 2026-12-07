@@ -986,7 +986,7 @@ function GroupChatTab({ view, ...kit }: Kit & { view: SettingsView }) {
     <>
       <Text style={kit.styles.muted}>
         Who is in the group chat. Open it in a workspace from the new tab menu, next to a new chat.
-        A message with no @ goes to every model here; @claude or @gpt goes only to that model. Every
+        A message with no @ goes to every model here; @claude, @gpt or the third model's @name goes only to that model. Every
         called model answers at the same time, and their replies show together once all are done.
       </Text>
       {SEAT_CARDS.map((card) => {

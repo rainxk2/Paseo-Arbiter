@@ -129,7 +129,7 @@ export function problems(raw: Json): string[] {
     const ref = raw.coordinator?.[key];
     if (ref !== undefined && ref !== null && ref !== "") familyOf(ref, label);
   }
-  // The Subagent card may be saved with no model (only its on/off): it then uses the Thread card's.
+  // The Subagent card may be saved with no model (only its on/off): no subagent is called then.
   if (subagentKey(raw)) familyOf(raw.coordinator.subagent, "Subagent");
   // The Group Chat seats are optional: an empty seat is not in the room.
   for (const seat of ["claude", "gpt", "third"]) {

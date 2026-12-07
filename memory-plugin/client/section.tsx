@@ -49,8 +49,7 @@ function useStyles(theme: PluginTheme, compact: boolean) {
         borderWidth: 1,
         borderColor: theme.colors.border,
       },
-      locked: { backgroundColor: theme.colors.surface1 },
-      flag: { borderColor: theme.colors.statusWarning },
+        flag: { borderColor: theme.colors.statusWarning },
       head: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
@@ -433,6 +432,71 @@ function Notes({
   );
 }
 
+/**
+ * The runs and judgements in progress. The Orchestrator and the Arbiter write these lines; Andy can
+ * delete one (on Save) that was left behind by a run that stopped.
+ */
+function Work({
+  styles,
+  view,
+  draft,
+  setDraft,
+}: {
+  styles: Styles;
+  view: MemoryView;
+  draft: Draft;
+  setDraft: (change: (draft: Draft) => Draft) => void;
+}) {
+  const changed = view.work.some((item) => draft.removed[item.id]);
+  return (
+    <View style={styles.card}>
+      <CardHead
+        styles={styles}
+        title="Ongoing work"
+        changed={changed}
+        note="The Orchestrator and Arbiter write these"
+      />
+      {view.work.length === 0 ? <Text style={styles.muted}>Nothing is running.</Text> : null}
+      {view.work.map((item) => {
+        if (draft.removed[item.id]) {
+          return (
+            <View key={item.id} style={styles.row}>
+              <Text style={[styles.struck, styles.grow]}>{item.text}</Text>
+              <Button
+                styles={styles}
+                label="Undo"
+                onPress={() =>
+                  setDraft((d) => {
+                    const removed = { ...d.removed };
+                    delete removed[item.id];
+                    return { ...d, removed };
+                  })
+                }
+              />
+            </View>
+          );
+        }
+        return (
+          <View key={item.id} style={styles.row}>
+            <View style={[styles.grow, { gap: 2 }]}>
+              <Text style={styles.body}>{item.text}</Text>
+              <Text style={styles.muted}>
+                {byLine(item)} · {item.ref}
+              </Text>
+            </View>
+            <Button
+              styles={styles}
+              label="Delete"
+              onPress={() =>
+                setDraft((d) => ({ ...d, removed: { ...d.removed, [item.id]: true } }))
+              }
+            />
+          </View>
+        );
+      })}
+    </View>
+  );
+}
 export function MemorySection({ theme, layout, repoRoot }: MemorySectionProps) {
   const styles = useStyles(theme, layout.compact);
   const read = useRpc(readMemory);
@@ -536,22 +600,7 @@ export function MemorySection({ theme, layout, repoRoot }: MemorySectionProps) {
 
       <Notes styles={styles} view={view} repoRoot={repoRoot} draft={draft} setDraft={setDraft} />
 
-      <View style={[styles.card, styles.locked]}>
-        <CardHead
-          styles={styles}
-          title="Ongoing work"
-          note="Only the Orchestrator or Arbiter change this"
-        />
-        {view.work.length === 0 ? <Text style={styles.muted}>Nothing is running.</Text> : null}
-        {view.work.map((item) => (
-          <View key={item.id} style={{ gap: 2 }}>
-            <Text style={styles.body}>{item.text}</Text>
-            <Text style={styles.muted}>
-              {byLine(item)} · {item.ref}
-            </Text>
-          </View>
-        ))}
-      </View>
+      <Work styles={styles} view={view} draft={draft} setDraft={setDraft} />
 
       {error ? <Text style={styles.danger}>{error}</Text> : null}
       {edits.length > 0 ? (

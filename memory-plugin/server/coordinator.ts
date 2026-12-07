@@ -14,6 +14,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -22,7 +23,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { CoordinatorThread } from "../shared/rpc";
-import { memoryFile, memoryHome } from "./memory";
+import { memoryFile, memoryHome, repoRoot } from "./memory";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
@@ -420,5 +421,50 @@ export function coordinatorArchived(agentId: string): void {
   for (const folder of coordinatorFolders()) {
     if (coordinatorOf(folder) !== agentId) continue;
     writeFileSync(path.join(jobDir(folder), "watch-off"), `${new Date().toISOString()}\n`);
+  }
+}
+
+// ---- a project removed from Paseo ---------------------------------------------------------------
+// Paseo tells a plugin when a workspace is archived, not when a project is removed. So the memory
+// home remembers the projects seen last time; a project missing from Paseo's list now was removed,
+// and its coordinator's notes and threads are deleted, so a project added again starts with a new
+// coordinator. The project memory itself stays. A project added again gets a new id, so the old one
+// still counts as removed.
+
+const projectsFile = () => path.join(memoryHome(), "projects.json");
+let sweeping: Promise<void> | null = null;
+
+/** Deletes the coordinator state of every project removed from Paseo since the last look. */
+export function forgetRemovedProjects(paseo: PaseoApi): Promise<void> {
+  sweeping ??= sweepProjects(paseo).finally(() => {
+    sweeping = null;
+  });
+  return sweeping;
+}
+
+async function sweepProjects(paseo: PaseoApi): Promise<void> {
+  const now: Record<string, string> = {};
+  for (const p of (await paseo.projects.list()).projects) now[p.projectId] = p.projectRootPath;
+  const known = readJson(projectsFile());
+  // The first look only remembers: nothing is known to be removed yet.
+  for (const [id, root] of Object.entries(known ?? {})) {
+    if (!(id in now) && typeof root === "string") forgetCoordinator(root);
+  }
+  if (JSON.stringify(known) === JSON.stringify(now)) return;
+  const file = projectsFile();
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(`${file}.tmp`, `${JSON.stringify(now, null, 2)}\n`);
+  renameSync(`${file}.tmp`, file);
+}
+
+/** Deletes a repo's coordinator notes and folder. Its Watcher stops when the folder is gone. */
+function forgetCoordinator(root: string): void {
+  const folder = folderOf(repoRoot(root) ?? root);
+  try {
+    rmSync(jobDir(folder), { recursive: true, force: true });
+    rmSync(shortFile(folder), { force: true });
+    parsed.delete(shortFile(folder));
+  } catch {
+    // A file still open (a Watcher writing its log): the next look tries again.
   }
 }

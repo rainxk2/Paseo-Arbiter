@@ -18,7 +18,7 @@
 // round that was running.
 
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -244,6 +244,52 @@ function save(room: Room): void {
   renameSync(tmp, file);
 }
 
+// ---- a project removed from Paseo ---------------------------------------------------------------
+// Paseo tells a plugin when a workspace is archived, not when a project is removed. So the rooms
+// file remembers the projects seen last time; a project missing from Paseo's list now was removed,
+// and the rooms in its folder are deleted, so a project added again starts with an empty chat.
+// A project added again gets a new id, so the old one still counts as removed.
+
+const projectsFile = () => path.join(committeeHome(), "groupchat", "projects.json");
+let sweeping: Promise<void> | null = null;
+
+/** Deletes the rooms of every project removed from Paseo since the last look. */
+export function forgetRemovedProjects(paseo: PaseoApi): Promise<void> {
+  sweeping ??= sweepProjects(paseo).finally(() => {
+    sweeping = null;
+  });
+  return sweeping;
+}
+
+async function sweepProjects(paseo: PaseoApi): Promise<void> {
+  const now: Record<string, string> = {};
+  for (const p of (await paseo.projects.list()).projects) now[p.projectId] = p.projectRootPath;
+  const known = readJson(projectsFile()) as Record<string, unknown> | null;
+  // The first look only remembers: nothing is known to be removed yet.
+  for (const [id, root] of Object.entries(known ?? {})) {
+    if (!(id in now) && typeof root === "string") forgetRooms(root);
+  }
+  if (JSON.stringify(known) === JSON.stringify(now)) return;
+  const file = projectsFile();
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(`${file}.tmp`, `${JSON.stringify(now, null, 2)}\n`);
+  renameSync(`${file}.tmp`, file);
+}
+
+/** Deletes every room in the folder `root` or below it, on disk and in memory. */
+function forgetRooms(root: string): void {
+  const dir = path.dirname(projectsFile());
+  const top = sameFolder(root);
+  const files = existsSync(dir) ? readdirSync(dir) : [];
+  for (const name of files.filter((n) => n.endsWith(".json") && n !== "projects.json")) {
+    const saved = readJson(path.join(dir, name));
+    if (typeof saved?.folder !== "string") continue;
+    const folder = sameFolder(saved.folder);
+    if (folder !== top && !folder.startsWith(top + path.sep)) continue;
+    rooms.delete(folder);
+    rmSync(path.join(dir, name), { force: true });
+  }
+}
 const seatState = (room: Room, seat: Seat): SeatState =>
   (room.seats[seat] ??= { agentId: null, signature: "", unseen: [] });
 

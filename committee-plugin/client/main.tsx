@@ -28,7 +28,9 @@ function useStyles(theme: PluginTheme, layout: Layout) {
     () => ({
       screen: { flex: 1, backgroundColor: theme.colors.surface0 },
       body: { padding: pad, gap: layout.compact ? 10 : 14 },
-      tabs: { flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 8, padding: pad, paddingBottom: 0 },
+      // One row that scrolls sideways: wrapped on a phone, the second row overlapped the cards.
+      tabsBar: { flexGrow: 0, flexShrink: 0 },
+      tabs: { flexDirection: "row" as const, gap: 8, padding: pad, paddingBottom: 0 },
       tab: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8 },
       tabOn: { backgroundColor: theme.colors.accent },
       tabOff: { backgroundColor: "transparent" },
@@ -1093,7 +1095,12 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
   return (
     <PendingContext.Provider value={report}>
     <View style={styles.screen}>
-      <View style={styles.tabs}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.tabsBar}
+        contentContainerStyle={styles.tabs}
+      >
         {tabs.map((t) => (
           <Pressable
             key={t.id}
@@ -1105,7 +1112,7 @@ export function MainSurface({ theme, layout }: PluginSurfaceProps) {
             <Text style={tab === t.id ? styles.tabTextOn : styles.tabTextOff}>{t.label}</Text>
           </Pressable>
         ))}
-      </View>
+      </ScrollView>
       <ScrollView contentContainerStyle={styles.body}>
         {query.isPending ? <ActivityIndicator color={theme.colors.accent} /> : null}
         {query.error ? <Text style={styles.danger}>{String(query.error)}</Text> : null}

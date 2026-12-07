@@ -171,8 +171,16 @@ function paseoMode(spec: Spec): string {
   return level === "full" ? "full-access" : "auto";
 }
 
-function instructions(me: SeatInfo, room: SeatInfo[]): string {
+function instructions(me: SeatInfo, room: SeatInfo[], debate?: { repo: string }): string {
   const others = room.filter((s) => s.seat !== me.seat).map((s) => `${s.name} (${s.label})`);
+  if (debate) {
+    return [
+      `You are ${me.name} (${me.label}) in a debate${others.length ? ` with ${others.join(", ")}` : ""}. The coordinator of ${path.basename(debate.repo)} (${debate.repo}) started it because Andy asked the models to settle a question by debating it.`,
+      "Each message you get shows who wrote what, as [Name] text. Andy's lines are the question as he asked it.",
+      "You may read the repository to back your points. Change nothing in it.",
+      "Your reply is posted to the debate exactly as you write it.",
+    ].join("\n");
+  }
   return [
     `You are ${me.name} (${me.label}) in a group chat with Andy${others.length ? ` and ${others.join(", ")}` : ""}.`,
     "Andy is the person. Each message you get shows who wrote what, as [Name] text.",
@@ -214,6 +222,18 @@ interface Room {
   debate: { on: boolean; round: number };
   /** The Paseo workspace that holds every seat's chat, so the sidebar shows the room once. */
   workspaceId?: string | null;
+  /**
+   * A debate a coordinator (or one of its threads) started for Andy: its own room, its seats are
+   * chats under that chat, it ends after maxRounds at the latest, and that chat is told the result.
+   */
+  debateRoom?: {
+    id: string;
+    parent: string;
+    title: string;
+    maxRounds: number;
+    startedAt: string;
+    endedAt: string | null;
+  };
 }
 
 const roomFile = (folder: string) => {
@@ -223,6 +243,11 @@ const roomFile = (folder: string) => {
 };
 
 const rooms = new Map<string, Room>();
+
+/** A room's identity: its folder, or "debate:<id>" for a debate a coordinator started. */
+const keyOf = (room: Room) => (room.debateRoom ? `debate:${room.debateRoom.id}` : sameFolder(room.folder));
+
+const debateFile = (id: string) => path.join(committeeHome(), "groupchat", `debate-${id}.json`);
 
 function load(folder: string): Room {
   const key = sameFolder(folder);
@@ -237,7 +262,7 @@ function load(folder: string): Room {
 }
 
 function save(room: Room): void {
-  const file = roomFile(room.folder);
+  const file = room.debateRoom ? debateFile(room.debateRoom.id) : roomFile(room.folder);
   mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(room, null, 2)}\n`);
@@ -320,13 +345,17 @@ function promptFor(room: Room, me: Seat, debate: boolean, summary = false): { pr
   st.unseen = [];
   const ids = unseen.map((m) => m.id);
   if (debate) {
-    const head = summary
+    const head = summary && room.debateRoom
+      ? "The debate is over. Write a short summary for Andy: what the models agreed on, and where they still disagree and why. Not your own conclusion. Do not end this reply with " +
+        END_MARK +
+        "."
+      : summary
       ? "Every model ended the debate. Write a summary for Andy of what the models agreed on through the debate: the points you reached together, not your own conclusion. Do not end this reply with " +
         END_MARK +
         "."
       : room.debate.round === 1
-        ? "Andy started a debate between the models and is reading along. Give your position on the topic."
-        : `Debate round ${room.debate.round}. Andy is reading along. Reply to the other models' latest points: say where you agree, where you disagree and why.`;
+        ? `${room.debateRoom ? "Andy asked the models to settle this by debating it." : "Andy started a debate between the models and is reading along."} Give your position on the topic.`
+        : `Debate round ${room.debate.round}${room.debateRoom ? ` of at most ${room.debateRoom.maxRounds}` : ""}. ${room.debateRoom ? "" : "Andy is reading along. "}Reply to the other models' latest points: say where you agree, where you disagree and why.`;
     const parts = [head];
     if (!summary) {
       parts.push(
@@ -415,6 +444,31 @@ async function chatFor(
   inRoom: SeatInfo[],
 ): Promise<{ agentId: string; fresh: boolean }> {
   const st = seatState(room, info.seat);
+  const debate = room.debateRoom;
+  if (debate) {
+    // A debate's seats are chats under the chat that started it, in its folder: no workspace of their own.
+    if (st.agentId && st.signature === info.signature && (await openable(paseo, st.agentId))) {
+      return { agentId: st.agentId, fresh: false };
+    }
+    const { spec } = info;
+    const agent = await paseo.agents.create({
+      config: {
+        provider: `${paseoProvider(spec)}/${spec.model}`,
+        modeId: paseoMode(spec),
+        ...(spec.effort ? { thinkingOptionId: spec.effort } : {}),
+        ...(spec.family === "codex" && spec.fast ? { options: { service_tier: "fast" } } : {}),
+        systemPrompt: instructions(info, inRoom, { repo: room.folder }),
+      },
+      cwd: room.folder,
+      parent: debate.parent,
+      title: `토론 ${info.name}: ${debate.title}`.slice(0, 120),
+      labels: { "arbiter-debate": debate.id },
+    });
+    st.agentId = agent.id;
+    st.signature = info.signature;
+    save(room);
+    return { agentId: agent.id, fresh: true };
+  }
   const workspaceId = await roomWorkspace(paseo, room);
   if (st.agentId && st.signature === info.signature && (await openable(paseo, st.agentId, workspaceId))) {
     return { agentId: st.agentId, fresh: false };
@@ -441,7 +495,7 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** One seat's turn: runs until the model has a reply, restarting it as often as it takes. */
 async function answer(paseo: PaseoApi, room: Room, seat: Seat): Promise<void> {
-  const key = `${sameFolder(room.folder)}::${seat}`;
+  const key = `${keyOf(room)}::${seat}`;
   if (running.has(key)) return;
   running.add(key);
   try {
@@ -534,11 +588,18 @@ function finishIfDone(paseo: PaseoApi, room: Room): void {
   }
   room.round = null;
   if (round.summary) room.debate.on = false;
+  if (round.summary && room.debateRoom && !room.debateRoom.endedAt) {
+    room.debateRoom.endedAt = new Date().toISOString();
+    save(room);
+    void debateEnded(paseo, room, round);
+    return;
+  }
   save(room);
   if (!room.debate.on) return;
   // Every model that answered ended its reply with the end mark: each writes what they agreed on, then the debate stops.
   const replies = round.order.map((s) => round.turns[s]!.reply).filter((r): r is string => r !== null);
-  const allEnded = round.debate && replies.length >= 2 && replies.every(endsDebate);
+  const lastRound = Boolean(room.debateRoom && room.debate.round >= room.debateRoom.maxRounds);
+  const allEnded = round.debate && ((replies.length >= 2 && replies.every(endsDebate)) || lastRound);
   startRound(paseo, room, inRoom.map((s) => s.seat), true, allEnded);
 }
 
@@ -723,4 +784,162 @@ export function groupChatDebateImpl(folder: string, on: boolean, text: string, p
   // A round already running finishes first; the debate starts when its replies post.
   if (!room.round) startRound(paseo, room, inRoom.map((s) => s.seat), true);
   return { ok: true, error: null };
+}
+
+// ---- a debate a coordinator started -----------------------------------------------------------------
+// Andy says "토론해서 정해" (or presses /debate) in a coordinator chat or one of its threads; that chat
+// calls the start_debate tool. The debate gets a room of its own, its seats are chats under that
+// chat, and it ends when every model ends a round with [끝] or after MAX_DEBATE_ROUNDS. Then each
+// model writes what they agreed on and where they disagree, the chat that started it is told, and
+// the seat chats are put away. The room file keeps the whole debate for the Coordinator screen.
+
+export const MAX_DEBATE_ROUNDS = 5;
+
+export async function startDebateImpl(
+  paseo: PaseoApi,
+  input: { parent: string; folder: string; title: string; topic: string },
+): Promise<{ ok: boolean; error: string | null; id: string | null }> {
+  const inRoom = seatsInRoom();
+  if (inRoom.length < 2) {
+    return { ok: false, error: "A debate needs at least two models: Andy picks them on the Group Chat tab in Arbiter.", id: null };
+  }
+  const id = `${Date.now().toString(36)}${randomUUID().slice(0, 4)}`;
+  const room: Room = {
+    folder: input.folder,
+    messages: [],
+    seats: {},
+    round: null,
+    debate: { on: true, round: 0 },
+    debateRoom: {
+      id,
+      parent: input.parent,
+      title: input.title.trim() || input.topic.trim().split("\n")[0].slice(0, 60),
+      maxRounds: MAX_DEBATE_ROUNDS,
+      startedAt: new Date().toISOString(),
+      endedAt: null,
+    },
+  };
+  rooms.set(keyOf(room), room);
+  post(room, { from: "andy", name: "", model: "", text: input.topic.trim(), debate: true }, inRoom);
+  save(room);
+  startRound(paseo, room, inRoom.map((s) => s.seat), true);
+  return { ok: true, error: null, id };
+}
+
+async function debateEnded(paseo: PaseoApi, room: Room, round: NonNullable<Room["round"]>): Promise<void> {
+  const debate = room.debateRoom!;
+  const summaries = round.order
+    .map((seat) => {
+      const turn = round.turns[seat];
+      const name = seatsInRoom().find((s) => s.seat === seat)?.name ?? seat;
+      return turn?.reply ? `[${name} (${turn.label})]\n${turn.reply}` : null;
+    })
+    .filter(Boolean);
+  const text = [
+    `The debate "${debate.title}" ended after ${room.debate.round} round${room.debate.round === 1 ? "" : "s"}${room.debate.round >= debate.maxRounds ? " (its last round)" : ""}. Each model's summary:`,
+    "",
+    ...summaries.flatMap((s) => [s as string, ""]),
+    "Tell Andy, short, as your skill says: 합의한 것 (what they agreed on), 갈리는 것 (where they still disagree, and why), and your own 추천. Add that the whole debate opens from its row on the Coordinator screen.",
+  ].join("\n");
+  const seatIds = Object.values(room.seats)
+    .map((s) => s?.agentId)
+    .filter((x): x is string => Boolean(x));
+  try {
+    await paseo.agents.ref(debate.parent).send(text, seatIds[0] ? { sourceAgentId: seatIds[0] } : undefined);
+  } catch (e) {
+    console.error(`[groupchat] debate ${debate.id}: could not tell ${debate.parent} (${(e as Error).message})`);
+  }
+  // The debate's chats are put away; the room file keeps every message.
+  for (const agentId of seatIds) await paseo.agents.ref(agentId).archive().catch(() => {});
+}
+
+/** Stops a running debate early: no new round starts, and the summary round runs. */
+export function stopDebateImpl(paseo: PaseoApi, id: string): { ok: boolean; error: string | null } {
+  const room = loadDebate(id);
+  if (!room) return { ok: false, error: `There is no debate ${id}.` };
+  if (room.debateRoom?.endedAt) return { ok: true, error: null };
+  room.debateRoom!.maxRounds = Math.min(room.debateRoom!.maxRounds, room.debate.round);
+  save(room);
+  if (!room.round) startRound(paseo, room, seatsInRoom().map((s) => s.seat), true, true);
+  return { ok: true, error: null };
+}
+
+function loadDebate(id: string): Room | null {
+  if (!/^[a-z0-9]+$/.test(id)) return null;
+  const hit = rooms.get(`debate:${id}`);
+  if (hit) return hit;
+  const saved = readJson(debateFile(id)) as Room | null;
+  if (!saved?.debateRoom) return null;
+  rooms.set(`debate:${id}`, saved);
+  return saved;
+}
+
+/** After a daemon restart: every debate that was running carries on. */
+export function resumeDebates(paseo: PaseoApi): void {
+  const dir = path.join(committeeHome(), "groupchat");
+  for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+    const m = /^debate-([a-z0-9]+)\.json$/.exec(name);
+    if (!m) continue;
+    const room = loadDebate(m[1]);
+    if (room && !room.debateRoom?.endedAt) resume(paseo, room);
+  }
+}
+
+// ---- debate requests from the coordinator skill ----------------------------------------------------
+// The coordinator (or a thread) runs `coordinator.mjs debate start|stop`, which leaves a request file
+// here. Plugin code gets Paseo only inside a hook, so the request is carried out when a turn ends:
+// the asking chat's own turn ends right after it, so the debate starts then.
+
+const requestsDir = () => path.join(committeeHome(), "groupchat", "requests");
+
+let taking = false;
+
+export async function takeDebateRequests(paseo: PaseoApi): Promise<void> {
+  const dir = requestsDir();
+  if (taking || !existsSync(dir)) return;
+  taking = true;
+  try {
+    for (const name of readdirSync(dir).filter((n) => n.endsWith(".json")).sort()) {
+      const file = path.join(dir, name);
+      const req = readJson(file);
+      // Taken first, so a second hook never starts the same debate twice.
+      rmSync(file, { force: true });
+      if (!req || typeof req.parent !== "string") continue;
+      if (typeof req.stop === "string") {
+        const id = req.stop === "latest" ? latestDebateOf(req.parent) : req.stop;
+        const res = id ? stopDebateImpl(paseo, id) : { ok: false, error: "no debate of yours is running" };
+        if (!res.ok) await tell(paseo, req.parent, `The debate could not be stopped: ${res.error}`);
+        continue;
+      }
+      const res = await startDebateImpl(paseo, {
+        parent: req.parent,
+        folder: String(req.folder ?? ""),
+        title: String(req.title ?? ""),
+        topic: String(req.topic ?? ""),
+      }).catch((e) => ({ ok: false, error: (e as Error).message, id: null }));
+      if (!res.ok) await tell(paseo, req.parent, `The debate "${req.title ?? ""}" did not start: ${res.error}. Tell Andy.`);
+    }
+  } finally {
+    taking = false;
+  }
+}
+
+const tell = (paseo: PaseoApi, agentId: string, text: string) =>
+  paseo.agents
+    .ref(agentId)
+    .send(text)
+    .catch(() => {});
+
+/** The newest debate a chat started that is still running. */
+function latestDebateOf(parent: string): string | null {
+  const dir = path.join(committeeHome(), "groupchat");
+  let best: { id: string; at: string } | null = null;
+  for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+    const m = /^debate-([a-z0-9]+).json$/.exec(name);
+    const room = m ? loadDebate(m[1]) : null;
+    const d = room?.debateRoom;
+    if (!d || d.parent !== parent || d.endedAt) continue;
+    if (!best || d.startedAt > best.at) best = { id: d.id, at: d.startedAt };
+  }
+  return best?.id ?? null;
 }

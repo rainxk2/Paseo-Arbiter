@@ -22,7 +22,6 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import type { CoordinatorThread } from "../shared/rpc";
 import { memoryFile, memoryHome, repoRoot } from "./memory";
 
 type PaseoApi = PluginHandlerContext["paseo"];
@@ -30,7 +29,7 @@ type PaseoApi = PluginHandlerContext["paseo"];
 /** On the coordinator chat, so its instructions follow it through a reopen or a replacement. */
 export const COORDINATOR_LABEL = "arbiter-coordinator";
 
-const folderOf = (repo: string) => path.dirname(memoryFile(repo));
+export const folderOf = (repo: string) => path.dirname(memoryFile(repo));
 const shortFile = (folder: string) => path.join(folder, "coordinator.md");
 const jobDir = (folder: string) => path.join(folder, "coordinator");
 
@@ -44,12 +43,16 @@ function readJson(file: string): Record<string, unknown> | null {
 
 // ---- the short-term memory ------------------------------------------------------------------------
 
-interface Thread {
+export interface Thread {
   id: string;
   agentId: string;
   title: string;
+  /** chat, committee, orchestration or loop. */
+  kind: string;
+  /** The coordinator's last note on where it stands. */
+  note: string;
 }
-interface ShortTerm {
+export interface ShortTerm {
   repo: string;
   threads: Thread[];
   /** What is waiting on Andy, by thread id: the questions as the coordinator wrote them down. */
@@ -70,7 +73,7 @@ function parseShortTerm(text: string): ShortTerm {
     else if (/^#{1,3} /.test(line)) section = null;
     else if (section === "threads") {
       const m = THREAD.exec(line);
-      if (m) st.threads.push({ id: m[1], agentId: m[2], title: m[3] });
+      if (m) st.threads.push({ id: m[1], agentId: m[2], title: m[3], note: m[4], kind: m[5] });
     } else if (section === "waiting") {
       const m = WAITING.exec(line);
       if (m?.[2]) st.waiting.set(m[2], [...(st.waiting.get(m[2]) ?? []), m[3]]);
@@ -82,7 +85,7 @@ function parseShortTerm(text: string): ShortTerm {
 // A turn ends often and the file changes rarely: parsed again only when it was written.
 const parsed = new Map<string, { mtimeMs: number; st: ShortTerm }>();
 
-function shortTerm(folder: string): ShortTerm | null {
+export function shortTerm(folder: string): ShortTerm | null {
   const file = shortFile(folder);
   try {
     const { mtimeMs } = statSync(file);
@@ -109,7 +112,7 @@ function coordinatorFolders(): string[] {
   }
 }
 
-const coordinatorOf = (folder: string): string | null => {
+export const coordinatorOf = (folder: string): string | null => {
   const id = readJson(path.join(jobDir(folder), "heartbeat.json"))?.agentId;
   return typeof id === "string" && id ? id : null;
 };
@@ -278,7 +281,7 @@ function skillText(skill: string): string | null {
   }
 }
 
-async function isOpenable(paseo: PaseoApi, agentId: string): Promise<boolean> {
+export async function isOpenable(paseo: PaseoApi, agentId: string): Promise<boolean> {
   try {
     const found = await paseo.agents.ref(agentId).refresh();
     return Boolean(found && !found.agent.archivedAt);
@@ -343,40 +346,6 @@ async function open(repo: string, paseo: PaseoApi): Promise<OpenResult> {
   writeFileSync(path.join(dir, "job.json"), `${JSON.stringify({ repo }, null, 2)}\n`);
   rmSync(path.join(dir, "watch-off"), { force: true });
   return { ok: true, error: null, agentId: agent.id };
-}
-
-// ---- the screen -------------------------------------------------------------------------------------
-
-export async function coordinatorViewImpl(
-  repoRootPath: string,
-  paseo: PaseoApi,
-): Promise<{ agentId: string | null; threads: CoordinatorThread[] }> {
-  const folder = folderOf(path.resolve(repoRootPath));
-  const current = coordinatorOf(folder);
-  const agentId = current && (await isOpenable(paseo, current)) ? current : null;
-  const st = shortTerm(folder);
-  const threads = await Promise.all(
-    (st?.threads ?? []).map(async (thread): Promise<CoordinatorThread> => {
-      const questions = st?.waiting.get(thread.id) ?? [];
-      let known = false;
-      let working = false;
-      try {
-        const status = (await paseo.agents.ref(thread.agentId).refresh())?.agent.status;
-        known = status !== undefined;
-        working = status === "running" || status === "initializing";
-      } catch {
-        /* Paseo no longer knows the chat: it is not working, and there is nothing to open */
-      }
-      return {
-        id: thread.id,
-        title: thread.title,
-        agentId: known ? thread.agentId : null,
-        state: questions.length ? "needs-you" : working ? "working" : "done",
-        questions,
-      };
-    }),
-  );
-  return { agentId, threads };
 }
 
 // ---- when a thread stops ------------------------------------------------------------------------------

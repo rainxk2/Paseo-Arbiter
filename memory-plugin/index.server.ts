@@ -4,11 +4,11 @@ import {
   FAST_MARKER,
   coordinatorArchived,
   coordinatorNote,
-  coordinatorViewImpl,
   forgetRemovedProjects,
   openCoordinatorImpl,
   threadStopped,
 } from "./server/coordinator";
+import { coordinatorViewImpl, readChatImpl, sendChatImpl } from "./server/screen";
 import {
   chatNote,
   readMemoryImpl,
@@ -21,9 +21,11 @@ import {
   listProjects,
   openCoordinator,
   readMemory,
+  readChat,
   readNote,
   resolveFlag,
   saveMemory,
+  sendChat,
 } from "./shared/rpc";
 
 export default function contribute(server: PluginServerContext) {
@@ -37,6 +39,8 @@ export default function contribute(server: PluginServerContext) {
     await forgetRemovedProjects(paseo);
     return coordinatorViewImpl(repoRoot, paseo);
   });
+  server.handle(readChat, (input, { paseo }) => readChatImpl(paseo, input));
+  server.handle(sendChat, (input, { paseo }) => sendChatImpl(paseo, input));
   server.handle(openCoordinator, ({ repoRoot }, { paseo }) => openCoordinatorImpl(repoRoot, paseo));
   server.handle(listProjects, async (_input, { paseo }) => {
     await forgetRemovedProjects(paseo);

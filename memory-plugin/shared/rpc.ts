@@ -88,15 +88,39 @@ export const readNote = defineRpc({
 export const THREAD_STATES = ["working", "needs-you", "done"] as const;
 export type ThreadState = (typeof THREAD_STATES)[number];
 
+export const ROW_KINDS = ["chat", "committee", "orchestration", "loop", "debate"] as const;
+export type RowKind = (typeof ROW_KINDS)[number];
+
+export const MEMBER_STATES = ["working", "needs-you", "done", "error"] as const;
+export type MemberState = (typeof MEMBER_STATES)[number];
+
+/** A chat under a row: a Committee or debate member, an Orchestration worker. */
+const MemberSchema = z.object({
+  agentId: z.string(),
+  name: z.string(),
+  /** "Opus 5.5"; empty when Paseo does not say. */
+  model: z.string(),
+  state: z.enum(MEMBER_STATES),
+  /** 1 directly under the row, 2 under a member (a Loop's Orchestrator's workers). */
+  depth: z.number().int(),
+});
+export type CoordinatorMember = z.infer<typeof MemberSchema>;
+
 const ThreadSchema = z.object({
-  /** "T1": the coordinator's own name for it. */
+  /** "T1", or "D<id>" for a debate: the coordinator's own name for it. */
   id: z.string(),
+  kind: z.enum(ROW_KINDS),
   title: z.string(),
-  /** The thread's chat, or null when Paseo no longer knows it. */
+  /** The thread's chat, or null when Paseo no longer knows it (and for a debate). */
   agentId: z.string().nullable(),
+  /** A debate's id: its whole transcript opens from the row. */
+  debateId: z.string().nullable(),
   state: z.enum(THREAD_STATES),
   /** What the thread is waiting on Andy for; empty unless the state is "needs-you". */
   questions: z.array(z.string()),
+  /** Where it stands, in a few words ("2라운드", the coordinator's last note). */
+  status: z.string(),
+  members: z.array(MemberSchema),
 });
 export type CoordinatorThread = z.infer<typeof ThreadSchema>;
 
@@ -109,6 +133,35 @@ export const coordinatorView = defineRpc({
     agentId: z.string().nullable(),
     threads: z.array(ThreadSchema),
   }),
+});
+
+const ChatLineSchema = z.object({
+  /** andy: what was sent to the chat; model: its reply; tool: a tool it ran; note: an error or notice. */
+  from: z.enum(["andy", "model", "tool", "note"]),
+  /** For a debate: who wrote it ("Claude · Opus 5.5"). */
+  who: z.string(),
+  text: z.string(),
+});
+export type ChatLine = z.infer<typeof ChatLineSchema>;
+
+/** The latest of one chat, or a whole debate, to read inside the Coordinator screen. */
+export const readChat = defineRpc({
+  name: "coordinator.chat.read",
+  input: z.object({ agentId: z.string().nullable(), debateId: z.string().nullable() }),
+  output: z.object({
+    error: z.string().nullable(),
+    title: z.string(),
+    /** working while the chat or debate is writing. */
+    working: z.boolean(),
+    lines: z.array(ChatLineSchema),
+  }),
+});
+
+/** A message from Andy to one chat, from inside the Coordinator screen. */
+export const sendChat = defineRpc({
+  name: "coordinator.chat.send",
+  input: z.object({ agentId: z.string().min(1), text: z.string().min(1) }),
+  output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
 });
 
 /** The repo's coordinator chat. Starts one, with the Coordinator card's model, when there is none. */

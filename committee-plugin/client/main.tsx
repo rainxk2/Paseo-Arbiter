@@ -943,7 +943,7 @@ function SubagentCard({ view, ...kit }: Kit & { view: SettingsView }) {
     <SettingCard<SubagentPick>
       {...kit}
       title="Subagent"
-      help="For quick asks (a lookup, a check, a short question) the coordinator calls copies of this model, up to 10 at once, and answers you itself instead of opening a thread. Subagents only read. With no model picked, it uses the Thread card's model. Off: the coordinator calls none."
+      help="For quick asks (a lookup, a check, a short question) the coordinator calls copies of this model, up to 10 at once, and answers you itself instead of opening a thread. Subagents only read. With no model picked, or Off, the coordinator calls none."
       value={{ pick: { ...pickOf(view, path, c.subagent), permission: "read-only" }, on: c.subagentOn }}
       toChanges={({ pick, on }) => [
         {

@@ -210,9 +210,11 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
   // In a browser on a wide screen Enter sends and Shift+Enter makes a new line, as in a normal chat.
   // An Enter that finishes Korean (IME) composition is left alone.
   const enterSends = Platform.OS === "web" && !layout.compact;
-  // Tab after "@c" or "@g" (the start of a seat's @name) completes it to "@claude " / "@gpt ".
-  const complete = (): boolean => {
-    const at = Math.min(cursor.current, draft.length);
+  // The @names of the seats in this room, for the hints. A third seat adds its own.
+  const handles = (view?.seats ?? []).map((s) => `@${s.handle}`);
+  // Tab after the start of a seat's @name ("@c", "@g") completes it ("@claude ", "@gpt ").
+  const complete = (caret: number): boolean => {
+    const at = Math.min(caret, draft.length);
     const typed = /@(\w+)$/.exec(draft.slice(0, at));
     if (!typed) return false;
     const prefix = typed[1].toLowerCase();
@@ -229,9 +231,14 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
   const onKeyPress = (e: {
     nativeEvent: { key: string; shiftKey?: boolean; isComposing?: boolean; keyCode?: number };
     preventDefault: () => void;
+    target?: unknown;
   }) => {
     const k = e.nativeEvent;
-    if (k.key === "Tab" && !k.shiftKey && !k.isComposing && complete()) {
+    // In a browser, typing moves the caret without a selection event, so the cursor ref can be stale:
+    // read the caret from the text box itself when it is there.
+    const box = e.target as { selectionEnd?: unknown } | undefined;
+    const caret = typeof box?.selectionEnd === "number" ? box.selectionEnd : cursor.current;
+    if (k.key === "Tab" && !k.shiftKey && !k.isComposing && complete(caret)) {
       e.preventDefault();
       return;
     }
@@ -270,7 +277,7 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
         {query.error ? <Text style={styles.muted}>{String(query.error)}</Text> : null}
         {view && view.messages.length === 0 && !view.error ? (
           <Text style={styles.muted}>
-            아직 대화가 없어요. @ 없이 보내면 모두가 답하고, @claude나 @gpt를 붙이면 그 모델만 답해요.
+            {`아직 대화가 없어요. @ 없이 보내면 모두가 답하고, ${handles.join(", ")} 중 하나를 붙이면 그 모델만 답해요.`}
           </Text>
         ) : null}
         {view?.messages.map((m) => (
@@ -305,7 +312,7 @@ export function GroupChatPanel({ theme, layout, workspaceId }: PluginWorkspacePa
         <TextInput
           value={draft}
           onChangeText={setDraft}
-          placeholder="메시지 (@claude, @gpt)"
+          placeholder={`메시지 (${handles.join(", ")})`}
           placeholderTextColor={theme.colors.foregroundMuted}
           multiline
           onKeyPress={onKeyPress}

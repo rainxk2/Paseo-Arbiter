@@ -296,7 +296,7 @@ const attempt = async (run: () => Promise<void>): Promise<Result> => {
   }
 };
 
-/** Andy's edits from the Memory section. Ongoing work and flags are never edited this way. */
+/** Andy's edits from the Memory section. Flags are never edited this way; Ongoing work is only deleted. */
 export function saveMemoryImpl(repoRootPath: string, edits: MemoryEdit[]): Promise<Result> {
   return attempt(async () => {
     for (const edit of edits) if ("text" in edit) guard(edit.text);
@@ -321,12 +321,18 @@ export function saveMemoryImpl(repoRootPath: string, edits: MemoryEdit[]): Promi
           continue;
         }
         const section = sectionOf(edit.id);
-        if (!section || section === "work" || section === "flags") {
+        if (!section || section === "flags") {
           throw new Error(`${edit.id} cannot be edited here.`);
         }
         const index = mem[section].findIndex((item) => item.id === edit.id);
         // An agent removed it since the screen loaded: nothing left to change.
         if (index < 0) continue;
+        if (section === "work") {
+          // The Orchestrator or Arbiter writes these. Andy can delete one a stopped run left behind.
+          if (edit.op !== "remove") throw new Error("Ongoing work is written by the Orchestrator or Arbiter.");
+          mem.work.splice(index, 1);
+          continue;
+        }
         if (section === "notes") {
           // Only the coordinator writes a note. Andy can delete one: its line and its file.
           if (edit.op !== "remove") throw new Error("A note is written by the coordinator.");

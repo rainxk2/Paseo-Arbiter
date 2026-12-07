@@ -32,7 +32,7 @@ export const EDITABLE_SECTIONS = ["map", "access", "decisions"] as const;
 export type EditableSection = (typeof EDITABLE_SECTIONS)[number];
 
 /**
- * One edit Andy made in the Memory section. Ongoing work is never edited here. Removing a note
+ * One edit Andy made in the Memory section. Ongoing work can only be removed ("W1"). Removing a note
  * ("N1") also deletes its file.
  */
 const EditSchema = z.discriminatedUnion("op", [

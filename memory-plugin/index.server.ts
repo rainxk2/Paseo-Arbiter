@@ -5,6 +5,7 @@ import {
   coordinatorArchived,
   coordinatorNote,
   coordinatorViewImpl,
+  forgetRemovedProjects,
   openCoordinatorImpl,
   threadStopped,
 } from "./server/coordinator";
@@ -30,9 +31,15 @@ export default function contribute(server: PluginServerContext) {
   server.handle(saveMemory, ({ repoRoot, edits }) => saveMemoryImpl(repoRoot, edits));
   server.handle(resolveFlag, ({ repoRoot, id, action }) => resolveFlagImpl(repoRoot, id, action));
   server.handle(readNote, ({ repoRoot, name }) => readNoteImpl(repoRoot, name));
-  server.handle(coordinatorView, ({ repoRoot }, { paseo }) => coordinatorViewImpl(repoRoot, paseo));
+  // A removed project's coordinator is forgotten before any is shown, so a project added again
+  // starts with a new one.
+  server.handle(coordinatorView, async ({ repoRoot }, { paseo }) => {
+    await forgetRemovedProjects(paseo);
+    return coordinatorViewImpl(repoRoot, paseo);
+  });
   server.handle(openCoordinator, ({ repoRoot }, { paseo }) => openCoordinatorImpl(repoRoot, paseo));
   server.handle(listProjects, async (_input, { paseo }) => {
+    await forgetRemovedProjects(paseo);
     const { projects } = await paseo.projects.list();
     return {
       projects: projects
@@ -77,6 +84,13 @@ export default function contribute(server: PluginServerContext) {
 
   server.addHook("agent.archive.after", async ({ agent }) => {
     coordinatorArchived(agent.id);
+  });
+
+  // Removing a project archives its workspaces first and the project after, so look again a little later.
+  server.addHook("workspace.archive.after", async (_event, { paseo }) => {
+    for (const wait of [3_000, 15_000, 60_000]) {
+      setTimeout(() => void forgetRemovedProjects(paseo).catch(() => {}), wait);
+    }
   });
 
   return () => {};

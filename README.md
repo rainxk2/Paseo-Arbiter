@@ -1,3 +1,40 @@
+# Paseo-Arbiter
+
+여러 AI 에이전트가 **따로 판단하고, 서로 검증한 뒤, 코드를 병합하는** 파이프라인입니다.
+AI 한 대의 답을 그대로 믿지 않고, 검증을 통과한 결과만 쓰려고 만든 개인 프로젝트입니다.
+오픈소스 [Paseo](https://github.com/getpaseo/paseo)(Apache 2.0) 0.18.1을 바탕으로 합니다.
+
+## 어떻게 동작하나
+
+```mermaid
+flowchart LR
+  Q[문제] --> C1[위원 1]
+  Q --> C2[위원 2]
+  C1 --> V[Arbiter 판정]
+  C2 --> V
+  V --> A[Auditor 검토]
+  A --> I[구현 에이전트]
+  I --> R1[리뷰어 A]
+  R1 --> R2[리뷰어 B]
+  R2 -- 고칠 것이 있으면 --> R1
+  R2 -- 고칠 것이 없으면 --> M[PR 병합]
+```
+
+- **Committee (판단):** 두 위원이 서로의 답을 보지 않고 같은 문제를 조사합니다. 모든 주장에 파일과 줄 번호를 붙이고, Arbiter가 합의와 이견을 정리합니다. 판정은 별도 Auditor가 주장별로 다시 검토합니다.
+- **Orchestration (구현):** 계획을 작은 PR로 나눕니다. 구현한 에이전트가 아닌 리뷰어 두 명이 차례로 검토하고, 마지막 리뷰어가 고칠 것이 없다고 할 때만 병합합니다. 리뷰어가 코드를 바꿨는지는 AI의 말이 아니라 Git 기록으로 판단합니다.
+- **Arbiter Loop:** 판단부터 구현까지 자동으로 이어서 실행합니다.
+
+## 코드 위치
+
+| 위치 | 내용 |
+| --- | --- |
+| [rainxk2/Skills](https://github.com/rainxk2/Skills) | Committee, Orchestration, Arbiter Loop 본체와 테스트 |
+| [`committee-plugin`](committee-plugin) | 역할별 모델을 고르는 Arbiter 설정 화면, 그룹 채팅 |
+| [`memory-plugin`](memory-plugin) | 저장소별 프로젝트 메모리, Coordinator 화면 |
+| 나머지 (`packages` 등) | 원본 Paseo와 일부 수정. 수정 내용은 아래 영문 설명 참고 |
+
+---
+
 # Paseo 0.18.1 + Arbiter panel
 
 This repository holds the complete Paseo 0.18.1 source with a few fork changes, plus
@@ -76,8 +113,8 @@ Download or clone this repository, then double-click `setup.cmd`. It:
    are unsandboxed code, so it asks before turning Paseo's plugin switch on.
 
 It installs no skills and writes nothing under `~/.committee`. Your Paseo accounts and settings
-stay as they are. Because this repository is private, the app download needs GitHub access: the
-script installs GitHub CLI if needed and opens its sign-in once.
+stay as they are. The app download goes through GitHub CLI: the script installs it if
+needed and opens its sign-in once.
 
 `setup.cmd` then installs the Project Memory plugin (`memory-plugin/setup.mjs`).
 
